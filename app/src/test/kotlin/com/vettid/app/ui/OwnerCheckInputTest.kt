@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,9 +23,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
 import com.vettid.core.data.vault.OwnerCheckState
 import com.vettid.core.data.vault.OwnerCheckView
+import com.vettid.core.ui.components.DatePickerDialog
 import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.AlertDialog
 import com.vettid.core.ui.components.InputGuard
+import com.vettid.core.ui.components.ModalBottomSheet
 import com.vettid.core.ui.components.WINDOW_WAIT_MS
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
@@ -46,11 +49,14 @@ import java.time.Instant
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 class OwnerCheckInputTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private enum class Screen { READ_ONLY, EDITOR, DRAWER, OPEN_REQUEST, CREDENTIAL_PROMPT, SECRET_DIALOG, NONE }
+    private enum class Screen {
+        READ_ONLY, EDITOR, DRAWER, OPEN_REQUEST, CREDENTIAL_PROMPT, SECRET_DIALOG, SECRET_SHEET, SECRET_DATE, STUCK_WINDOW, NONE,
+    }
 
     private var gate by mutableStateOf(OwnerCheckGateState())
     private var screen by mutableStateOf(Screen.READ_ONLY)
@@ -105,6 +111,17 @@ class OwnerCheckInputTest {
                         confirmButton = {},
                         text = { SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin")) },
                     )
+                    // The same prompt in a sheet, and in a date picker's body: the shell's other windows.
+                    Screen.SECRET_SHEET -> ModalBottomSheet(onDismissRequest = {}) { DialogPin() }
+                    Screen.SECRET_DATE -> DatePickerDialog(onDismissRequest = {}, confirmButton = {}) { DialogPin() }
+                    // A window whose content never runs (the wait's bound).
+                    Screen.STUCK_WINDOW -> {
+                        DisposableEffect(guard) {
+                            val end = guard.openWindowThatNeverShows()
+                            onDispose { end() }
+                        }
+                        Text("content", Modifier.testTag("content"))
+                    }
                     Screen.NONE -> Unit
                 }
             }
@@ -113,6 +130,9 @@ class OwnerCheckInputTest {
             if (callUp) Text("call", Modifier.testTag("call"))
         }
     }
+
+    @Composable
+    private fun DialogPin() = SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin"))
 
     @Composable
     private fun Editor() {
@@ -352,8 +372,17 @@ class OwnerCheckInputTest {
      * waiting check waiting, although the dialog's window runs only after the shell's first frame.
      */
     @Test
-    fun `a dialog's PIN keeps a waiting check waiting across a new composition`() {
-        screen = Screen.SECRET_DIALOG
+    fun `a dialog's PIN keeps a waiting check waiting across a new composition`() = keepsWaiting(Screen.SECRET_DIALOG)
+
+    /** (#17918) As a dialog's: a sheet's PIN, and one in a date picker's body. */
+    @Test
+    fun `a sheet's PIN keeps a waiting check waiting across a new composition`() = keepsWaiting(Screen.SECRET_SHEET)
+
+    @Test
+    fun `a date picker's PIN keeps a waiting check waiting across a new composition`() = keepsWaiting(Screen.SECRET_DATE)
+
+    private fun keepsWaiting(window: Screen) {
+        screen = window
         pin = "1234"
         val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
         restore.setContent { Shell() }
@@ -370,8 +399,16 @@ class OwnerCheckInputTest {
 
     /** (#17918) A new composition that finds the check overdue covers, and wipes first the PIN of a dialog that runs late. */
     @Test
-    fun `a new composition with the check overdue wipes a dialog's PIN before it covers`() {
-        screen = Screen.SECRET_DIALOG
+    fun `a new composition with the check overdue wipes a dialog's PIN before it covers`() = wipesFirst(Screen.SECRET_DIALOG)
+
+    @Test
+    fun `a new composition with the check overdue wipes a sheet's PIN before it covers`() = wipesFirst(Screen.SECRET_SHEET)
+
+    @Test
+    fun `a new composition with the check overdue wipes a date picker's PIN before it covers`() = wipesFirst(Screen.SECRET_DATE)
+
+    private fun wipesFirst(window: Screen) {
+        screen = window
         pin = "1234"
         due(overdue = true)
         rule.mainClock.autoAdvance = false
@@ -382,6 +419,54 @@ class OwnerCheckInputTest {
         checkShown()
         assertEquals("", pin)
         rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
+    }
+
+    /** (#17918) A window that never shows its content holds the check off for [WINDOW_WAIT_MS], and not a moment longer. */
+    @Test
+    fun `a window that never shows holds an overdue check off for the wait's bound only`() {
+        screen = Screen.STUCK_WINDOW
+        due(overdue = true)
+        rule.mainClock.autoAdvance = false
+        show()
+        rule.mainClock.advanceTimeBy(WINDOW_WAIT_MS - 200)
+        checkNotShown()
+        rule.mainClock.advanceTimeBy(400)
+        checkShown()
+    }
+
+    /** (#17918) Once a check has passed, a PIN typed in a window that opens then is the member's: it is kept. */
+    @Test
+    fun `a PIN in a window opened after a passed check is kept`() {
+        screen = Screen.NONE
+        show()
+        due()
+        rule.waitForIdle()
+        checkShown()
+        passCheck()
+        checkNotShown()
+        pin = "1234"
+        screen = Screen.SECRET_DIALOG
+        rule.waitForIdle()
+        rule.onNodeWithTag("dialog_pin").assertExists()
+        assertEquals("1234", pin)
+    }
+
+    /** (#17918) A latch restored from saved state covers the new guard: a secret field that registers under it is wiped. */
+    @Test
+    fun `a restored latch wipes a field that registers under it`() {
+        screen = Screen.NONE
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        restore.setContent { Shell() }
+        due()
+        rule.waitForIdle()
+        checkShown()
+        restore.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        checkShown()
+        pin = "1234"
+        screen = Screen.CREDENTIAL_PROMPT
+        rule.waitForIdle()
+        assertEquals("", pin)
     }
 
     @Test

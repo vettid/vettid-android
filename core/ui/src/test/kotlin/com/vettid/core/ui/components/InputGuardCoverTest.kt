@@ -43,4 +43,19 @@ class InputGuardCoverTest {
         report.ready()
         assertFalse(guard.windowsOpening)
     }
+
+    /** (#17918) Two windows opening: the check waits for both, and one window's second report does not end the other's. */
+    @Test
+    fun twoWindowsAreCountedApart() {
+        val guard = InputGuard()
+        val a = WindowReport(guard)
+        val b = WindowReport(guard)
+        a.opening()
+        b.opening()
+        a.ready()
+        a.ready()
+        assertTrue("b still opening", guard.windowsOpening)
+        b.ready()
+        assertFalse(guard.windowsOpening)
+    }
 }
