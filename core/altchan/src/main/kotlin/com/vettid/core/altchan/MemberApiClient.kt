@@ -144,6 +144,8 @@ class MemberApiClient(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     /** The phone's clock (epoch ms), compared with a `401`'s `Date` header. */
     private val now: () -> Long = System::currentTimeMillis,
+    /** Elapsed time (ms) on a monotonic clock that counts deep sleep: the bound of [enclaveWait]. */
+    private val elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     private val base = apiBase.trimEnd('/')
     private val http: OkHttpClient = http
@@ -308,18 +310,22 @@ class MemberApiClient(
 
     /**
      * [enclave], waiting while the release starts (503 `release_starting`, §11.10.5), for at most
-     * [MAX_START_TOTAL_MS] in all; then the last `release_starting` is thrown. Any other error, including
+     * [MAX_START_TOTAL_MS] in all, measured from the first try on the [elapsed] clock (#19989, as the iPhone app): slow answers
+     * count, not only the sleeps between them. Then the last `release_starting` is thrown. Any other error, including
      * `503 vault_unavailable` (no release yet, or the vault service paused, MEMBER-API 1.2.0), is thrown at
      * once: nothing retries it automatically. [onStarting] hears each `release_starting` (its `retry_after` in
      * seconds), so that a screen can say that the release is starting.
      */
     suspend fun enclaveWait(release: String? = null, onStarting: ((Long) -> Unit)? = null): EnclaveInfo {
         var waited = 0L
+        val started = elapsed()
         while (true) {
             try {
                 return enclave(release)
             } catch (e: MemberApiException) {
-                if (e.code != MemberApiException.RELEASE_STARTING || waited >= MAX_START_TOTAL_MS) throw e
+                // The sleeps alone are also a bound: a clock that does not move (a test's) still ends the wait.
+                val over = waited >= MAX_START_TOTAL_MS || elapsed() - started >= MAX_START_TOTAL_MS
+                if (e.code != MemberApiException.RELEASE_STARTING || over) throw e
                 onStarting?.invoke(e.retryAfterSeconds.toLong())
                 val ms = minOf(maxOf(e.retryAfterSeconds, 1) * MS_PER_S, MAX_START_WAIT_MS)
                 sleep(ms)
