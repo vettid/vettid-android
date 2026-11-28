@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
 import com.vettid.core.data.vault.AppPhase
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.testing.FakeVault
@@ -41,6 +42,16 @@ class FinishMovePaneTest {
         rule.setContent { FinishMovePane(FinishMoveUiState(pin = "975310", failure = FailureKind.NETWORK), vm, onDone = {}) }
         rule.onNodeWithTag("finish_move_pin").assertIsEnabled()
         rule.onNodeWithTag("finish_move_go").assertIsEnabled()
+    }
+
+    /** (#17934) A typed character this PIN field drops is said under it (owner-approved text). */
+    @Test
+    fun aDroppedCharacterIsSaid() {
+        val vm = FinishMoveViewModel(FakeVault(AppPhase.Unlocked))
+        rule.setContent { FinishMovePane(FinishMoveUiState(), vm, onDone = {}) }
+        rule.onNodeWithTag("pin_digits_only", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("finish_move_pin").performTextInput("97a")
+        rule.onNodeWithTag("pin_digits_only", useUnmergedTree = true).assertExists()
     }
 
     @Test
