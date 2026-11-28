@@ -64,6 +64,14 @@ class OpenApprovalsTest {
         assertEquals(OpenApprovals(), OpenApprovalRules.of(emptyList(), now))
     }
 
+    /** (#17921) An outgoing request's name (the inviter's, from the invitation) is the label when it is the soonest. */
+    @Test
+    fun anOutgoingRequestIsNamedByItsInvitation() {
+        val o = outgoing(RequestState.PENDING).copy(exp = sec(60))
+        assertEquals("Bo", OpenApprovalRules.of(listOf(o), now).critical?.label)
+        assertNull("a blank name names nothing", OpenApprovalRules.of(listOf(o.copy(name = " ")), now).critical?.label)
+    }
+
     @Test
     fun theLastTwoMinutesAreTimeCritical() {
         assertNull(OpenApprovalRules.of(listOf(location("l", sec(121))), now).critical)

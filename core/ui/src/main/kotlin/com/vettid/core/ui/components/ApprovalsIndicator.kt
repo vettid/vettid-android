@@ -86,6 +86,14 @@ val LocalApprovalsIndicator = compositionLocalOf<ApprovalsIndicator?> { null }
 fun WithoutApprovalsIndicator(content: @Composable () -> Unit) =
     CompositionLocalProvider(LocalApprovalsIndicator provides null, content = content)
 
+/**
+ * [content] without the approvals indicator while [hidden]: something covers the screen that the indicator's tap must not
+ * leave (2): the location share sheet over a connection's page, the camera and the photo draft over a conversation.
+ */
+@Composable
+fun WithoutApprovalsIndicatorWhile(hidden: Boolean, content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalApprovalsIndicator provides LocalApprovalsIndicator.current.takeUnless { hidden }, content = content)
+
 private const val SECOND_MS = 1_000L
 private const val SECONDS_PER_MINUTE = 60L
 

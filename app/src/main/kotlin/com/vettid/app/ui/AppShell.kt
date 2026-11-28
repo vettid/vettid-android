@@ -246,7 +246,7 @@ fun AppShell(
     // Always the list, never the single request, even at 1 (6).
     val openApprovalsList = remember(navController) { { navController.navigateTopLevel(ApprovalsRoute) } }
     val indicator = remember(open, gate.gated, current, callShown) {
-        val on = { route: kotlin.reflect.KClass<*> -> callShown || current?.hierarchy?.any { it.hasRoute(route) } == true }
+        val on = indicatorHiddenBy(callShown) { route -> current?.hierarchy?.any { it.hasRoute(route) } == true }
         approvalsIndicator(open, gate.gated, on, openApprovalsList)
     }
     val chrome = remember(accountName, photo, bell?.unread, bell?.urgent, bell == null) {
@@ -837,6 +837,15 @@ internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
     SendRoute::class,
     TransferOutRoute::class,
 )
+
+/**
+ * Whether the indicator is to be hidden for a route ([approvalsIndicator]'s `on`): every route while a call's screen covers the
+ * shell ([callShown]), else the current destination's own ([onRoute]).
+ */
+internal fun indicatorHiddenBy(
+    callShown: Boolean,
+    onRoute: (kotlin.reflect.KClass<*>) -> Boolean,
+): (kotlin.reflect.KClass<*>) -> Boolean = { route -> callShown || onRoute(route) }
 
 /**
  * The indicator the shell provides (2, 8): none while the vault is held or the check due ([gated]), on a screen of

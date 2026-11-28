@@ -1,7 +1,6 @@
 package com.vettid.feature.messages
 
 import androidx.compose.runtime.CompositionLocalProvider
-import com.vettid.core.ui.components.LocalApprovalsIndicator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,6 +90,7 @@ import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.ShellChrome
 import com.vettid.core.ui.components.TileStyle
 import com.vettid.core.ui.components.TopLevelScaffold
+import com.vettid.core.ui.components.WithoutApprovalsIndicatorWhile
 import com.vettid.core.ui.components.rememberTopBarSearch
 import com.vettid.core.ui.components.VettIdFab
 import com.vettid.core.ui.components.VettIdListRow
@@ -414,7 +414,7 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
     // The camera and the photo draft cover the conversation: no approvals indicator under them (ANDROID-PLAN §4
     // "The approvals indicator" 2).
     val covered = state.capturing || state.photoDraft != null
-    CompositionLocalProvider(LocalApprovalsIndicator provides LocalApprovalsIndicator.current.takeUnless { covered }) {
+    WithoutApprovalsIndicatorWhile(hidden = covered) {
         DetailScaffold(
             onBackClick = actions.onBack,
             modifier = modifier.imePadding(),

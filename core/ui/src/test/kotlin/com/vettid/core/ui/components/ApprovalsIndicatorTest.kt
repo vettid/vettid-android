@@ -6,12 +6,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -29,6 +37,7 @@ import com.vettid.core.ui.theme.LightColors
 import com.vettid.core.ui.theme.VettIdTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +66,57 @@ class ApprovalsIndicatorTest {
                 }
             }
         }
+    }
+
+    /** (#17921) The small count badge says nothing of its own: the button's one description holds the count. */
+    @Test
+    fun theSmallBadgeIsSilent() {
+        show(ApprovalsIndicator(count = 3, onClick = {}))
+        val badge = rule.onNodeWithTag("approvals_badge", useUnmergedTree = true).fetchSemanticsNode()
+        assertEquals(false, badge.config.contains(SemanticsProperties.ContentDescription))
+        assertEquals(false, badge.config.contains(SemanticsProperties.Text))
+        // What a screen reader is given: no "3" of its own, the count only in the button's one description.
+        rule.onAllNodesWithText("3").assertCountEquals(0)
+        val button = rule.onNodeWithTag("top_bar_approvals").fetchSemanticsNode()
+        assertEquals(true, button.config[SemanticsProperties.ContentDescription].single().contains("3"))
+    }
+
+    /** (#17921) The count badge is the primary container's colour, never the error's (red is for urgency only). */
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun theCountBadgeIsNeverRed() {
+        var expected = androidx.compose.ui.graphics.Color.Unspecified
+        var red = androidx.compose.ui.graphics.Color.Unspecified
+        rule.setContent {
+            VettIdTheme {
+                expected = MaterialTheme.colorScheme.primaryContainer
+                red = MaterialTheme.colorScheme.error
+                CompositionLocalProvider(LocalApprovalsIndicator provides ApprovalsIndicator(count = 7, onClick = {})) {
+                    VettIdTopAppBar("Messages", {}, "Al", {}, bell = NotificationBell(0, false) {})
+                }
+            }
+        }
+        val px = rule.onNodeWithTag("approvals_badge", useUnmergedTree = true).captureToImage().toPixelMap()
+        // Inside the pill, clear of the digit: the badge's own fill.
+        val fill = px[px.width / 2, 2]
+        assertEquals("the badge's fill", expected.toArgb(), fill.toArgb())
+        assertNotEquals("not red", red.toArgb(), fill.toArgb())
+    }
+
+    /** (#17921) While something covers its screen the indicator is not there; once it goes, it is again. */
+    @Test
+    fun aCoveringScreenHidesItWhileItCovers() {
+        var covered by mutableStateOf(true)
+        rule.setContent {
+            VettIdTheme {
+                CompositionLocalProvider(LocalApprovalsIndicator provides ApprovalsIndicator(count = 2, onClick = {})) {
+                    WithoutApprovalsIndicatorWhile(hidden = covered) { VettIdBackTopBar(onBackClick = {}) }
+                }
+            }
+        }
+        rule.onAllNodesWithTag("top_bar_approvals").assertCountEquals(0)
+        covered = false
+        rule.onAllNodesWithTag("top_bar_approvals").assertCountEquals(1)
     }
 
     @Test

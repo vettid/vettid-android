@@ -1,6 +1,5 @@
 package com.vettid.feature.connections
 
-import com.vettid.core.ui.components.LocalApprovalsIndicator
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,6 +70,7 @@ import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.ShellChrome
 import com.vettid.core.ui.components.TopLevelScaffold
+import com.vettid.core.ui.components.WithoutApprovalsIndicatorWhile
 import com.vettid.core.ui.components.rememberTopBarSearch
 import com.vettid.core.ui.components.VettIdFab
 import com.vettid.core.ui.format.Times
@@ -226,7 +226,7 @@ fun NavGraphBuilder.connectionsDestination(chrome: ShellChrome, host: Connection
         )
         // The share sheet covers the page (a request's answer when opened from one): no approvals indicator under it (§4
         // "The approvals indicator" 2).
-        CompositionLocalProvider(LocalApprovalsIndicator provides LocalApprovalsIndicator.current.takeUnless { shareState.visible }) {
+        WithoutApprovalsIndicatorWhile(hidden = shareState.visible) {
             ConnectionDetailScreen(
                 state = state,
                 actions = DetailActions(

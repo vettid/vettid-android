@@ -84,4 +84,43 @@ class ShellApprovalsIndicatorTest {
         )
         for (route in hidden) assertNull(route.simpleName, approvalsIndicator(open, gated = false, on(route)) {})
     }
+
+    /** (#17921) Under a call's screen, which covers the shell, every route hides it; else the current destination decides. */
+    @Test
+    fun hiddenUnderACall() {
+        val conversation = on(ConversationRoute::class)
+        assertNull(approvalsIndicator(open, gated = false, indicatorHiddenBy(callShown = true, conversation)) {})
+        assertNotNull(approvalsIndicator(open, gated = false, indicatorHiddenBy(callShown = false, conversation)) {})
+        assertNull(approvalsIndicator(open, gated = false, indicatorHiddenBy(callShown = false, on(SendRoute::class))) {})
+    }
+
+    /**
+     * (#17921) The shell's own wiring: the indicator is decided again when the destination changes (`current` among the keys:
+     * the Send hide depends on it), the call's screen comes or goes, the count or the gate changes; and with [indicatorHiddenBy].
+     */
+    @Test
+    fun theShellDecidesAgainForEachDestination() {
+        val shell = java.io.File("src/main/kotlin/com/vettid/app/ui/AppShell.kt").readLines().map { it.trim() }
+        assertEquals(true, shell.contains("val indicator = remember(open, gate.gated, current, callShown) {"))
+        assertEquals(
+            true,
+            shell.contains("val on = indicatorHiddenBy(callShown) { route -> current?.hierarchy?.any { it.hasRoute(route) } == true }"),
+        )
+        assertEquals(true, shell.contains("approvalsIndicator(open, gate.gated, on, openApprovalsList)"))
+        assertEquals(true, shell.contains("LocalApprovalsIndicator provides indicator,"))
+    }
+
+    /** (#17921) The screens that cover themselves hide it while they do: the share sheet and the conversation's camera. */
+    @Test
+    fun theCoveringScreensHideItWhileTheyCover() {
+        fun lines(path: String) = java.io.File(path).readLines().map { it.trim() }
+        assertEquals(
+            true,
+            lines("../feature/connections/src/main/kotlin/com/vettid/feature/connections/ConnectionsScreen.kt")
+                .contains("WithoutApprovalsIndicatorWhile(hidden = shareState.visible) {"),
+        )
+        val messages = lines("../feature/messages/src/main/kotlin/com/vettid/feature/messages/MessagesScreen.kt")
+        assertEquals(true, messages.contains("val covered = state.capturing || state.photoDraft != null"))
+        assertEquals(true, messages.contains("WithoutApprovalsIndicatorWhile(hidden = covered) {"))
+    }
 }
