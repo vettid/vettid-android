@@ -1,5 +1,6 @@
 package com.vettid.core.data.vault
 
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.AuditExportAnswer
 import com.vettid.core.vault.AuditExportFilters
 import com.vettid.core.vault.VaultApi
@@ -129,6 +130,8 @@ class HistoryExportManager(
     override suspend fun preview(filter: AuditFilter): ExportAnswer = vaultGuard { ExportAnswer.of(ops().preview(filter.exportFilters())) }
 
     override suspend fun export(filter: AuditFilter, format: ExportFormat, uptoSeq: Long, pin: String): ExportAnswer {
+        // (#17934) A PIN not of the vault's form is not sent.
+        if (!PinPolicy.wellFormed(pin)) throw VaultFailure(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
         val f = filter.exportFilters()
         val send: suspend () -> ExportAnswer = {
             vaultGuard { ops().export(f, format.wire, uptoSeq, pin).let { (a, at) -> ExportAnswer.of(a, at) } }

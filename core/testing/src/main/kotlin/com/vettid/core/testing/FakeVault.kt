@@ -573,8 +573,12 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
         return overviewValue
     }
 
+    /** When set, [changePin] waits for it after recording the call: a change in flight. */
+    var changePinGate: CompletableDeferred<Unit>? = null
+
     override suspend fun changePin(pin: String, newPin: String) {
         call("changePin")
+        changePinGate?.await()
         lastPin = newPin
     }
 

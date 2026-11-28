@@ -2,6 +2,7 @@ package com.vettid.core.data.vault
 
 import com.vettid.core.crypto.envelope.Inner
 import com.vettid.core.crypto.envelope.Ulid
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.FeedItem
 import com.vettid.core.vault.HeldCounts
 import com.vettid.core.vault.OwnerCheckPassed
@@ -255,6 +256,19 @@ class OwnerCheckManagerTest {
         ops.status = OwnerCheckStatus("ok", now.plus(Duration.ofMinutes(61)).toString(), 86_400)
         m.refreshOwnerCheck()
         assertFalse(m.ownerCheck.value!!.warning(now))
+    }
+
+    /** (#17934) A PIN not of the vault's form is not sent: nothing reaches the vault, so nothing counts. */
+    @Test
+    fun aMalformedPinIsNotSent() = runTest {
+        val ops = Ops().apply { status = OwnerCheckStatus("held", "2026-10-06T11:00:00Z", 86_400, hold = true) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        for (bad in listOf("97531", "97531a", "")) {
+            assertEquals(OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED), m.check(bad, "pw", null))
+        }
+        advanceUntilIdle()
+        assertTrue(ops.checks.isEmpty())
     }
 
     @Test

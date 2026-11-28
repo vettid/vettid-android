@@ -34,6 +34,9 @@ object PinPolicy {
      */
     fun wellFormed(pin: String): Boolean = pin.length in MIN_LENGTH..MAX_LENGTH && pin.all { it in '0'..'9' }
 
+    /** The failure code of a PIN refused for its form at the data layer, before anything is sent or locked. */
+    const val CODE_NOT_WELL_FORMED = "pin_not_well_formed"
+
     /**
      * What a PIN field keeps of [typed]: its ASCII digits, at most [MAX_LENGTH]. Not `Char.isDigit`, which also takes the
      * Arabic-Indic, fullwidth and other Unicode digits a keyboard may type, and the vault refuses.

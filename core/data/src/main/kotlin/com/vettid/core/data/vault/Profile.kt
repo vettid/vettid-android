@@ -2,6 +2,7 @@ package com.vettid.core.data.vault
 
 import com.vettid.core.crypto.IkFingerprint
 import com.vettid.core.data.account.AccountNames
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.NameRequest
 import com.vettid.core.vault.Profile
 import com.vettid.core.vault.VaultOpException
@@ -210,6 +211,8 @@ class ProfileManager(
 
     @Suppress("ReturnCount")
     override suspend fun changeName(pin: String, password: String, firstName: String, lastName: String): NameChangeOutcome {
+        // (#17934) A PIN not of the vault's form is not sent.
+        if (!PinPolicy.wellFormed(pin)) return NameChangeOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
         val first = AccountNames.normalize(firstName) ?: return NameChangeOutcome.Invalid
         val last = AccountNames.normalize(lastName) ?: return NameChangeOutcome.Invalid
         return try {
