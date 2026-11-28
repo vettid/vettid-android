@@ -141,6 +141,10 @@ class WalletCancelledCallerTest {
         assertTrue("nowhere", m.import("Old", Network.TESTNET4, "pw".toCharArray(), "a b c".toCharArray(), null, caps).capsNotSaved)
         ops.capsSetFails = null
         assertFalse("at the vault", m.import("Older", Network.TESTNET4, "pw".toCharArray(), "a b c".toCharArray(), null, caps).capsNotSaved)
+        flagsFile.failSave = false
+        ops.capsSetFails = "internal"
+        assertFalse("kept on this phone", m.import("Oldest", Network.TESTNET4, "pw".toCharArray(), "a b c".toCharArray(), null, caps).capsNotSaved)
+        ops.capsSetFails = null
     }
 
     /** (#17921) An import a lock overtook still says what this phone could not record, from the step the lock did not cut. */
