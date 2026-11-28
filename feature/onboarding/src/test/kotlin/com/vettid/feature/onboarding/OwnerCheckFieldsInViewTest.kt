@@ -75,6 +75,27 @@ class OwnerCheckFieldsInViewTest {
         rule.onNodeWithTag("owner_check_maybe_counted").assertIsDisplayed()
     }
 
+    /**
+     * (#17918) During a backoff the wait line takes the message line's place: the fields are brought into view instead, not a
+     * line that is not there.
+     */
+    @Test
+    fun duringABackoffTheFieldsAreBroughtIntoViewInsteadOfTheMessage() {
+        val now = Instant.now()
+        val view = OwnerCheckView(
+            OwnerCheckState.HELD, now.minusSeconds(60), 86_400, 0, hold = true, holdOffUntil = null,
+            waiting = WaitingCounts(messages = 12, requests = 3, calls = 2, other = 5),
+            idleLockAt = now.plusSeconds(7_200),
+        )
+        val state = OwnerCheckUiState(
+            mode = OwnerCheckMode.GATED, view = view, message = OwnerCheckMessage.MaybeCounted(2), waitSeconds = 30,
+        )
+        rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("owner_check_maybe_counted").assertDoesNotExist()
+        rule.onNodeWithTag("owner_check_password").assertIsDisplayed()
+    }
+
     /** With checks already failed, the "checks left" line under the fields is the group's last: it is brought into view too. */
     @Test
     fun theChecksLeftLineIsBroughtIntoViewWithTheFields() {

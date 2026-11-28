@@ -1,10 +1,12 @@
 package com.vettid.core.ui.components
 
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
@@ -23,13 +25,47 @@ class InputGuard {
     /** True while at least one composed screen reports unsent input. */
     val active: Boolean get() = holders > 0
 
+    private var opening by mutableIntStateOf(0)
+
+    /**
+     * (#17918) A shell dialog or sheet is composed but its window's content has not run yet: its fields have not reported
+     * their input or registered their wipe. The check does not decide over it until it has (at most [WINDOW_WAIT_MS]).
+     */
+    val windowsOpening: Boolean get() = opening > 0
+
+    internal fun windowOpening() { opening += 1 }
+
+    internal fun windowReady() { opening = (opening - 1).coerceAtLeast(0) }
+
+    /**
+     * Tests only: a shell window that opened and whose content never runs, so that the check's bound on the wait
+     * ([WINDOW_WAIT_MS]) can be held to. The call returned is the window's end.
+     */
+    @VisibleForTesting
+    fun openWindowThatNeverShows(): () -> Unit {
+        val report = WindowReport(this)
+        report.opening()
+        return report::ready
+    }
+
     internal fun acquire() { holders += 1 }
 
     internal fun release() { holders = (holders - 1).coerceAtLeast(0) }
 
     private val wipers = mutableListOf<() -> Unit>()
 
-    internal fun addWiper(w: () -> Unit) { wipers += w }
+    /**
+     * (#17918) True from the check's wipe until it lets go ([cover], [uncover]). A secret field that registers meanwhile is
+     * blanked at once: on a new composition (a state restore) a dialog's field may register only after the wipe that
+     * latched the check, and would otherwise keep what was typed under it.
+     */
+    var covering: Boolean = false
+        private set
+
+    internal fun addWiper(w: () -> Unit) {
+        wipers += w
+        if (covering) w()
+    }
 
     internal fun removeWiper(w: () -> Unit) { wipers -= w }
 
@@ -39,6 +75,17 @@ class InputGuard {
      * not secrets stay.
      */
     fun wipeSecrets() { wipers.toList().forEach { it() } }
+
+    /** The check covers now: every secret registered is blanked ([wipeSecrets]), and every one registered from now on too. */
+    fun cover() {
+        covering = true
+        wipeSecrets()
+    }
+
+    /** The check no longer covers: secrets typed from now on are kept until it covers again. */
+    fun uncover() {
+        covering = false
+    }
 }
 
 /**
@@ -56,6 +103,54 @@ fun WipesOnCover(wipe: () -> Unit) {
         onDispose { guard.removeWiper(w) }
     }
 }
+
+/**
+ * (#17918) One shell window's report to the guard ([InputGuard.windowsOpening]): opening from when the wrapper composes in the
+ * shell (its own composition), ready once the window's content has run ([WindowShown]) or the window has gone.
+ */
+@Stable
+internal class WindowReport(private val guard: InputGuard) {
+    private var open = false
+
+    fun opening() {
+        if (!open) {
+            open = true
+            guard.windowOpening()
+        }
+    }
+
+    fun ready() {
+        if (open) {
+            open = false
+            guard.windowReady()
+        }
+    }
+}
+
+/** A shell window's report, opening while this is composed in the shell; null outside the shell. */
+@Composable
+internal fun rememberWindowReport(): WindowReport? {
+    val guard = LocalInputGuard.current ?: return null
+    val report = remember(guard) { WindowReport(guard) }
+    DisposableEffect(report) {
+        report.opening()
+        onDispose { report.ready() }
+    }
+    return report
+}
+
+/** Composed inside the window's content: the window has run, so its fields have reported. */
+@Composable
+internal fun WindowShown(report: WindowReport?) {
+    if (report == null) return
+    DisposableEffect(report) {
+        report.ready()
+        onDispose { }
+    }
+}
+
+/** The longest the daily check waits for a shell window's content to run before it decides anyway. */
+const val WINDOW_WAIT_MS = 1_000L
 
 /** The shell's guard; null outside the shell (reporting then does nothing). */
 val LocalInputGuard = staticCompositionLocalOf<InputGuard?> { null }
