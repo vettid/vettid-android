@@ -424,11 +424,13 @@ class OwnerCheckInputTest {
     /** (#17918) A window that never shows its content holds the check off for [WINDOW_WAIT_MS], and not a moment longer. */
     @Test
     fun `a window that never shows holds an overdue check off for the wait's bound only`() {
+        // The bound itself, a second: the check is held off past its deadline plus five minutes by this at most.
+        assertEquals(1_000L, WINDOW_WAIT_MS)
         screen = Screen.STUCK_WINDOW
         due(overdue = true)
         rule.mainClock.autoAdvance = false
         show()
-        rule.mainClock.advanceTimeBy(WINDOW_WAIT_MS - 200)
+        rule.mainClock.advanceTimeBy(800)
         checkNotShown()
         rule.mainClock.advanceTimeBy(400)
         checkShown()
