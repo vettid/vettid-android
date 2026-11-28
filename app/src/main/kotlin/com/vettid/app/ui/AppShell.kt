@@ -246,7 +246,7 @@ fun AppShell(
     // Always the list, never the single request, even at 1 (6).
     val openApprovalsList = remember(navController) { { navController.navigateTopLevel(ApprovalsRoute) } }
     val indicator = remember(open, gate.gated, current, callShown) {
-        val on = { route: kotlin.reflect.KClass<*> -> callShown || current?.hierarchy?.any { it.hasRoute(route) } == true }
+        val on = indicatorHiddenBy(callShown) { route -> current?.hierarchy?.any { it.hasRoute(route) } == true }
         approvalsIndicator(open, gate.gated, on, openApprovalsList)
     }
     val chrome = remember(accountName, photo, bell?.unread, bell?.urgent, bell == null) {
@@ -820,8 +820,9 @@ private fun Modifier.consumeAllPointers(): Modifier = pointerInput(Unit) {
  * and the flows its tap must not leave midway: the wallet's flows that [popWalletSecrets] pops (a wallet being made or
  * imported with its limit, a phrase being backed up, a payment being reviewed and signed, which Back is held for), and a
  * move to a new phone (every other way out of it rejects the transfer). A screen Send opens on top of itself (Backup,
- * the chain server, Spending limits) keeps it: its tap pops Send too, but the signing, the broadcast and a limit's raise
- * finish whatever happens to the screen, and a signed payment stays for the next Send. The profile photo's camera,
+ * the chain server, Spending limits) keeps it: its tap pops Send too, but the signing, the broadcast and a limit's raise or
+ * lower (with the showing of the vault's answer) finish whatever happens to the screen, and a signed payment stays for the
+ * next Send. The profile photo's camera,
  * inside its screen, clears it itself.
  */
 internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
@@ -837,6 +838,15 @@ internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
     SendRoute::class,
     TransferOutRoute::class,
 )
+
+/**
+ * Whether the indicator is to be hidden for a route ([approvalsIndicator]'s `on`): every route while a call's screen covers the
+ * shell ([callShown]), else the current destination's own ([onRoute]).
+ */
+internal fun indicatorHiddenBy(
+    callShown: Boolean,
+    onRoute: (kotlin.reflect.KClass<*>) -> Boolean,
+): (kotlin.reflect.KClass<*>) -> Boolean = { route -> callShown || onRoute(route) }
 
 /**
  * The indicator the shell provides (2, 8): none while the vault is held or the check due ([gated]), on a screen of
