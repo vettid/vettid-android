@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.wallet.SpendingLimitsRoute
@@ -71,7 +72,7 @@ data class SpendingLimitsUiState(
     val plan: CapsPlan get() = CapsEdit.plan(perTx, perPeriod, form, raiseForm)
 
     /** The PIN and password are typed in full enough to send. */
-    val secretsReady: Boolean get() = pin.length in PIN_LENGTH && password.isNotEmpty()
+    val secretsReady: Boolean get() = PinPolicy.wellFormed(pin) && password.isNotEmpty()
 
     /** Nothing can be started while something is under way. */
     val idle: Boolean get() = !busy && !closed
@@ -194,7 +195,7 @@ class SpendingLimitsViewModel @Inject constructor(
     fun toggleUnit() = mutable.update { it.copy(form = it.form.toggled()) }
 
     fun setPin(v: String) =
-        mutable.update { it.copy(pin = v.filter { c -> c in '0'..'9' }.take(PIN_LENGTH.last), error = null, errorCode = null) }
+        mutable.update { it.copy(pin = PinPolicy.digits(v), error = null, errorCode = null) }
 
     fun setPassword(v: String) = mutable.update { it.copy(password = v, error = null, errorCode = null) }
 

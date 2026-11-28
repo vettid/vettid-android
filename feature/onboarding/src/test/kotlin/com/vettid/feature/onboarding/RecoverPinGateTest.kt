@@ -44,6 +44,17 @@ class RecoverPinGateTest {
         unlock(step.copy(pin = "97531")).assertIsNotEnabled()
     }
 
+    /** Not only the length: a PIN with a character other than 0-9, or over 32 digits, may not be sent. */
+    @Test
+    fun aPinOfAnotherFormMayNot() {
+        unlock(step.copy(pin = "97531a")).assertIsNotEnabled()
+    }
+
+    @Test
+    fun aPinOver32DigitsMayNot() {
+        unlock(step.copy(pin = "1".repeat(33))).assertIsNotEnabled()
+    }
+
     @Test
     fun aWellFormedPinWaitsForTheBackoff() {
         unlock(step.copy(pin = "975310", waitSeconds = 30)).assertIsNotEnabled()

@@ -2,7 +2,6 @@ package com.vettid.core.data.vault
 
 import com.vettid.core.data.policy.PinPolicy
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -46,6 +45,7 @@ class PinFormWiringTest {
                 "requirePinForm(pin)",
             "override suspend fun changePassword(password: String, newPassword: String, pin: String?) = guard {" to
                 "pin?.let { requirePinForm(it) }",
+            "override suspend fun enroll(pin: String, onStep: (EnrollStep) -> Unit) {" to "requirePinForm(pin)",
         )
         for ((start, first) in cases) {
             if (start.startsWith("private suspend fun unlockStep(")) {
@@ -59,21 +59,60 @@ class PinFormWiringTest {
         }
     }
 
-    /** The two helpers refuse exactly what [PinPolicy.wellFormed] refuses, with one code. */
+    /** The credential's creation with the PIN (Release R): its signature spans lines, so its body is found after it. */
     @Test
-    fun theRefusalIsTheVaultPinsForm() {
-        assertTrue(
-            code.contains(
-                "if (PinPolicy.wellFormed(pin)) null else UnlockAttempt.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)",
-            ),
+    fun theCredentialsCreationRefusesAMalformedPinFirst() {
+        val i = code.indexOfFirst { it == "override suspend fun createCredential(" }
+        assertTrue(i >= 0)
+        val body = code.drop(i).indexOfFirst { it == ") = guard {" } + i
+        assertEquals("pin?.let { requirePinForm(it) }", code[body + 1])
+    }
+
+    /**
+     * Every [VaultManager] entry point that takes a PIN is gated, or reaches a gate as named here: a new one fails this test
+     * until it is one or the other. Its scope is this file; the managers that send a PIN themselves (the daily check, a name
+     * change, the history export, the release update, the wallet) are gated by hand, each with its own test, and the vote
+     * release is the one known exception (#17948).
+     */
+    @Test
+    fun noEntryPointTakesAPinWithoutAGate() {
+        val text = File("src/main/kotlin/com/vettid/core/data/vault/VaultManager.kt").readText()
+        val entries = Regex("""override (?:suspend )?fun (\w+)\(""").findAll(text)
+            .filter { Regex("""\b(pin|newPin)\s*:""").containsMatchIn(parameters(text, it.range.last + 1)) }
+            .map { it.groupValues[1] }
+            .toSet()
+        val gated = setOf(
+            "finishMove", "changePin", "newCredential", "recoveryOpen", "resumeLostOk", "deleteVault", "renewPhoneSecret",
+            "transferApprove", "changePassword", "enroll", "createCredential",
         )
-        assertTrue(
-            code.contains(
-                "if (!pins.all(PinPolicy::wellFormed)) throw VaultFailure(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)",
-            ),
+        val reachesAGate = mapOf(
+            // unlockOnce, then unlockStep's gate.
+            "unlock" to "unlockStep",
+            "unlockWithCheck" to "unlockStep",
+            "unlockCancellingRecovery" to "unlockStep",
+            "recoveryUnlock" to "unlockStep",
+            // The release update's own: ReleaseUpdate checks the PIN before its lock; its unlock is unlockStep.
+            "returnToPreviousRelease" to "ReleaseUpdate.returnToPrevious",
+            // Enrolment: sent only from enroll's run (gated); a resume has no PIN.
+            "post" to "enroll",
+            // Compares a request already posted with this PIN: sends nothing.
+            "postedHere" to "sends nothing",
         )
-        // The forms the helpers refuse (PoliciesTest holds the rule itself).
-        for (bad in listOf("", "12345", "1".repeat(33), "12345a", "١٢٣٤٥٦", " 123456")) assertFalse(bad, PinPolicy.wellFormed(bad))
-        assertTrue(PinPolicy.wellFormed("975310"))
+        assertEquals(emptySet<String>(), entries - gated - reachesAGate.keys)
+        assertEquals("no stale names", emptySet<String>(), (gated + reachesAGate.keys) - entries)
+    }
+
+    /** The parameter list that starts at [from] (just after its `(`), to its own `)`: a lambda type's `(…)` is inside it. */
+    private fun parameters(text: String, from: Int): String {
+        var depth = 1
+        var i = from
+        while (i < text.length && depth > 0) {
+            when (text[i]) {
+                '(' -> depth++
+                ')' -> depth--
+            }
+            i++
+        }
+        return text.substring(from, i - 1)
     }
 }

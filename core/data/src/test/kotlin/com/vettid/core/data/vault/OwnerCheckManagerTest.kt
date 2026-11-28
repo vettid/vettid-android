@@ -1065,6 +1065,19 @@ class OwnerCheckManagerTest {
         assertEquals(1, ops.checks.size)
     }
 
+    /** (#17934) A check refused for its PIN's form still ends the PIN an unlock kept for a password-only retry. */
+    @Test
+    fun aMalformedPinsCheckStillForgetsTheKeptPin() = runTest {
+        val ops = Ops().apply { status = OwnerCheckStatus("held", "2026-10-06T11:00:00Z", 86_400, failures = 1) }
+        val m = manager(ops)
+        ops.checkError = "bad_password"
+        m.afterUnlock("975310", "nope", m.foregroundGeneration)
+        val sent = ops.checks.size
+        assertEquals(OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED), m.check("97531a", "pw", null))
+        assertNull(m.takeUnlockPin())
+        assertEquals(sent, ops.checks.size)
+    }
+
     /** (ANDROID-PLAN 0.1.93) A wrong password or a backoff after the unlock keeps the PIN for the held screen, once. */
     @Test
     fun theUnlockKeepsThePinForAPasswordOnlyRetry() = runTest {

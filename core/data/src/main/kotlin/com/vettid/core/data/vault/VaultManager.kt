@@ -2538,6 +2538,7 @@ class VaultManager(
     // --- VaultRepository ---
 
     override suspend fun enroll(pin: String, onStep: (EnrollStep) -> Unit) {
+        requirePinForm(pin) // (#17934) §11.3 names vault.enroll: a new PIN of another form is never sent either
         // (Review M1) A run without a PIN (a resume) joined here that made no vault: nothing was enrolled with [pin].
         if (!enrolment(pin, onStep)) throw VaultFailure(FailureKind.RETRY, CODE_ENROLL_NOT_MADE)
     }
@@ -2675,6 +2676,7 @@ class VaultManager(
         onStep: (EnrollStep) -> Unit,
         pin: String?,
     ) = guard {
+        pin?.let { requirePinForm(it) }
         // Read before the vault's calls: a lock, a refusal or a wipe from here on keeps the phase it published.
         val gen = generation
         val s = session()
@@ -5761,19 +5763,6 @@ class VaultManager(
      * so that what the device sends again for it (the status read's re-sends) passes the lock gate as its first send did.
      */
     private suspend fun <T> lockTimeIo(block: suspend () -> T): T = withContext(Dispatchers.IO + VaultDevice.LockTimeSend) { block() }
-
-    /**
-     * (#17934) A PIN not of the vault's form (§11.3, [PinPolicy.wellFormed]) is refused here, at the data layer, before anything
-     * is sent or locked: no screen can skip it. Every screen checks it first, so this is never shown in practice; the vault
-     * would refuse it too.
-     */
-    private fun pinFormRefused(pin: String): UnlockAttempt.Failed? =
-        if (PinPolicy.wellFormed(pin)) null else UnlockAttempt.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
-
-    /** As [pinFormRefused], thrown: for the operations that answer with a [VaultFailure]. */
-    private fun requirePinForm(vararg pins: String) {
-        if (!pins.all(PinPolicy::wellFormed)) throw VaultFailure(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
-    }
 
     /**
      * Runs [block] on the IO dispatcher and turns every failure into a [VaultFailure]. [resend]: only for an idempotent
