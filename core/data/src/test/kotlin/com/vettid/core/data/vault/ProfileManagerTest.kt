@@ -2,6 +2,7 @@ package com.vettid.core.data.vault
 
 import com.vettid.core.crypto.Base64s
 import com.vettid.core.crypto.IkFingerprint
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.NameRequest
 import com.vettid.core.vault.Profile
 import com.vettid.core.vault.VaultJson
@@ -112,6 +113,16 @@ class ProfileManagerTest {
         assertEquals(7, r.request.seq)
         assertEquals(Instant.parse("2026-10-07T12:00:00Z"), r.request.requestedAt)
         assertEquals(listOf(r.request), requests)
+    }
+
+    /** (#17934) A PIN not of the vault's form is not sent. */
+    @Test
+    fun aMalformedPinIsNotSent() = runTest {
+        assertEquals(
+            NameChangeOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED),
+            m.changeName("24681", "pw", "Ada", "King"),
+        )
+        assertTrue(ops.nameSets.isEmpty())
     }
 
     @Test

@@ -23,6 +23,7 @@ import com.vettid.core.crypto.CredentialKeyFingerprint
 import com.vettid.core.crypto.altchan.ReleaseTraits
 import com.vettid.core.data.KeystoreFileStore
 import com.vettid.core.data.account.MemberGateway
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.data.social.InviteLinks
 import com.vettid.core.data.social.SocialManager
 import com.vettid.core.data.items.ItemsManager
@@ -2537,6 +2538,7 @@ class VaultManager(
     // --- VaultRepository ---
 
     override suspend fun enroll(pin: String, onStep: (EnrollStep) -> Unit) {
+        requirePinForm(pin) // (#17934) §11.3 names vault.enroll: a new PIN of another form is never sent either
         // (Review M1) A run without a PIN (a resume) joined here that made no vault: nothing was enrolled with [pin].
         if (!enrolment(pin, onStep)) throw VaultFailure(FailureKind.RETRY, CODE_ENROLL_NOT_MADE)
     }
@@ -2674,6 +2676,7 @@ class VaultManager(
         onStep: (EnrollStep) -> Unit,
         pin: String?,
     ) = guard {
+        pin?.let { requirePinForm(it) }
         // Read before the vault's calls: a lock, a refusal or a wipe from here on keeps the phase it published.
         val gen = generation
         val s = session()
@@ -2830,6 +2833,8 @@ class VaultManager(
         twoStepScreen: Boolean = false,
         pinTaken: Int? = null,
     ): StepOutcome {
+        // (#17934) Every unlock: a PIN not of the vault's form is never sent, whatever screen typed it.
+        pinFormRefused(pin)?.let { return StepOutcome(it) }
         // (#244 review B3) A vault.locking received from here on is judged after this unlock: its own (§11.4) is stale then.
         val ticket = unlockNotices.begin()
         try {
@@ -3391,6 +3396,7 @@ class VaultManager(
     }
 
     override suspend fun changePin(pin: String, newPin: String) = guard {
+        requirePinForm(pin, newPin)
         session().openApi.pinChange(pin, newPin)
     }
 
@@ -3438,6 +3444,7 @@ class VaultManager(
     }
 
     override suspend fun deleteVault(pin: String, password: String) {
+        requirePinForm(pin) // (#17934) before the deletion's bound is counted
         // ANDROID-PLAN 0.1.54: the deletion's bound is at least this request's `exp` plus 2 minutes (a credential
         // operation's exp is 10 minutes after it is sent, ChangeTypes.EXP; taken here on this phone's clock).
         // Counted and set in one step under the lock a clear's end looks at the count under: a clear never takes the bound
@@ -3935,6 +3942,7 @@ class VaultManager(
 
     /** (Release R, §11.14.9) With the PIN, which the vault verifies; the change closes the recovery generation. */
     override suspend fun changePassword(password: String, newPassword: String, pin: String?) = guard {
+        pin?.let { requirePinForm(it) }
         val rec = record.recordGeneration
         // §11.14.9 step 2: an earlier change is decided first.
         changes.gate(carriesPin = pin != null && local.phone.inUse)
@@ -3953,6 +3961,7 @@ class VaultManager(
      * change is decided, not repeated; [ChangeSender]).
      */
     override suspend fun changePin(pin: String, newPin: String, password: String) = guard {
+        requirePinForm(pin, newPin)
         val rec = record.recordGeneration
         val phone = local.phone
         if (!phone.inUse) throw VaultFailure(FailureKind.NOT_SUPPORTED, "no_phone_secret")
@@ -4017,6 +4026,7 @@ class VaultManager(
 
     /** `vault.secret.renew` (release R, §11.14.9): a new phone secret, the PIN unchanged. */
     override suspend fun renewPhoneSecret(pin: String, password: String): Unit = guard {
+        requirePinForm(pin)
         val rec = record.recordGeneration
         if (!local.phone.inUse) throw VaultFailure(FailureKind.NOT_SUPPORTED, "no_phone_secret")
         // §11.14.9 step 2 (also gated as a credential operation): an unresolved change is decided first.
@@ -4107,6 +4117,7 @@ class VaultManager(
      * a failure ([ChangeSender], [changes]), and [resetApplied] runs once it is decided as made.
      */
     override suspend fun newCredential(pin: String, password: String, newPassword: String) = guard {
+        requirePinForm(pin)
         val rec = record.recordGeneration
         // §11.14.9 step 2: an earlier change is decided first (the reset carries the PIN).
         changes.gate(carriesPin = true)
@@ -4234,6 +4245,7 @@ class VaultManager(
      * answer is remembered across a restart ([LocalAccount.recoveryOpenUnanswered]) and reported with the next answer.
      */
     override suspend fun recoveryOpen(pin: String, password: String): RecoveryOpenOutcome = guard {
+        requirePinForm(pin)
         val rec = record.recordGeneration
         val s = session()
         val phone = local.phone
@@ -4345,6 +4357,7 @@ class VaultManager(
      * was under way), then `credential.get`. No attempt is used. Without a bundle the recovery did not complete here.
      */
     override suspend fun resumeLostOk(pin: String): RecoveryOpenOutcome = guard {
+        requirePinForm(pin)
         local.reuse?.let { return@guard reuseLostOk(pin, it) }
         val s = session()
         val d = s.device
@@ -5319,6 +5332,7 @@ class VaultManager(
      * `device.unlinked{transferred}` that follows (step 4), which wipes this phone. Waits for it a little.
      */
     override suspend fun transferApprove(transferId: String, pin: String, password: String, signer: String?): Boolean {
+        requirePinForm(pin) // (#17934) before the approval's time is stored
         var keep = false
         val rec = record.recordGeneration
         val r = local.phone.inUse
@@ -5367,6 +5381,8 @@ class VaultManager(
 
     @Suppress("ReturnCount") // nothing sent: held, or a PIN taken before a change
     override suspend fun finishMove(pin: String, taken: Int?): UnlockAttempt {
+        // (#17934) Before the move's lock: a PIN not of the vault's form neither locks the vault nor is sent.
+        pinFormRefused(pin)?.let { return it }
         // (0.45.0 §11.14.9 step 2; N2) No lock and unlock with a PIN typed outside the two-step unlock while a PIN or
         // password change is unresolved or the PIN uncertain: nothing is sent, and "still checking" is said.
         changeHoldFlow.value?.let { return UnlockAttempt.Failed(it, ChangeResolver.CODE_UNRESOLVED) }

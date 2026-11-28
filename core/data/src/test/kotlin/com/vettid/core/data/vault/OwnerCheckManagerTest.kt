@@ -2,6 +2,7 @@ package com.vettid.core.data.vault
 
 import com.vettid.core.crypto.envelope.Inner
 import com.vettid.core.crypto.envelope.Ulid
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.FeedItem
 import com.vettid.core.vault.HeldCounts
 import com.vettid.core.vault.OwnerCheckPassed
@@ -255,6 +256,19 @@ class OwnerCheckManagerTest {
         ops.status = OwnerCheckStatus("ok", now.plus(Duration.ofMinutes(61)).toString(), 86_400)
         m.refreshOwnerCheck()
         assertFalse(m.ownerCheck.value!!.warning(now))
+    }
+
+    /** (#17934) A PIN not of the vault's form is not sent: nothing reaches the vault, so nothing counts. */
+    @Test
+    fun aMalformedPinIsNotSent() = runTest {
+        val ops = Ops().apply { status = OwnerCheckStatus("held", "2026-10-06T11:00:00Z", 86_400, hold = true) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        for (bad in listOf("97531", "97531a", "")) {
+            assertEquals(OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED), m.check(bad, "pw", null))
+        }
+        advanceUntilIdle()
+        assertTrue(ops.checks.isEmpty())
     }
 
     @Test
@@ -1049,6 +1063,19 @@ class OwnerCheckManagerTest {
         ops.status = OwnerCheckStatus("ok", "2026-10-07T12:00:00Z", 86_400)
         m.afterUnlock("975310", "pw", m.foregroundGeneration)
         assertEquals(1, ops.checks.size)
+    }
+
+    /** (#17934) A check refused for its PIN's form still ends the PIN an unlock kept for a password-only retry. */
+    @Test
+    fun aMalformedPinsCheckStillForgetsTheKeptPin() = runTest {
+        val ops = Ops().apply { status = OwnerCheckStatus("held", "2026-10-06T11:00:00Z", 86_400, failures = 1) }
+        val m = manager(ops)
+        ops.checkError = "bad_password"
+        m.afterUnlock("975310", "nope", m.foregroundGeneration)
+        val sent = ops.checks.size
+        assertEquals(OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED), m.check("97531a", "pw", null))
+        assertNull(m.takeUnlockPin())
+        assertEquals(sent, ops.checks.size)
     }
 
     /** (ANDROID-PLAN 0.1.93) A wrong password or a backoff after the unlock keeps the PIN for the held screen, once. */

@@ -499,7 +499,8 @@ class ChangePinViewModel @Inject constructor(private val vault: VaultRepository)
         when {
             // (§11.14.9) Nothing is sent while a change is being decided.
             // The current PIN is one the vault holds: 6 to 32 digits, else it is not sent (§11.3).
-            s.checking || !PinPolicy.wellFormed(s.current) -> return
+            // (#17934) Nor while this screen's own change is on its way: a second tap sends nothing.
+            s.busy || s.checking || !PinPolicy.wellFormed(s.current) -> return
             s.withPassword && s.password.isEmpty() -> return
             p != null -> state.update { it.copy(problem = p) }
             s.pin == s.current -> state.update { it.copy(same = true) }

@@ -258,6 +258,27 @@ class SettingsViewModelsTest {
         assertEquals("59173048", vault.lastPin)
     }
 
+    /** (#17934) A second tap while the change is on its way sends nothing more. */
+    @Test
+    fun aSecondTapWhileTheChangeRunsSendsNothing() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        vault.changePinGate = gate
+        val vm = ChangePinViewModel(vault)
+        vm.setCurrent("40281795")
+        vm.setPin("59173048")
+        vm.setConfirm("59173048")
+        vm.submit()
+        runCurrent()
+        assertTrue(vm.uiState.value.busy)
+        vm.submit()
+        runCurrent()
+        assertEquals(1, vault.calls.count { it == "changePin" })
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.done)
+        assertEquals(1, vault.calls.count { it == "changePin" })
+    }
+
     /**
      * "Lock and unlock now" on a phone with no usable user_guid: nothing is locked (the unlock could never open the vault
      * again), the recover-or-erase words are said, and it is not sent again. With one, the lock is asked for.
