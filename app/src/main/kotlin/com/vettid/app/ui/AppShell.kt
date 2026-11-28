@@ -820,8 +820,9 @@ private fun Modifier.consumeAllPointers(): Modifier = pointerInput(Unit) {
  * and the flows its tap must not leave midway: the wallet's flows that [popWalletSecrets] pops (a wallet being made or
  * imported with its limit, a phrase being backed up, a payment being reviewed and signed, which Back is held for), and a
  * move to a new phone (every other way out of it rejects the transfer). A screen Send opens on top of itself (Backup,
- * the chain server, Spending limits) keeps it: its tap pops Send too, but the signing, the broadcast and a limit's raise
- * finish whatever happens to the screen, and a signed payment stays for the next Send. The profile photo's camera,
+ * the chain server, Spending limits) keeps it: its tap pops Send too, but the signing, the broadcast and a limit's raise or
+ * lower (with the showing of the vault's answer) finish whatever happens to the screen, and a signed payment stays for the
+ * next Send. The profile photo's camera,
  * inside its screen, clears it itself.
  */
 internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(

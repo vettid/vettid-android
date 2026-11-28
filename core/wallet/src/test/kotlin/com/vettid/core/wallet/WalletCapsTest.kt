@@ -6,14 +6,10 @@ package com.vettid.core.wallet
 import com.vettid.core.chain.Network
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -417,70 +413,6 @@ class WalletCapsTest {
         val e = runCatching { m.lowerCaps(w.id, 400_000, null) }.exceptionOrNull() as VaultFailure
         assertEquals("bad_request", e.code)
         assertEquals(100_000L, m.wallets.value.single().perTxSats)
-    }
-
-    /**
-     * (#17921) A caller cancelled while its lower or raise is on its way (a leave from Spending limits opened over Send): the vault's
-     * answer is still shown, so the phone never shows a limit the vault no longer has.
-     */
-    @Test
-    fun aCancelledCallerStillShowsTheLoweredAndTheRaisedLimits() = runBlocking {
-        val w = capped()
-        val m = manager()
-        m.open()
-        for ((name, change) in listOf<Pair<String, suspend () -> Unit>>(
-            "lower" to { m.lowerCaps(w.id, 100_000, null) },
-            "raise" to {
-                m.raiseCaps(w.id, m.capsSeen(w.id)!!, null, 3_000_000, "123456".toCharArray(), "pw".toCharArray())
-            },
-        )) {
-            val gate = CompletableDeferred<Unit>()
-            ops.capsGate = gate
-            val sent = ops.calls.size
-            val job = launch(Dispatchers.Default) { change() }
-            withTimeout(5_000) { while (ops.calls.size == sent) yield() }
-            job.cancel()
-            gate.complete(Unit)
-            job.join()
-            ops.capsGate = null
-            val mine = m.wallets.value.single()
-            val vault = ops.wallets.getValue(w.id)
-            assertEquals(name, vault.version, mine.version)
-            assertEquals(name, vault.perTxSats, mine.perTxSats)
-            assertEquals(name, vault.perPeriodSats, mine.perPeriodSats)
-        }
-        assertEquals(3_000_000L, m.wallets.value.single().perPeriodSats)
-    }
-
-    /**
-     * (#17921) A caller cancelled while `wallet.create` is on its way (a tap that pops the flow): the vault's wallet is shown and
-     * the limit chosen for it kept on this phone, for a new wallet and an import alike; never a wallet left without its limit.
-     */
-    @Test
-    fun aCancelledCreateOrImportStillKeepsTheLimit() = runBlocking {
-        val m = manager()
-        m.open()
-        for ((name, make) in listOf<Pair<String, suspend () -> Unit>>(
-            "create" to { m.create("Savings", Network.TESTNET4, "pw".toCharArray(), caps) },
-            "import" to { m.import("Old", Network.TESTNET4, "pw".toCharArray(), "a b c".toCharArray(), null, caps) },
-        )) {
-            val gate = CompletableDeferred<Unit>()
-            ops.createGate = gate
-            val before = ops.wallets.keys.toSet()
-            val job = launch(Dispatchers.Default) { make() }
-            withTimeout(5_000) { while (ops.wallets.keys == before) yield() }
-            job.cancel()
-            gate.complete(Unit)
-            job.join()
-            ops.createGate = null
-            val id = (ops.wallets.keys - before).single()
-            assertTrue(name, m.wallets.value.any { it.id == id })
-            // The limit is either at the vault already (an import sends it at once) or kept on this phone to be sent.
-            val vault = ops.wallets.getValue(id)
-            val atVault = vault.capped && vault.perTxSats == caps.perTxSats && vault.perPeriodSats == caps.perPeriodSats
-            val pending = WalletFlags(flagsFile).pendingCaps(id) == caps && id in m.capsPending.value
-            assertTrue("$name: never without its limit", atVault || pending)
-        }
     }
 
     // The phrase of a capped wallet

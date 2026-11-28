@@ -161,12 +161,16 @@ internal class FakeWalletOps : WalletOps {
             id = "01WALLET%018d".format(++created), network = network, nextReceive = 0, caps = WalletFixtures.DEFAULT_CAPS.takeUnless { noCaps },
         )
         wallets[w.id] = w
+        createReached?.complete(Unit)
         createGate?.await()
         return w
     }
 
     /** When set, [create] waits for it once the vault has made the wallet: its answer is on the way. */
     var createGate: CompletableDeferred<Unit>? = null
+
+    /** When set, completed once [create] has made the wallet (before it waits for [createGate]). */
+    var createReached: CompletableDeferred<Unit>? = null
 
     override suspend fun revealPhrase(walletId: String, password: CharArray, pin: CharArray?): RevealedPhrase {
         handedSecrets += password
@@ -184,6 +188,9 @@ internal class FakeWalletOps : WalletOps {
     /** When set, [capsSet] and [capsRaise] wait for it once the vault has applied the change: its answer is on the way. */
     var capsGate: CompletableDeferred<Unit>? = null
 
+    /** When set, completed once a limit change reached the fake vault (before it waits for [capsGate]). */
+    var capsReached: CompletableDeferred<Unit>? = null
+
     override suspend fun capsSet(walletId: String, version: Long, perTx: Long?, perPeriod: Long?): Long {
         calls += "caps.set:$perTx:$perPeriod"
         capsSetFails?.let { refuse("wallet.caps.set", it) }
@@ -196,6 +203,7 @@ internal class FakeWalletOps : WalletOps {
         }
         return (version + 1).also {
             wallets[walletId] = w.copy(version = it, capped = true, perTxSats = perTx ?: w.perTxSats, perPeriodSats = perPeriod ?: w.perPeriodSats)
+            capsReached?.complete(Unit)
             capsGate?.await()
         }
     }
@@ -211,6 +219,7 @@ internal class FakeWalletOps : WalletOps {
         if (version != w.version) refuse("wallet.caps.raise", "conflict")
         return (version + 1).also {
             wallets[walletId] = w.copy(version = it, capped = perTx != null || perPeriod != null, perTxSats = perTx, perPeriodSats = perPeriod)
+            capsReached?.complete(Unit)
             capsGate?.await()
         }
     }
