@@ -1103,7 +1103,7 @@ class MemberApiTest {
         assertEquals(MemberApiException.RELEASE_STARTING, e.code)
         // 3:00, 6:02, 9:04 are under ten minutes; the fourth answer, at 12:06, is over: no fifth try.
         assertEquals(4, calls)
-        assertEquals(true, clock.get() - 1_000_000L < MemberApiClient.MAX_START_TOTAL_MS + 3 * 60_000L)
+        assertTrue(clock.get() - 1_000_000L < MemberApiClient.MAX_START_TOTAL_MS + 3 * 60_000L)
     }
 
     /** (#19989) The bound is ten minutes. */

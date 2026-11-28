@@ -309,9 +309,9 @@ class MemberApiClient(
     }
 
     /**
-     * [enclave], waiting while the release starts (503 `release_starting`, §11.10.5), for at most
-     * [MAX_START_TOTAL_MS] in all, measured from the first try on the [elapsed] clock (#19989, as the iPhone app): slow answers
-     * count, not only the sleeps between them. Then the last `release_starting` is thrown. Any other error, including
+     * [enclave], waiting while the release starts (503 `release_starting`, §11.10.5): no try starts once [MAX_START_TOTAL_MS]
+     * has passed since the first, on the [elapsed] clock (#19989, as the iPhone app), so slow answers count, not only the sleeps
+     * between them; the last try may itself end after that. Then the last `release_starting` is thrown. Any other error, including
      * `503 vault_unavailable` (no release yet, or the vault service paused, MEMBER-API 1.2.0), is thrown at
      * once: nothing retries it automatically. [onStarting] hears each `release_starting` (its `retry_after` in
      * seconds), so that a screen can say that the release is starting.
