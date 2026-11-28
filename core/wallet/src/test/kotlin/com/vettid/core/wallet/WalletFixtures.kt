@@ -177,6 +177,9 @@ internal class FakeWalletOps : WalletOps {
         return RevealedPhrase(words.joinToString(" ").toCharArray(), passphrase?.toCharArray())
     }
 
+    /** When set, [capsSet] and [capsRaise] wait for it once the vault has applied the change: its answer is on the way. */
+    var capsGate: CompletableDeferred<Unit>? = null
+
     override suspend fun capsSet(walletId: String, version: Long, perTx: Long?, perPeriod: Long?): Long {
         calls += "caps.set:$perTx:$perPeriod"
         capsSetFails?.let { refuse("wallet.caps.set", it) }
@@ -189,6 +192,7 @@ internal class FakeWalletOps : WalletOps {
         }
         return (version + 1).also {
             wallets[walletId] = w.copy(version = it, capped = true, perTxSats = perTx ?: w.perTxSats, perPeriodSats = perPeriod ?: w.perPeriodSats)
+            capsGate?.await()
         }
     }
 
@@ -203,6 +207,7 @@ internal class FakeWalletOps : WalletOps {
         if (version != w.version) refuse("wallet.caps.raise", "conflict")
         return (version + 1).also {
             wallets[walletId] = w.copy(version = it, capped = perTx != null || perPeriod != null, perTxSats = perTx, perPeriodSats = perPeriod)
+            capsGate?.await()
         }
     }
 

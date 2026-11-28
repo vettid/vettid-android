@@ -871,13 +871,17 @@ class WalletsManager(
             val w = walletsFlow.value.firstOrNull { it.id == walletId } ?: noWallet()
             vaultGuard { ops().capsSet(walletId, w.version, perTx, perPeriod) }
         }
-        val version = try {
-            send()
-        } catch (e: VaultFailure) {
-            if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
-            throw e
+        // (#17921) The send and the publish of what the vault answered are not cancelled with the caller (a leave from Spending
+        // limits opened over Send): a lowered limit is always shown as the vault holds it.
+        withContext(NonCancellable) {
+            val version = try {
+                send()
+            } catch (e: VaultFailure) {
+                if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
+                throw e
+            }
+            publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
         }
-        publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
     }
 
     /** The wallet's version and limits as this phone holds them now: what a raise form is chosen against ([raiseCaps]). */
@@ -926,8 +930,21 @@ class WalletsManager(
             reload(walletId, g)
             throw VaultFailure(FailureKind.CONFLICT, CAPS_CHANGED)
         }
+        // (#17921) As a lower: the raise and the publish of its answer are not cancelled with the caller.
+        withContext(NonCancellable) { raiseAndPublish(walletId, seen, perTx, perPeriod, pin, password, g) }
+    }
+
+    private suspend fun raiseAndPublish(
+        walletId: String,
+        seen: CapsSeen,
+        perTx: Long?,
+        perPeriod: Long?,
+        pin: CharArray,
+        password: CharArray,
+        g: Long,
+    ) {
         val version = try {
-            withContext(NonCancellable) { vaultGuard { ops().capsRaise(walletId, seen.version, perTx, perPeriod, pin, password) } }
+            vaultGuard { ops().capsRaise(walletId, seen.version, perTx, perPeriod, pin, password) }
         } catch (e: VaultFailure) {
             if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
             throw e

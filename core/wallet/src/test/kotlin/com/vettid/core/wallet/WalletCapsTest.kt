@@ -6,10 +6,14 @@ package com.vettid.core.wallet
 import com.vettid.core.chain.Network
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -413,6 +417,39 @@ class WalletCapsTest {
         val e = runCatching { m.lowerCaps(w.id, 400_000, null) }.exceptionOrNull() as VaultFailure
         assertEquals("bad_request", e.code)
         assertEquals(100_000L, m.wallets.value.single().perTxSats)
+    }
+
+    /**
+     * (#17921) A caller cancelled while its lower or raise is on its way (a leave from Spending limits opened over Send): the vault's
+     * answer is still shown, so the phone never shows a limit the vault no longer has.
+     */
+    @Test
+    fun aCancelledCallerStillShowsTheLoweredAndTheRaisedLimits() = runBlocking {
+        val w = capped()
+        val m = manager()
+        m.open()
+        for ((name, change) in listOf<Pair<String, suspend () -> Unit>>(
+            "lower" to { m.lowerCaps(w.id, 100_000, null) },
+            "raise" to {
+                m.raiseCaps(w.id, m.capsSeen(w.id)!!, null, 3_000_000, "123456".toCharArray(), "pw".toCharArray())
+            },
+        )) {
+            val gate = CompletableDeferred<Unit>()
+            ops.capsGate = gate
+            val sent = ops.calls.size
+            val job = launch(Dispatchers.Default) { change() }
+            withTimeout(5_000) { while (ops.calls.size == sent) yield() }
+            job.cancel()
+            gate.complete(Unit)
+            job.join()
+            ops.capsGate = null
+            val mine = m.wallets.value.single()
+            val vault = ops.wallets.getValue(w.id)
+            assertEquals(name, vault.version, mine.version)
+            assertEquals(name, vault.perTxSats, mine.perTxSats)
+            assertEquals(name, vault.perPeriodSats, mine.perPeriodSats)
+        }
+        assertEquals(3_000_000L, m.wallets.value.single().perPeriodSats)
     }
 
     // The phrase of a capped wallet
