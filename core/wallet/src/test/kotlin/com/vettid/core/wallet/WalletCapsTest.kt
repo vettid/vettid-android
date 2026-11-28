@@ -452,6 +452,37 @@ class WalletCapsTest {
         assertEquals(3_000_000L, m.wallets.value.single().perPeriodSats)
     }
 
+    /**
+     * (#17921) A caller cancelled while `wallet.create` is on its way (a tap that pops the flow): the vault's wallet is shown and
+     * the limit chosen for it kept on this phone, for a new wallet and an import alike; never a wallet left without its limit.
+     */
+    @Test
+    fun aCancelledCreateOrImportStillKeepsTheLimit() = runBlocking {
+        val m = manager()
+        m.open()
+        for ((name, make) in listOf<Pair<String, suspend () -> Unit>>(
+            "create" to { m.create("Savings", Network.TESTNET4, "pw".toCharArray(), caps) },
+            "import" to { m.import("Old", Network.TESTNET4, "pw".toCharArray(), "a b c".toCharArray(), null, caps) },
+        )) {
+            val gate = CompletableDeferred<Unit>()
+            ops.createGate = gate
+            val before = ops.wallets.keys.toSet()
+            val job = launch(Dispatchers.Default) { make() }
+            withTimeout(5_000) { while (ops.wallets.keys == before) yield() }
+            job.cancel()
+            gate.complete(Unit)
+            job.join()
+            ops.createGate = null
+            val id = (ops.wallets.keys - before).single()
+            assertTrue(name, m.wallets.value.any { it.id == id })
+            // The limit is either at the vault already (an import sends it at once) or kept on this phone to be sent.
+            val vault = ops.wallets.getValue(id)
+            val atVault = vault.capped && vault.perTxSats == caps.perTxSats && vault.perPeriodSats == caps.perPeriodSats
+            val pending = WalletFlags(flagsFile).pendingCaps(id) == caps && id in m.capsPending.value
+            assertTrue("$name: never without its limit", atVault || pending)
+        }
+    }
+
     // The phrase of a capped wallet
 
     @Test

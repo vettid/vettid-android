@@ -161,8 +161,12 @@ internal class FakeWalletOps : WalletOps {
             id = "01WALLET%018d".format(++created), network = network, nextReceive = 0, caps = WalletFixtures.DEFAULT_CAPS.takeUnless { noCaps },
         )
         wallets[w.id] = w
+        createGate?.await()
         return w
     }
+
+    /** When set, [create] waits for it once the vault has made the wallet: its answer is on the way. */
+    var createGate: CompletableDeferred<Unit>? = null
 
     override suspend fun revealPhrase(walletId: String, password: CharArray, pin: CharArray?): RevealedPhrase {
         handedSecrets += password
