@@ -72,6 +72,10 @@ import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.format.failureText
 import com.vettid.core.ui.theme.Spacing
 import com.vettid.core.ui.theme.VettIdShape
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 /** Type-safe navigation route of the Approvals screen. */
@@ -84,6 +88,21 @@ data class ApprovalDetailRoute(val key: String) {
     companion object {
         const val ARG = "key"
     }
+}
+
+/**
+ * (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation") The requests whose screen is sending the member's answer, by
+ * [Approval.key]. The shell opens another request over such a screen only once it has settled: replacing it would end its
+ * view model, and with it the answer on its way. Memory only; a screen leaves it when it settles or goes.
+ */
+object ApprovalsDeciding {
+    private val keys = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The keys being answered now. */
+    val deciding: StateFlow<Set<String>> = keys.asStateFlow()
+
+    /** A request's screen: its answer for [key] is on its way ([on]) or has settled. */
+    fun set(key: String, on: Boolean) = keys.update { if (on) it + key else it - key }
 }
 
 /** Registers the Approvals destinations. */

@@ -383,8 +383,12 @@ class FakeSocial : ConnectionsRepository, MessagesRepository, ApprovalsRepositor
     /** What [approveDeviceRequest] answers. */
     var deviceDecision = com.vettid.core.data.social.DeviceDecision(result = "ok")
 
+    /** When set, [approveDeviceRequest] waits for it once called: the answer is on its way. */
+    var deviceApprovalGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun approveDeviceRequest(key: String, seconds: Int?): com.vettid.core.data.social.DeviceDecision {
         call("approveDeviceRequest")
+        deviceApprovalGate?.await()
         lastDeviceApproval = key to seconds
         drop(key)
         return deviceDecision

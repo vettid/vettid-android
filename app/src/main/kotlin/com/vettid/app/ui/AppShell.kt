@@ -51,6 +51,7 @@ import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
 import com.vettid.core.ui.components.LocalInputGuard
+import com.vettid.feature.approvals.ApprovalsDeciding
 import com.vettid.feature.settings.NotificationSettingsRoute
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.toRoute
@@ -127,6 +128,9 @@ import com.vettid.feature.settings.SettingsHost
 import com.vettid.feature.settings.SharedProfileRoute
 import com.vettid.feature.settings.helpDestination
 import com.vettid.feature.settings.settingsDestination
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
@@ -163,6 +167,8 @@ fun AppShell(
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
+    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
     val theme = LocalThemeController.current
     val uri = LocalUriHandler.current
@@ -428,7 +434,7 @@ fun AppShell(
                                         navController.navigate(SharedWithYouRoute(id, ask = true)) { launchSingleTop = true }
                                     },
                                     onOpenVotes = { id -> navController.navigate(ConnectionVotesRoute(id)) { launchSingleTop = true } },
-                                    onOpenApproval = { key -> navController.navigate(ApprovalDetailRoute(key)) { launchSingleTop = true } },
+                                    onOpenApproval = approvalOpener::open,
                                 ),
                             )
                             approvalsDestination(
@@ -522,7 +528,7 @@ fun AppShell(
                                     onOpenArchived = {
                                         navController.navigate(NotificationsRoute(archived = true)) { launchSingleTop = true }
                                     },
-                                    onOpen = { t -> navController.openFeedTarget(t, badges.walletShown) },
+                                    onOpen = { t -> navController.openFeedTarget(t, badges.walletShown, approvalOpener) },
                                 ),
                             )
                             debugTools.register(
@@ -583,7 +589,7 @@ fun AppShell(
                 if (target == null || target == FeedTarget.Sheet) {
                     navController.navigate(NotificationsRoute()) { launchSingleTop = true }
                 } else {
-                    navController.openFeedTarget(target, badges.walletShown)
+                    navController.openFeedTarget(target, badges.walletShown, approvalOpener)
                 }
             }
         }
@@ -697,9 +703,48 @@ internal fun NavHostController.openTransaction(txid: String) {
     navigate(TransactionRoute(txid))
 }
 
+/**
+ * Opens the request [key] (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation"). A request screen in front that shows the
+ * same request is kept; one that shows another is replaced (popped, then this one navigated to, not single-top: single-top would
+ * keep that screen's entry and view model, and so the request the member did not tap). Over a screen whose answer is on its way
+ * ([ApprovalsDeciding]) it opens once that answer has settled, through [scope]; a later open replaces a waiting one. Without a
+ * scope it opens at once.
+ */
+internal class ApprovalOpener(private val nav: NavHostController, private val scope: CoroutineScope?) {
+    private var waiting: Job? = null
+
+    fun open(key: String) {
+        waiting?.cancel()
+        waiting = null
+        val busy = nav.approvalInFront()?.takeIf { it != key && it in ApprovalsDeciding.deciding.value }
+        if (busy == null || scope == null) {
+            nav.openApprovalNow(key)
+            return
+        }
+        waiting = scope.launch {
+            ApprovalsDeciding.deciding.first { busy !in it }
+            nav.openApprovalNow(key)
+        }
+    }
+}
+
+/** The request the screen in front shows, or null when it is not a request's screen. */
+private fun NavHostController.approvalInFront(): String? =
+    currentBackStackEntry?.takeIf { it.destination.hasRoute(ApprovalDetailRoute::class) }?.toRoute<ApprovalDetailRoute>()?.key
+
+internal fun NavHostController.openApprovalNow(key: String) {
+    when (approvalInFront()) {
+        key -> return
+        null -> Unit
+        else -> popBackStack()
+    }
+    navigate(ApprovalDetailRoute(key))
+}
+
 /** The screen a notification opens (ANDROID-PLAN 0.1.23, 4); the sheet is the Notifications screen's own. */
-internal fun NavHostController.openFeedTarget(t: FeedTarget, walletShown: Boolean = false) {
+internal fun NavHostController.openFeedTarget(t: FeedTarget, walletShown: Boolean = false, approvals: ApprovalOpener? = null) {
     when (t) {
+        is FeedTarget.ApprovalEntry -> approvals?.open(t.key) ?: openApprovalNow(t.key)
         FeedTarget.Connections -> navigateTopLevel(ConnectionsRoute)
         FeedTarget.History -> navigateTopLevel(HistoryRoute)
         FeedTarget.Security -> navigateTopLevel(SettingsRoute)
@@ -712,27 +757,25 @@ internal fun NavHostController.openFeedTarget(t: FeedTarget, walletShown: Boolea
         }
         FeedTarget.Approvals -> navigateTopLevel(ApprovalsRoute)
         FeedTarget.VoteList -> navigateTopLevel(VotesRoute)
-        // A wallet's Spending limits exist only in a build with the wallet, and while its entry is shown; else the Notifications list.
-        is FeedTarget.WalletLimits ->
-            if (walletShown) {
-                navigate(SpendingLimitsRoute(t.walletId)) { launchSingleTop = true }
-            } else {
-                navigate(NotificationsRoute()) { launchSingleTop = true }
-            }
-        // A transaction exists only in a build with the wallet, and while its entry is shown; else the Notifications list.
-        is FeedTarget.WalletTransaction ->
-            if (walletShown) {
-                openTransaction(t.txid)
-            } else {
-                navigate(NotificationsRoute()) { launchSingleTop = true }
-            }
+        is FeedTarget.WalletLimits, is FeedTarget.WalletTransaction -> openWalletTarget(t, walletShown)
         else -> feedRoute(t)?.let { navigate(it) { launchSingleTop = true } }
+    }
+}
+
+/**
+ * A wallet's Spending limits or a transaction: they exist only in a build with the wallet, and while its entry is shown; else
+ * the Notifications list.
+ */
+private fun NavHostController.openWalletTarget(t: FeedTarget, walletShown: Boolean) {
+    when {
+        !walletShown -> navigate(NotificationsRoute()) { launchSingleTop = true }
+        t is FeedTarget.WalletLimits -> navigate(SpendingLimitsRoute(t.walletId)) { launchSingleTop = true }
+        t is FeedTarget.WalletTransaction -> openTransaction(t.txid)
     }
 }
 
 @Suppress("CyclomaticComplexMethod") // one route per target
 private fun feedRoute(t: FeedTarget): Any? = when (t) {
-    is FeedTarget.ApprovalEntry -> ApprovalDetailRoute(t.key)
     is FeedTarget.Connection -> ConnectionDetailRoute(t.connectionId)
     is FeedTarget.Conversation -> ConversationRoute(t.connectionId)
     is FeedTarget.SharedWithYou -> SharedWithYouRoute(t.connectionId)

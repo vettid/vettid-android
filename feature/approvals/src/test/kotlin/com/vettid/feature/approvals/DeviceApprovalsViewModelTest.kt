@@ -93,6 +93,22 @@ class DeviceApprovalsViewModelTest {
 
     // --- an access request ---
 
+    /** (#17832) While its answer is on its way the screen says so to the shell, which then opens another request only after it. */
+    @Test
+    fun anAnswerOnItsWayIsKnownToTheShellUntilItSettles() = runTest {
+        val a = vm(session())
+        runCurrent()
+        val key = a.uiState.value.key
+        val gate = CompletableDeferred<Unit>()
+        social.deviceApprovalGate = gate
+        a.approve()
+        runCurrent()
+        assertTrue(key in ApprovalsDeciding.deciding.value)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(key in ApprovalsDeciding.deciding.value)
+    }
+
     @Test
     fun allowSendsTheRequestedLengthByDefaultAndTheChosenOneWhenChosen() = runTest {
         val a = vm(session())
