@@ -1082,6 +1082,34 @@ class MemberApiTest {
         }
     }
 
+    /** (#19989) Slow answers count toward the ten minutes: the bound is time since the first try, not only the sleeps. */
+    @Test
+    fun releaseStartingIsBoundedByElapsedTimeWhenEachAnswerIsSlow() = runBlocking<Unit> {
+        val clock = java.util.concurrent.atomic.AtomicLong(1_000_000L)
+        var calls = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                calls++
+                // Each answer takes three minutes.
+                clock.addAndGet(3 * 60_000L)
+                return resp(503, """{"error":"release_starting","code":"release_starting","release":"${TestSupport.pcr0}","retry_after":30}""")
+            }
+        }
+        val a = MemberApiClient(
+            server.url("/").toString(), "", OkHttpClient(), MemberAuth.Bearer("g"),
+            sleep = { clock.addAndGet(it) }, elapsed = { clock.get() },
+        )
+        val e = assertThrows(MemberApiException::class.java) { runBlocking { a.enclaveWait() } }
+        assertEquals(MemberApiException.RELEASE_STARTING, e.code)
+        // 3:00, 6:02, 9:04 are under ten minutes; the fourth answer, at 12:06, is over: no fifth try.
+        assertEquals(4, calls)
+        assertTrue(clock.get() - 1_000_000L < MemberApiClient.MAX_START_TOTAL_MS + 3 * 60_000L)
+    }
+
+    /** (#19989) The bound is ten minutes. */
+    @Test
+    fun theStartBoundIsTenMinutes() = assertEquals(600_000L, MemberApiClient.MAX_START_TOTAL_MS)
+
     @Test
     fun releaseStartingIsWaitedForBoundedly() = runBlocking<Unit> {
         server.dispatcher = object : Dispatcher() {
