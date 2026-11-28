@@ -23,7 +23,8 @@ import androidx.compose.ui.window.DialogProperties
  * Drop-in versions of Material's dialogs, sheet and dropdown menu that are not composed while the daily owner check covers the shell
  * ([LocalCheckCovered]): a dialog is its own window, above the check. Every screen under the shell imports these, not
  * Material's; a dialog's state must therefore live in the view model (or `rememberSaveable` above the call), which is
- * where it already is.
+ * where it already is. Each dialog and sheet reports to the shell's guard while its window opens ([rememberWindowReport]), so that
+ * the check does not decide over a window whose fields have not reported yet.
  */
 
 @Composable
@@ -42,9 +43,13 @@ fun AlertDialog(
     scrollBody: Boolean = true,
 ) {
     if (LocalCheckCovered.current) return
+    val report = rememberWindowReport()
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
+        confirmButton = {
+            WindowShown(report)
+            confirmButton()
+        },
         modifier = modifier,
         dismissButton = dismissButton,
         icon = icon,
@@ -67,12 +72,16 @@ fun ModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (LocalCheckCovered.current) return
+    val report = rememberWindowReport()
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
         containerColor = containerColor,
-        content = content,
+        content = {
+            WindowShown(report)
+            content()
+        },
     )
 }
 
@@ -87,9 +96,13 @@ fun DatePickerDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (LocalCheckCovered.current) return
+    val report = rememberWindowReport()
     androidx.compose.material3.DatePickerDialog(
         onDismissRequest = onDismissRequest,
-        confirmButton = confirmButton,
+        confirmButton = {
+            WindowShown(report)
+            confirmButton()
+        },
         modifier = modifier,
         dismissButton = dismissButton,
         colors = colors,

@@ -6,8 +6,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -24,6 +26,7 @@ import com.vettid.core.data.vault.TimeScales
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.ui.components.InfoBanner
 import com.vettid.core.ui.components.InputGuard
+import com.vettid.core.ui.components.WINDOW_WAIT_MS
 import com.vettid.core.ui.components.UrgentBanner
 import com.vettid.core.ui.format.LocalTimeScale
 import com.vettid.core.ui.format.Times
@@ -34,6 +37,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,6 +47,7 @@ import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
 import javax.inject.Inject
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the shell shows of the daily owner check (VAULT-MESSAGING §3.6.5) at one moment. */
 data class OwnerCheckGateState(
@@ -390,12 +395,12 @@ internal fun rememberOwnerCheckMode(
     }
     val wantsCover = gate.gated && !mark.passed && !latched &&
         ownerCheckMode(gate.gated, onList, guard.active, gate.overdue, asked) == OwnerCheckMode.GATED
-    LaunchedEffect(wantsCover, settled) {
-        if (wantsCover && settled) {
-            guard.wipeSecrets()
-            latched = true
-        }
-    }
+    val now by rememberUpdatedState(Triple(gate, onList, asked))
+    CoverWhenWanted(wantsCover && settled, guard, stillWanted = {
+        val (g, list, a) = now
+        ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
+    }) { latched = true }
+    GuardCoversWhileLatched(latched, guard)
     val undecided = wantsCover || (gate.gated && !mark.passed && !latched && !settled && !gate.overdue)
     return OwnerCheckCover(
         mode = if (latched) OwnerCheckMode.GATED else asked,
@@ -405,6 +410,38 @@ internal fun rememberOwnerCheckMode(
             if (gate.gated) mark.set()
         },
     )
+}
+
+/**
+ * (#17918) The guard covers exactly while the check is [latched]: also a latch restored from saved state, and its end however it
+ * comes (a pass, or `gated` false for long enough).
+ */
+@Composable
+private fun GuardCoversWhileLatched(latched: Boolean, guard: InputGuard) {
+    SideEffect {
+        if (latched && !guard.covering) guard.cover() else if (!latched) guard.uncover()
+    }
+}
+
+/**
+ * Covers once [wanted]: secrets wiped ([InputGuard.cover]), then [latch]. (#17918) A shell window still opening (a dialog of a
+ * new composition, which runs after the shell's first frame) has not reported its input or registered its wipe: it is waited
+ * for, a second at most ([WINDOW_WAIT_MS]), then the check decides again with what it reported ([stillWanted]), and waits
+ * while that says no. So a restore decides as the composition before it did: a PIN typed in a dialog keeps a waiting check
+ * waiting, and a check that covers wipes it first (unless the window ran later than the wait: then its field is wiped when it
+ * registers under the cover).
+ */
+@Composable
+private fun CoverWhenWanted(wanted: Boolean, guard: InputGuard, stillWanted: () -> Boolean, latch: () -> Unit) {
+    LaunchedEffect(wanted) {
+        if (!wanted) return@LaunchedEffect
+        if (guard.windowsOpening) {
+            withTimeoutOrNull(WINDOW_WAIT_MS) { snapshotFlow { guard.windowsOpening }.first { !it } }
+            snapshotFlow { stillWanted() }.first { it }
+        }
+        guard.cover()
+        latch()
+    }
 }
 
 /**

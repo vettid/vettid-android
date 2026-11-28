@@ -25,6 +25,7 @@ import com.vettid.core.data.vault.OwnerCheckView
 import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.AlertDialog
 import com.vettid.core.ui.components.InputGuard
+import com.vettid.core.ui.components.WINDOW_WAIT_MS
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
 import com.vettid.core.ui.components.LocalInputGuard
@@ -344,6 +345,43 @@ class OwnerCheckInputTest {
         listOf(Key.A, Key.Five, Key.Enter, Key.Backspace, Key.Tab, Key.DirectionDown).forEach {
             assertEquals("$it", true, ownerCheckLayerEats(it))
         }
+    }
+
+    /**
+     * (#17918) A new composition (a rotation's restore) decides as the one before it did: a PIN typed in a dialog keeps a
+     * waiting check waiting, although the dialog's window runs only after the shell's first frame.
+     */
+    @Test
+    fun `a dialog's PIN keeps a waiting check waiting across a new composition`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        restore.setContent { Shell() }
+        rule.waitForIdle()
+        due()
+        rule.waitForIdle()
+        checkNotShown()
+        restore.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        checkNotShown()
+        assertEquals("1234", pin)
+        rule.onNodeWithTag("dialog_pin").assertExists()
+    }
+
+    /** (#17918) A new composition that finds the check overdue covers, and wipes first the PIN of a dialog that runs late. */
+    @Test
+    fun `a new composition with the check overdue wipes a dialog's PIN before it covers`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        due(overdue = true)
+        rule.mainClock.autoAdvance = false
+        show()
+        // Well within the wait's bound: the dialog's window reported ready, the check did not sit out its second.
+        rule.mainClock.advanceTimeBy(WINDOW_WAIT_MS / 2)
+        rule.waitForIdle()
+        checkShown()
+        assertEquals("", pin)
+        rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
     }
 
     @Test
