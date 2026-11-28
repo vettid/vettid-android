@@ -53,6 +53,9 @@ class DeviceApprovalsViewModelTest {
     @org.junit.Before
     fun noHolds() {
         ApprovalsDeciding.held.value.forEach { (k, n) -> repeat(n) { ApprovalsDeciding.release(k) } }
+        listOf("device:device.session.pending:s1", "device:approval.pending:h1").forEach { k ->
+            while (ApprovalsDeciding.showsOutcome(k)) ApprovalsDeciding.outcomeShown(k, false)
+        }
     }
 
     private fun agent(session: Instant? = null) = DeviceInfo("A", "agent", "Build bot", null, null, null, session)
@@ -100,32 +103,43 @@ class DeviceApprovalsViewModelTest {
     // --- an access request ---
 
     /**
-     * (#17832) From its first answer on, the screen holds a tap for another request (the answer on its way, then what it came
-     * to), until the screen goes.
+     * (#17832) While its answer is on its way the screen holds a tap for another request; once the answer has settled it holds
+     * nothing (the tap goes ahead, as the plan says), and a screen cleared mid-answer releases its hold.
      */
     @Test
-    fun aScreenHoldsTapsFromItsFirstAnswerUntilItGoes() = runTest {
+    fun aScreenHoldsTapsWhileItsAnswerIsOnItsWay() = runTest {
         val store = androidx.lifecycle.ViewModelStore()
-        val a = androidx.lifecycle.ViewModelProvider(
+        fun made(a: Approval.DeviceRequest) = androidx.lifecycle.ViewModelProvider(
             store,
             object : androidx.lifecycle.ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(session()) as T
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(a) as T
             },
         )[ApprovalDetailViewModel::class.java]
+        val a = made(session())
         runCurrent()
         val key = a.uiState.value.key
         assertFalse("nothing answered yet", ApprovalsDeciding.isHeld(key))
-        val gate = CompletableDeferred<Unit>()
+        var gate = CompletableDeferred<Unit>()
         social.deviceApprovalGate = gate
         a.approve()
         runCurrent()
-        assertTrue(ApprovalsDeciding.isHeld(key))
+        assertTrue("on its way", ApprovalsDeciding.isHeld(key))
         gate.complete(Unit)
         advanceUntilIdle()
-        assertTrue("its outcome is still on screen", ApprovalsDeciding.isHeld(key))
+        assertFalse("settled", ApprovalsDeciding.isHeld(key))
+        // A screen that goes while its answer is on its way gives its hold back.
         store.clear()
-        assertFalse(ApprovalsDeciding.isHeld(key))
+        val b = made(session())
+        runCurrent()
+        gate = CompletableDeferred()
+        social.deviceApprovalGate = gate
+        b.approve()
+        runCurrent()
+        assertTrue(ApprovalsDeciding.isHeld(key))
+        store.clear()
+        assertFalse("cleared mid-answer", ApprovalsDeciding.isHeld(key))
+        gate.complete(Unit)
     }
 
     @Test

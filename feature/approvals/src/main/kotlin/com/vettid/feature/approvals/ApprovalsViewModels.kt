@@ -413,6 +413,14 @@ data class ApprovalDetailUiState(
     }
 
     override fun toString(): String = "ApprovalDetailUiState(key=$key, busy=$busy, done=$done, error=$error)"
+
+    /**
+     * What an answer here came to, on screen and not yet closed: a failure (of the answer, an end of access, a mute), a critical
+     * use's result, a device request's outcome ("no longer waiting" among them).
+     */
+    val showsOutcome: Boolean
+        get() = !busy && !done &&
+            (error != null || criticalResult != null || outcome != null || endFailure != null || muteError != null)
 }
 
 /**
@@ -440,12 +448,16 @@ class ApprovalDetailViewModel @Inject constructor(
     private val settled = ItemsSettled()
     private val local = MutableStateFlow(ApprovalDetailUiState(key, approval = repo.approvals.value.firstOrNull { it.key == key }))
 
-    /** Whether this screen holds taps for other requests ([ApprovalsDeciding]); main thread only. */
+    /** Whether this screen holds taps for other requests ([ApprovalsDeciding]): its answer is on its way. Main thread only. */
     private var holdsTaps = false
 
-    /** A screen that goes holds nothing any more. */
+    /** Whether this screen shows its answer's outcome ([ApprovalsDeciding.showsOutcome]). Main thread only. */
+    private var showsOutcome = false
+
+    /** A screen that goes holds nothing any more (its answer, if one was on its way, went with its scope). */
     override fun onCleared() {
         if (holdsTaps) ApprovalsDeciding.release(key)
+        if (showsOutcome) ApprovalsDeciding.outcomeShown(key, false)
     }
 
     init {
@@ -461,12 +473,20 @@ class ApprovalDetailViewModel @Inject constructor(
             }
         }
         viewModelScope.launch { items.items.collect { l -> local.update { it.copy(items = l.sortedBy { i -> i.name.lowercase() }) } } }
-        // (§4 "The approvals indicator" 9) From the first answer on, a tap for another request waits until this screen goes, so
-        // that neither the answer on its way nor what it came to (a failure, a result) is taken away unseen.
+        // (§4 "The approvals indicator" 9) While an answer is on its way, a tap for another request waits for it to settle, so
+        // that replacing this screen does not end the answer; once it has settled the tap goes ahead.
         viewModelScope.launch {
-            local.first { it.busy }
-            holdsTaps = true
-            ApprovalsDeciding.hold(key)
+            local.map { it.busy }.distinctUntilChanged().collect { busy ->
+                if (busy && !holdsTaps) ApprovalsDeciding.hold(key) else if (!busy && holdsTaps) ApprovalsDeciding.release(key)
+                holdsTaps = busy
+            }
+        }
+        // What an answer came to and only this screen shows: a request tapped then goes over this screen, not in its place.
+        viewModelScope.launch {
+            local.map { it.showsOutcome }.distinctUntilChanged().collect { on ->
+                if (on != showsOutcome) ApprovalsDeciding.outcomeShown(key, on)
+                showsOutcome = on
+            }
         }
         if (items.load.value == ListLoad.NOT_LOADED) viewModelScope.launch { runCatching { items.refresh() } }
         // A session request: whether it renews a live session comes from the device list, read now (§6.8 step 3). The

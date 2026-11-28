@@ -92,14 +92,14 @@ data class ApprovalDetailRoute(val key: String) {
 
 /**
  * (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation") The requests whose screen holds a tap for another request, by
- * [Approval.key]: from the member's first answer there (or a share, an end of access, a mute: anything the screen sends, and
- * the phone's own location prompt) until that screen goes. Replacing it would end its view model, and with it an answer on
- * its way or what that answer came to (a failure, a critical use's result), which only that screen shows. So the shell opens
- * another request once it has gone: closed by itself after its answer, or left by the member. Memory only; counted per screen,
- * so two screens of one request do not release each other.
+ * [Approval.key]: while its answer is on its way (an answer, a share, an end of access, a mute: anything the screen sends, and
+ * the phone's own location prompt). Replacing it would end its view model, and with it that answer. So the shell opens another
+ * request once the answer has settled. Memory only; counted per screen, so two screens of one request do not release each
+ * other.
  */
 object ApprovalsDeciding {
     private val counts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val shown = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     /** The screens holding taps, per key. */
     val held: StateFlow<Map<String, Int>> = counts.asStateFlow()
@@ -108,14 +108,23 @@ object ApprovalsDeciding {
     fun isHeld(key: String): Boolean = (counts.value[key] ?: 0) > 0
 
     /** A screen of [key] begins to hold taps. */
-    fun hold(key: String) = change(key, +1)
+    fun hold(key: String) = counts.update { it.bump(key, +1) }
 
-    /** That screen no longer holds them (it went). */
-    fun release(key: String) = change(key, -1)
+    /** That screen no longer holds them (its answer settled, or it went). */
+    fun release(key: String) = counts.update { it.bump(key, -1) }
 
-    private fun change(key: String, by: Int) = counts.update { m ->
-        val n = (m[key] ?: 0) + by
-        if (n > 0) m + (key to n) else m - key
+    /**
+     * Whether a screen of [key] shows what its answer came to (a failure, a critical use's result, "no longer waiting"): a
+     * request opened then goes over it, not in its place, so that Back shows that outcome.
+     */
+    fun showsOutcome(key: String): Boolean = (shown.value[key] ?: 0) > 0
+
+    /** A screen of [key] begins ([on]) or stops showing its answer's outcome. */
+    fun outcomeShown(key: String, on: Boolean) = shown.update { it.bump(key, if (on) +1 else -1) }
+
+    private fun Map<String, Int>.bump(key: String, by: Int): Map<String, Int> {
+        val n = (this[key] ?: 0) + by
+        return if (n > 0) this + (key to n) else this - key
     }
 }
 

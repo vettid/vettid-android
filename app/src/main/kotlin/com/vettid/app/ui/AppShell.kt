@@ -6,6 +6,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.alpha
@@ -240,7 +241,14 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
-    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope) { gatedNow } }
+    val pendingApproval = rememberSaveable { mutableStateOf<String?>(null) }
+    val stillOpen = { key: String -> shell.openAsks().any { it.key == key } }
+    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope, pendingApproval, stillOpen) { gatedNow } }
+    // A request a recreated activity was still waiting to open is taken up again once the shell has its back stack.
+    LaunchedEffect(approvalOpener) {
+        navController.currentBackStackEntryFlow.first()
+        approvalOpener.resume()
+    }
 
     // The Notifications bell (ANDROID-PLAN 0.1.23) on every drawer screen; none while the vault is held or due (§3.6.3).
     val bell = if (gate.gated) {
@@ -712,26 +720,37 @@ internal fun NavHostController.openTransaction(txid: String) {
  * Opens the request [key] (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation"). A request screen in front that shows the
  * same request is kept; one that shows another is replaced (one navigation that pops it, not single-top: single-top would keep
  * that screen's entry and view model, and so the request the member did not tap). Over a screen that holds taps
- * ([ApprovalsDeciding]: it has an answer on its way, or shows what one came to) it opens once that screen has gone, and only
- * while the shell is not [gated] (else when it no longer is), through [scope]; then it decides again. A later open replaces a
- * waiting one. Without a scope it opens at once.
+ * ([ApprovalsDeciding]: its answer is on its way) it opens once that answer has settled or the screen is no longer in front,
+ * and only while the shell is not [gated] (else when it no longer is), through [scope]; then it decides again. A later open
+ * replaces a waiting one. The waiting request is kept in [pending] (saved with the shell's state), so a recreation of the
+ * activity does not drop it: [resume] takes it up again. Without a scope it opens at once.
  */
 internal class ApprovalOpener(
     private val nav: NavHostController,
     private val scope: CoroutineScope?,
+    private val pending: MutableState<String?> = mutableStateOf(null),
+    /** Whether the request is still waiting (listed); a tap that waited opens the Approvals list instead when not. */
+    private val stillOpen: (String) -> Boolean = { true },
     private val gated: () -> Boolean = { false },
 ) {
     private var waiting: Job? = null
 
+    /** Takes up a request a recreated shell was still waiting to open. */
+    fun resume() {
+        pending.value?.let(::open)
+    }
+
     fun open(key: String) {
         waiting?.cancel()
         waiting = null
+        pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
         if (scope == null || (holding == null && !gated())) {
             nav.openApprovalNow(key)
             return
         }
+        pending.value = key
         waiting = scope.launch {
             if (holding != null) {
                 // Until that screen no longer holds taps, or it is no longer in front: a top-level navigation saves its entry
@@ -743,7 +762,14 @@ internal class ApprovalOpener(
             }
             snapshotFlow { gated() }.first { !it }
             waiting = null
-            open(key)
+            // §4 9 "Locked": after the wait, that request only if it is still open, else the list. Decided again with the screen
+            // now in front, which may hold taps too.
+            if (stillOpen(key)) {
+                open(key)
+            } else {
+                pending.value = null
+                nav.navigate(ApprovalsRoute) { launchSingleTop = true }
+            }
         }
     }
 }
@@ -761,6 +787,8 @@ internal fun NavHostController.openApprovalNow(key: String) {
     when {
         front == null -> navigate(ApprovalDetailRoute(key))
         front.key == key -> Unit
+        // A screen that shows what its answer came to (a failure, a result) stays under the new one: Back shows it.
+        ApprovalsDeciding.showsOutcome(front.key) -> navigate(ApprovalDetailRoute(key))
         else -> {
             val replaced = currentBackStackEntry?.destination?.id ?: return
             navigate(ApprovalDetailRoute(key)) { popUpTo(replaced) { inclusive = true } }
