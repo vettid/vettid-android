@@ -132,7 +132,9 @@ import com.vettid.feature.settings.helpDestination
 import com.vettid.feature.settings.settingsDestination
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
@@ -724,13 +726,21 @@ internal class ApprovalOpener(
     fun open(key: String) {
         waiting?.cancel()
         waiting = null
-        val holding = nav.approvalInFront()?.takeIf { it != key && ApprovalsDeciding.isHeld(it) }
-        if (scope == null || holding == null && !gated()) {
+        val front = nav.approvalEntryInFront()
+        val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
+        if (scope == null || (holding == null && !gated())) {
             nav.openApprovalNow(key)
             return
         }
         waiting = scope.launch {
-            holding?.let { h -> ApprovalsDeciding.held.first { (it[h] ?: 0) == 0 } }
+            if (holding != null) {
+                // Until that screen no longer holds taps, or it is no longer in front: a top-level navigation saves its entry
+                // rather than clearing it, and its hold would then outlast the screen the member can see.
+                merge(
+                    ApprovalsDeciding.held.filter { !ApprovalsDeciding.isHeld(holding.key) },
+                    nav.currentBackStackEntryFlow.filter { it.id != holding.entryId },
+                ).first()
+            }
             snapshotFlow { gated() }.first { !it }
             waiting = null
             open(key)
@@ -738,16 +748,21 @@ internal class ApprovalOpener(
     }
 }
 
-/** The request the screen in front shows, or null when it is not a request's screen. */
-private fun NavHostController.approvalInFront(): String? =
-    currentBackStackEntry?.takeIf { it.destination.hasRoute(ApprovalDetailRoute::class) }?.toRoute<ApprovalDetailRoute>()?.key
+/** A request's screen in front: its back stack entry and the request it shows. */
+private data class ApprovalInFront(val entryId: String, val key: String)
+
+/** The request screen in front, or null when the screen in front is not a request's. */
+private fun NavHostController.approvalEntryInFront(): ApprovalInFront? =
+    currentBackStackEntry?.takeIf { it.destination.hasRoute(ApprovalDetailRoute::class) }
+        ?.let { ApprovalInFront(it.id, it.toRoute<ApprovalDetailRoute>().key) }
 
 internal fun NavHostController.openApprovalNow(key: String) {
-    when (approvalInFront()) {
-        key -> Unit
-        null -> navigate(ApprovalDetailRoute(key))
+    val front = approvalEntryInFront()
+    when {
+        front == null -> navigate(ApprovalDetailRoute(key))
+        front.key == key -> Unit
         else -> {
-            val replaced = currentBackStackEntry!!.destination.id
+            val replaced = currentBackStackEntry?.destination?.id ?: return
             navigate(ApprovalDetailRoute(key)) { popUpTo(replaced) { inclusive = true } }
         }
     }
