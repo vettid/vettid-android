@@ -49,6 +49,12 @@ class DeviceApprovalsViewModelTest {
     private val vault = FakeVault()
     private val items = FakeItems().apply { add(FakeItems.item("i1", "Bank PIN", Sensitivity.SECRET, fields = listOf("PIN" to "1234"))) }
 
+    /** The tap holds are process-wide and these tests clear no view model: each test starts with none. */
+    @org.junit.Before
+    fun noHolds() {
+        ApprovalsDeciding.held.value.forEach { (k, n) -> repeat(n) { ApprovalsDeciding.release(k) } }
+    }
+
     private fun agent(session: Instant? = null) = DeviceInfo("A", "agent", "Build bot", null, null, null, session)
 
     private fun session(seconds: Int? = 5_400, fromFeed: Boolean = false, role: String? = "agent") =
@@ -93,20 +99,33 @@ class DeviceApprovalsViewModelTest {
 
     // --- an access request ---
 
-    /** (#17832) While its answer is on its way the screen says so to the shell, which then opens another request only after it. */
+    /**
+     * (#17832) From its first answer on, the screen holds a tap for another request (the answer on its way, then what it came
+     * to), until the screen goes.
+     */
     @Test
-    fun anAnswerOnItsWayIsKnownToTheShellUntilItSettles() = runTest {
-        val a = vm(session())
+    fun aScreenHoldsTapsFromItsFirstAnswerUntilItGoes() = runTest {
+        val store = androidx.lifecycle.ViewModelStore()
+        val a = androidx.lifecycle.ViewModelProvider(
+            store,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(session()) as T
+            },
+        )[ApprovalDetailViewModel::class.java]
         runCurrent()
         val key = a.uiState.value.key
+        assertFalse("nothing answered yet", ApprovalsDeciding.isHeld(key))
         val gate = CompletableDeferred<Unit>()
         social.deviceApprovalGate = gate
         a.approve()
         runCurrent()
-        assertTrue(key in ApprovalsDeciding.deciding.value)
+        assertTrue(ApprovalsDeciding.isHeld(key))
         gate.complete(Unit)
         advanceUntilIdle()
-        assertFalse(key in ApprovalsDeciding.deciding.value)
+        assertTrue("its outcome is still on screen", ApprovalsDeciding.isHeld(key))
+        store.clear()
+        assertFalse(ApprovalsDeciding.isHeld(key))
     }
 
     @Test

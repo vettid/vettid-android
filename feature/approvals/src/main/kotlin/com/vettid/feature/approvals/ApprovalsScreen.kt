@@ -91,18 +91,32 @@ data class ApprovalDetailRoute(val key: String) {
 }
 
 /**
- * (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation") The requests whose screen is sending the member's answer, by
- * [Approval.key]. The shell opens another request over such a screen only once it has settled: replacing it would end its
- * view model, and with it the answer on its way. Memory only; a screen leaves it when it settles or goes.
+ * (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation") The requests whose screen holds a tap for another request, by
+ * [Approval.key]: from the member's first answer there (or a share, an end of access, a mute: anything the screen sends, and
+ * the phone's own location prompt) until that screen goes. Replacing it would end its view model, and with it an answer on
+ * its way or what that answer came to (a failure, a critical use's result), which only that screen shows. So the shell opens
+ * another request once it has gone: closed by itself after its answer, or left by the member. Memory only; counted per screen,
+ * so two screens of one request do not release each other.
  */
 object ApprovalsDeciding {
-    private val keys = MutableStateFlow<Set<String>>(emptySet())
+    private val counts = MutableStateFlow<Map<String, Int>>(emptyMap())
 
-    /** The keys being answered now. */
-    val deciding: StateFlow<Set<String>> = keys.asStateFlow()
+    /** The screens holding taps, per key. */
+    val held: StateFlow<Map<String, Int>> = counts.asStateFlow()
 
-    /** A request's screen: its answer for [key] is on its way ([on]) or has settled. */
-    fun set(key: String, on: Boolean) = keys.update { if (on) it + key else it - key }
+    /** Whether a screen of [key] holds taps now. */
+    fun isHeld(key: String): Boolean = (counts.value[key] ?: 0) > 0
+
+    /** A screen of [key] begins to hold taps. */
+    fun hold(key: String) = change(key, +1)
+
+    /** That screen no longer holds them (it went). */
+    fun release(key: String) = change(key, -1)
+
+    private fun change(key: String, by: Int) = counts.update { m ->
+        val n = (m[key] ?: 0) + by
+        if (n > 0) m + (key to n) else m - key
+    }
 }
 
 /** Registers the Approvals destinations. */

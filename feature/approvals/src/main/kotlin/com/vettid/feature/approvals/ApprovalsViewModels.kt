@@ -440,8 +440,13 @@ class ApprovalDetailViewModel @Inject constructor(
     private val settled = ItemsSettled()
     private val local = MutableStateFlow(ApprovalDetailUiState(key, approval = repo.approvals.value.firstOrNull { it.key == key }))
 
-    /** A screen that goes is no longer answering (its answer, if any, was cut with its scope). */
-    override fun onCleared() = ApprovalsDeciding.set(key, false)
+    /** Whether this screen holds taps for other requests ([ApprovalsDeciding]); main thread only. */
+    private var holdsTaps = false
+
+    /** A screen that goes holds nothing any more. */
+    override fun onCleared() {
+        if (holdsTaps) ApprovalsDeciding.release(key)
+    }
 
     init {
         // The ask as the list has it now: a screen opened before the ask was listed (a cold start or an unlock, before
@@ -456,8 +461,13 @@ class ApprovalDetailViewModel @Inject constructor(
             }
         }
         viewModelScope.launch { items.items.collect { l -> local.update { it.copy(items = l.sortedBy { i -> i.name.lowercase() }) } } }
-        // (§4 "The approvals indicator" 9) While an answer is on its way, a tap for another request waits for it to settle.
-        viewModelScope.launch { local.map { it.busy }.distinctUntilChanged().collect { ApprovalsDeciding.set(key, it) } }
+        // (§4 "The approvals indicator" 9) From the first answer on, a tap for another request waits until this screen goes, so
+        // that neither the answer on its way nor what it came to (a failure, a result) is taken away unseen.
+        viewModelScope.launch {
+            local.first { it.busy }
+            holdsTaps = true
+            ApprovalsDeciding.hold(key)
+        }
         if (items.load.value == ListLoad.NOT_LOADED) viewModelScope.launch { runCatching { items.refresh() } }
         // A session request: whether it renews a live session comes from the device list, read now (§6.8 step 3). The
         // read never holds the request back: if it fails the request is shown as a first request.

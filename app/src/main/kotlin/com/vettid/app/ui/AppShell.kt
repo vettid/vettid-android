@@ -6,6 +6,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -167,8 +169,6 @@ fun AppShell(
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
-    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
     val theme = LocalThemeController.current
     val uri = LocalUriHandler.current
@@ -236,6 +236,9 @@ fun AppShell(
     val releaseFailure by gateVmRelease.failure.collectAsStateWithLifecycle()
     val openScreen = OpenAppScreen.of(releaseRequired, releaseBehind)
     val gated = openScreen != OpenAppScreen.SHELL
+    // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
+    val gatedNow by rememberUpdatedState(gated)
+    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope) { gatedNow } }
 
     // The Notifications bell (ANDROID-PLAN 0.1.23) on every drawer screen; none while the vault is held or due (§3.6.3).
     val bell = if (gate.gated) {
@@ -705,25 +708,32 @@ internal fun NavHostController.openTransaction(txid: String) {
 
 /**
  * Opens the request [key] (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation"). A request screen in front that shows the
- * same request is kept; one that shows another is replaced (popped, then this one navigated to, not single-top: single-top would
- * keep that screen's entry and view model, and so the request the member did not tap). Over a screen whose answer is on its way
- * ([ApprovalsDeciding]) it opens once that answer has settled, through [scope]; a later open replaces a waiting one. Without a
- * scope it opens at once.
+ * same request is kept; one that shows another is replaced (one navigation that pops it, not single-top: single-top would keep
+ * that screen's entry and view model, and so the request the member did not tap). Over a screen that holds taps
+ * ([ApprovalsDeciding]: it has an answer on its way, or shows what one came to) it opens once that screen has gone, and only
+ * while the shell is not [gated] (else when it no longer is), through [scope]; then it decides again. A later open replaces a
+ * waiting one. Without a scope it opens at once.
  */
-internal class ApprovalOpener(private val nav: NavHostController, private val scope: CoroutineScope?) {
+internal class ApprovalOpener(
+    private val nav: NavHostController,
+    private val scope: CoroutineScope?,
+    private val gated: () -> Boolean = { false },
+) {
     private var waiting: Job? = null
 
     fun open(key: String) {
         waiting?.cancel()
         waiting = null
-        val busy = nav.approvalInFront()?.takeIf { it != key && it in ApprovalsDeciding.deciding.value }
-        if (busy == null || scope == null) {
+        val holding = nav.approvalInFront()?.takeIf { it != key && ApprovalsDeciding.isHeld(it) }
+        if (scope == null || holding == null && !gated()) {
             nav.openApprovalNow(key)
             return
         }
         waiting = scope.launch {
-            ApprovalsDeciding.deciding.first { busy !in it }
-            nav.openApprovalNow(key)
+            holding?.let { h -> ApprovalsDeciding.held.first { (it[h] ?: 0) == 0 } }
+            snapshotFlow { gated() }.first { !it }
+            waiting = null
+            open(key)
         }
     }
 }
@@ -734,17 +744,19 @@ private fun NavHostController.approvalInFront(): String? =
 
 internal fun NavHostController.openApprovalNow(key: String) {
     when (approvalInFront()) {
-        key -> return
-        null -> Unit
-        else -> popBackStack()
+        key -> Unit
+        null -> navigate(ApprovalDetailRoute(key))
+        else -> {
+            val replaced = currentBackStackEntry!!.destination.id
+            navigate(ApprovalDetailRoute(key)) { popUpTo(replaced) { inclusive = true } }
+        }
     }
-    navigate(ApprovalDetailRoute(key))
 }
 
 /** The screen a notification opens (ANDROID-PLAN 0.1.23, 4); the sheet is the Notifications screen's own. */
 internal fun NavHostController.openFeedTarget(t: FeedTarget, walletShown: Boolean = false, approvals: ApprovalOpener? = null) {
     when (t) {
-        is FeedTarget.ApprovalEntry -> approvals?.open(t.key) ?: openApprovalNow(t.key)
+        is FeedTarget.ApprovalEntry -> if (approvals != null) approvals.open(t.key) else openApprovalNow(t.key)
         FeedTarget.Connections -> navigateTopLevel(ConnectionsRoute)
         FeedTarget.History -> navigateTopLevel(HistoryRoute)
         FeedTarget.Security -> navigateTopLevel(SettingsRoute)
