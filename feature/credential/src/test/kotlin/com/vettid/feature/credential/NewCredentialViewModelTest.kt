@@ -79,6 +79,24 @@ class NewCredentialViewModelTest {
             advanceUntilIdle()
             assertFalse(field, "newCredential" in vault.calls)
             assertFalse(field, vm.uiState.value.confirming)
+            // (#17934) The form says why Confirm closed, until the member types again.
+            assertTrue(field, vm.uiState.value.entriesCleared)
+        }
+        // Any typing takes it away.
+        val vm = NewCredentialViewModel(vault, vault)
+        val typing = listOf<(NewCredentialViewModel) -> Unit>(
+            { it.setPin("975310") }, { it.setCurrent("old") }, { it.setPassword("x") }, { it.setConfirm("x") },
+        )
+        for ((i, type) in typing.withIndex()) {
+            // Armed by the same path: filled, confirming, an entry wiped, Confirm.
+            filled(vm)
+            vm.setAcknowledged(true)
+            vm.submit()
+            vm.setPin("")
+            vm.confirm()
+            assertTrue("armed $i", vm.uiState.value.entriesCleared)
+            type(vm)
+            assertFalse("typing $i", vm.uiState.value.entriesCleared)
         }
     }
 
