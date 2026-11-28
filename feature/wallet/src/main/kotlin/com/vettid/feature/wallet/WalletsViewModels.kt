@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.vettid.core.chain.Network
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.wallet.BackupRoute
@@ -193,7 +194,7 @@ data class BackupUiState(
     val limitsParse: LimitsParse get() = LimitsInput.parse(limits)
 
     /** The PIN is typed in full enough to send (6 to 32 digits, VAULT-MESSAGING §11.3); a wallet without a limit does not ask. */
-    val pinReady: Boolean get() = !capped || pin.length in PIN_LENGTH
+    val pinReady: Boolean get() = !capped || PinPolicy.wellFormed(pin)
 
     /** Everything the last step needs: a name, a network, limits the vault would take, a password, and nothing in progress. */
     val createReady: Boolean get() = idle && formReady && password.isNotEmpty() && limitsParse.ok
@@ -230,9 +231,6 @@ enum class BackupProblem {
     /** `pin_required` on the reveal: a wallet with a spending limit (set since the list was read): the PIN field is shown. */
     PIN_REQUIRED,
 }
-
-/** A vault PIN is 6 to 32 ASCII digits (VAULT-MESSAGING §11.3). */
-internal val PIN_LENGTH = 6..32
 
 /**
  * The rule for a wallet's name (ANDROID-PLAN §4 screens table): 1–128 bytes of UTF-8, as the vault counts them, not blank, no
@@ -303,7 +301,7 @@ class BackupViewModel internal constructor(
     fun setPassword(v: String) = mutable.update { it.copy(password = v, error = null, errorCode = null, problem = null) }
 
     fun setPin(v: String) =
-        mutable.update { it.copy(pin = v.filter { c -> c in '0'..'9' }, error = null, errorCode = null, problem = null) }
+        mutable.update { it.copy(pin = PinPolicy.digits(v), error = null, errorCode = null, problem = null) }
 
     /** "Continue" from the name and network: the limits step. */
     fun toLimits() {

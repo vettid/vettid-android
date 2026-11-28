@@ -356,6 +356,23 @@ class WalletCapsTest {
         assertTrue(ops.calls.none { it.startsWith("caps.set") })
     }
 
+    /** (#17934) A PIN not of the vault's form is not sent, to a raise or to a capped wallet's reveal. */
+    @Test
+    fun aMalformedPinIsNotSent() = runBlocking {
+        val w = capped()
+        val m = manager()
+        m.open()
+        for (bad in listOf("12345", "12345a", "1".repeat(33))) {
+            val raise = runCatching {
+                m.raiseCaps(w.id, m.capsSeen(w.id)!!, null, 3_000_000, bad.toCharArray(), "pw".toCharArray())
+            }.exceptionOrNull() as VaultFailure
+            assertEquals(com.vettid.core.data.policy.PinPolicy.CODE_NOT_WELL_FORMED, raise.code)
+            val reveal = runCatching { m.revealPhrase(w.id, "pw".toCharArray(), bad.toCharArray()) }.exceptionOrNull() as VaultFailure
+            assertEquals(com.vettid.core.data.policy.PinPolicy.CODE_NOT_WELL_FORMED, reveal.code)
+        }
+        assertTrue(ops.calls.none { it.startsWith("caps.raise") || it == "reveal" })
+    }
+
     @Test
     fun aRaiseThatSucceedsTakesTheNewLimitsAndRemovalIsNull() = runBlocking {
         val w = capped()
