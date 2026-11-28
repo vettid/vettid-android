@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -39,6 +40,8 @@ import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
+import com.vettid.core.ui.components.PinDigitsOnlyLine
+import com.vettid.core.ui.components.dropsPinCharacters
 import com.vettid.core.ui.components.excludeFromAutofill
 import com.vettid.core.ui.components.SecureWindow
 import com.vettid.core.ui.format.LocalTimeScale
@@ -538,16 +541,7 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
         stringResource(if (state.lostOk) R.string.onboarding_open_lost_body else R.string.onboarding_open_finish_body),
         style = MaterialTheme.typography.bodyLarge,
     )
-    OutlinedTextField(
-        value = state.pin,
-        onValueChange = vm::setPin,
-        label = { Text(stringResource(R.string.onboarding_open_pin)) },
-        visualTransformation = if (state.showPin) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-        trailingIcon = { ShowHide(state.showPin, vm::toggleShowPin) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().excludeFromAutofill().testTag("open_finish_pin"),
-    )
+    RecoveryPinField(state, vm, "open_finish_pin")
     val o = state.outcome
     val failure = state.failure
     if (o != null && o.opened) {
@@ -649,16 +643,7 @@ private fun OpenEntry(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, onS
             modifier = Modifier.testTag("open_again_note"),
         )
     }
-    OutlinedTextField(
-        value = state.pin,
-        onValueChange = vm::setPin,
-        label = { Text(stringResource(R.string.onboarding_open_pin)) },
-        visualTransformation = if (state.showPin) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-        trailingIcon = { ShowHide(state.showPin, vm::toggleShowPin) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().excludeFromAutofill().testTag("open_pin"),
-    )
+    RecoveryPinField(state, vm, "open_pin")
     OutlinedTextField(
         value = state.password,
         onValueChange = vm::setPassword,
@@ -676,6 +661,26 @@ private fun OpenEntry(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, onS
     onStartOver?.let {
         TextButton(onClick = it, modifier = Modifier.testTag("open_start_over")) { Text(stringResource(R.string.recover_start_over)) }
     }
+}
+
+/** The recovery's PIN field: ASCII digits only, and (#17934) a typed character it drops is said under it. */
+@Composable
+private fun RecoveryPinField(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, tag: String) {
+    var dropped by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = state.pin,
+        onValueChange = {
+            dropped = dropsPinCharacters(it)
+            vm.setPin(it)
+        },
+        label = { Text(stringResource(R.string.onboarding_open_pin)) },
+        supportingText = if (dropped) { { PinDigitsOnlyLine() } } else null,
+        visualTransformation = if (state.showPin) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        trailingIcon = { ShowHide(state.showPin, vm::toggleShowPin) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().excludeFromAutofill().testTag(tag),
+    )
 }
 
 @Composable

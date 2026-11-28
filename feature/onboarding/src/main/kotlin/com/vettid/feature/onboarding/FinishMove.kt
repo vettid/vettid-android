@@ -13,6 +13,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -28,6 +32,8 @@ import com.vettid.core.data.vault.VaultRepository
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
+import com.vettid.core.ui.components.PinDigitsOnlyLine
+import com.vettid.core.ui.components.dropsPinCharacters
 import com.vettid.core.ui.components.excludeFromAutofill
 import com.vettid.core.ui.format.failureText
 import com.vettid.core.ui.theme.Spacing
@@ -184,10 +190,15 @@ fun FinishMovePane(state: FinishMoveUiState, vm: FinishMoveViewModel, onDone: ()
             return@Column
         }
         Text(stringResource(R.string.onboarding_finish_move_body), style = MaterialTheme.typography.bodyLarge)
+        var dropped by remember { mutableStateOf(false) }
         OutlinedTextField(
             value = state.pin,
-            onValueChange = vm::setPin,
+            onValueChange = {
+                dropped = dropsPinCharacters(it)
+                vm.setPin(it)
+            },
             label = { Text(stringResource(R.string.onboarding_open_pin)) },
+            supportingText = if (dropped) { { PinDigitsOnlyLine() } } else null,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             singleLine = true,
