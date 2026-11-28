@@ -100,6 +100,28 @@ class DeviceApprovalsViewModelTest {
         }
     }
 
+    /** (#17832) A failed answer is on screen: the shell opens a request tapped then over this screen, so Back shows it. */
+    @Test
+    fun aFailedAnswerIsAnOutcomeTheShellKeepsUnderATappedRequest() = runTest {
+        val store = androidx.lifecycle.ViewModelStore()
+        val a = androidx.lifecycle.ViewModelProvider(
+            store,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(session()) as T
+            },
+        )[ApprovalDetailViewModel::class.java]
+        runCurrent()
+        val key = a.uiState.value.key
+        social.fail["approveDeviceRequest"] = VaultFailure(FailureKind.NETWORK)
+        a.approve()
+        advanceUntilIdle()
+        assertTrue(a.uiState.value.showsOutcome)
+        assertTrue(ApprovalsDeciding.showsOutcome(key))
+        store.clear()
+        assertFalse(ApprovalsDeciding.showsOutcome(key))
+    }
+
     // --- an access request ---
 
     /**
