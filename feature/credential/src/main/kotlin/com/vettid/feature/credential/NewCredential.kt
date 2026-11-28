@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.ViewModel
@@ -67,6 +68,8 @@ data class NewCredentialUiState(
     /** The member read that every critical item is destroyed. */
     val acknowledged: Boolean = false,
     val confirming: Boolean = false,
+    /** (#17934) Confirm closed with nothing sent: the daily check had cleared an entry while it was open. Said until typing. */
+    val entriesCleared: Boolean = false,
     val busy: Boolean = false,
     val error: FailureKind? = null,
     /** (ANDROID-PLAN 0.1.57 (2)) The code `error_vault_code` names with [error], or null. */
@@ -131,20 +134,23 @@ class NewCredentialViewModel @Inject constructor(private val repo: CredentialRep
     fun setPin(v: String) = state.update {
         val pin = PinPolicy.digits(v)
         val rule = if (it.newRules && !it.refused && it.password.isNotEmpty()) PasswordRule.check(it.password, pin) else it.rule
-        it.copy(pin = pin, rule = rule, error = null)
+        it.copy(pin = pin, rule = rule, error = null, entriesCleared = false)
     }
 
-    fun setCurrent(v: String) = state.update { it.copy(current = v, error = null) }
+    fun setCurrent(v: String) = state.update { it.copy(current = v, error = null, entriesCleared = false) }
 
     fun setPassword(v: String) = state.update {
         if (it.newRules) {
-            it.copy(password = v, rule = PasswordRule.check(v, it.pin), refused = false, mismatch = false)
+            it.copy(password = v, rule = PasswordRule.check(v, it.pin), refused = false, mismatch = false, entriesCleared = false)
         } else {
-            it.copy(password = v, strength = PasswordPolicy.strength(v), problem = null, refused = false, mismatch = false)
+            it.copy(
+                password = v, strength = PasswordPolicy.strength(v), problem = null, refused = false, mismatch = false,
+                entriesCleared = false,
+            )
         }
     }
 
-    fun setConfirm(v: String) = state.update { it.copy(confirm = v, mismatch = false) }
+    fun setConfirm(v: String) = state.update { it.copy(confirm = v, mismatch = false, entriesCleared = false) }
 
     fun setAcknowledged(v: Boolean) = state.update { it.copy(acknowledged = v) }
 
@@ -168,7 +174,7 @@ class NewCredentialViewModel @Inject constructor(private val repo: CredentialRep
         // The entries again, at the send: the daily check may have wiped them while the confirmation was open (it comes back
         // after the check), and nothing is sent without them. Not [filled], which a change being decided turns off.
         if (!PinPolicy.wellFormed(s.pin) || s.current.isEmpty() || s.password.isEmpty()) {
-            state.update { it.copy(confirming = false) }
+            state.update { it.copy(confirming = false, entriesCleared = true) }
             return
         }
         state.update { it.copy(confirming = false, busy = true, error = null, check = null) }
@@ -242,6 +248,7 @@ fun NewCredentialContent(state: NewCredentialUiState, actions: NewCredentialActi
     ) {
         if (state.done) return@FormScaffold
         NewCredentialCheckNotice(state.check)
+        EntriesClearedNotice(state.entriesCleared)
         NoticeCard(
             NoticeKind.URGENT,
             stringResource(R.string.credential_new_warning_title),
@@ -330,6 +337,21 @@ private fun NewCredentialCheckNotice(c: ChangeCheck?) {
         stringResource(R.string.credential_new_title),
         stringResource(text),
         Modifier.testTag("new_credential_check"),
+    )
+    Spacer(Modifier.height(Spacing.l))
+}
+
+/** (#17934) Confirm closed with nothing sent: the daily check had cleared an entry (owner-approved text, 2026-11-28). */
+@Composable
+private fun EntriesClearedNotice(shown: Boolean) {
+    if (!shown) return
+    NoticeCard(
+        NoticeKind.WARNING,
+        stringResource(R.string.credential_new_title),
+        stringResource(R.string.credential_new_entries_cleared),
+        Modifier.testTag("new_credential_entries_cleared"),
+        // Announced: it reports an outcome the member did not expect (Confirm closed and nothing was sent).
+        announce = LiveRegionMode.Polite,
     )
     Spacer(Modifier.height(Spacing.l))
 }
