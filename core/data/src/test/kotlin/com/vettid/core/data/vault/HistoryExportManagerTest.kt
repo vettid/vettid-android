@@ -1,5 +1,6 @@
 package com.vettid.core.data.vault
 
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.AuditEntry
 import com.vettid.core.vault.AuditExportAnswer
 import com.vettid.core.vault.AuditExportFilters
@@ -171,6 +172,16 @@ class HistoryExportManagerTest {
         assertEquals(21L, e.entrySeq)
         assertEquals(Instant.parse("2026-10-08T14:03:12.511Z"), e.answeredAt)
         assertEquals(listOf(ops.previews.single(), "json", 20L, "123456"), ops.sent.single())
+    }
+
+    /** (#17934) A PIN not of the vault's form is not sent. */
+    @Test
+    fun aMalformedPinIsNotSent() = runTest {
+        val ops = Export(exports = ArrayDeque(listOf({ AuditExportAnswer(count = 1, uptoSeq = 3, uptoHash = "AA==") })))
+        val e = runCatching { HistoryExportManager({ ops }, { Log() }).export(AuditFilter(), ExportFormat.CSV, 3, "12345") }
+            .exceptionOrNull() as VaultFailure
+        assertEquals(PinPolicy.CODE_NOT_WELL_FORMED, e.code)
+        assertTrue(ops.sent.isEmpty())
     }
 
     @Test
