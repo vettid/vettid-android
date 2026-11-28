@@ -29,10 +29,18 @@ object PinPolicy {
      * [pin] has the vault PIN's form (§11.3): 6 to 32 ASCII digits. Every send of a PIN the member already has is gated on
      * it: the unlock and its way back, the daily check, the release update, the current PIN of a change and of a reset, a
      * deletion, a transfer out and in, the recovery, the new phone secret, a name change, the history export and the
-     * credential prompts. The vault refuses any other form, so it is not sent. Not the strength rules of [check], which are
-     * for a PIN being chosen.
+     * credential prompts, the enrolment and the wallet's. The vault refuses any other form, so it is not sent. Not the
+     * strength rules of [check], which are for a PIN being chosen. (#17934) The data layer refuses it too, before anything is
+     * sent or locked; the one known exception is the vote release's PIN, which has its own card (#17948, after the voting
+     * pause).
      */
     fun wellFormed(pin: String): Boolean = pin.length in MIN_LENGTH..MAX_LENGTH && pin.all { it in '0'..'9' }
+
+    /** [wellFormed] for a PIN kept as characters (the wallet's, wiped after use): no String of it is made. */
+    fun wellFormed(pin: CharArray): Boolean = pin.size in MIN_LENGTH..MAX_LENGTH && pin.all { it in '0'..'9' }
+
+    /** The failure code of a PIN refused for its form at the data layer, before anything is sent or locked. */
+    const val CODE_NOT_WELL_FORMED = "pin_not_well_formed"
 
     /**
      * What a PIN field keeps of [typed]: its ASCII digits, at most [MAX_LENGTH]. Not `Char.isDigit`, which also takes the

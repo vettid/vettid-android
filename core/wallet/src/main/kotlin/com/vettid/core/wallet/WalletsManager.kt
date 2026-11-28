@@ -24,6 +24,7 @@ import com.vettid.core.chain.Spendable
 import com.vettid.core.chain.SummaryCompare
 import com.vettid.core.chain.Tx
 import com.vettid.core.chain.Wallet
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.vault.vaultGuard
@@ -920,6 +921,7 @@ class WalletsManager(
         pin: CharArray,
         password: CharArray,
     ) {
+        requirePinForm(pin)
         require(CapsRules.problem(perTx, perPeriod) == null) { "limits" }
         val g = openGen()
         // The pending limits cannot be known while the settings file is unreadable: say so (the reset is on the wallet's screen).
@@ -985,7 +987,13 @@ class WalletsManager(
     suspend fun revealPhrase(walletId: String, password: CharArray, pin: CharArray? = null): RevealedPhrase =
         wiped(password, pin) { revealPhraseWith(walletId, password, pin) }
 
+    /** (#17934) A PIN not of the vault's form ([PinPolicy.wellFormed]) is not sent: refused before anything is. */
+    private fun requirePinForm(pin: CharArray) {
+        if (!PinPolicy.wellFormed(pin)) throw VaultFailure(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
+    }
+
     private suspend fun revealPhraseWith(walletId: String, password: CharArray, pin: CharArray?): RevealedPhrase {
+        pin?.let(::requirePinForm)
         val g = openGen()
         // A pending limit goes first (a wallet made in this session waits for its check, which is this reveal).
         settleFirst(walletId)

@@ -1,5 +1,6 @@
 package com.vettid.core.data.vault
 
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.vault.FeedItem
 import com.vettid.core.vault.HeldCounts
 import com.vettid.core.vault.HeldNotice
@@ -642,6 +643,8 @@ class OwnerCheckManager(
      */
     private suspend fun checkWith(pin: String, password: String, holdOff: HoldOff?, unlocksOwn: Boolean): OwnerCheckOutcome {
         unlockPin = null
+        // (#17934) A PIN not of the vault's form is not sent: nothing counts toward the checks that lock the vault.
+        if (!PinPolicy.wellFormed(pin)) return OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
         val until = holdOff?.until?.let { clampHoldOff(it) }
         val outcome = try {
             val r = vaultGuard { ops().check(pin, password, if (holdOff != null) false else null, until?.toString()) }
