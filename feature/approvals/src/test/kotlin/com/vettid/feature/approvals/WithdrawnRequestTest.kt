@@ -3,6 +3,7 @@ package com.vettid.feature.approvals
 import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -333,5 +334,12 @@ class WithdrawnRequestTest {
         vm.mute()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.answered)
+    }
+
+    /** (owner decision a, GC #20668) While the screen settles, Mute waits too. */
+    @Test
+    fun muteWaitsWhileSettling() {
+        rule.setContent { ApprovalDetailScreen(withdrawnState().copy(settling = true), DecisionActions()) }
+        rule.onNodeWithText("Mute requests from ⁨Sam Lee⁩").assertIsNotEnabled()
     }
 }
