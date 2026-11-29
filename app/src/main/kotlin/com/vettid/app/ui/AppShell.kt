@@ -735,9 +735,19 @@ internal class ApprovalOpener(
 ) {
     private var waiting: Job? = null
 
-    /** Takes up a request a recreated shell was still waiting to open. */
+    /**
+     * Takes up a request a recreated shell was still waiting to open: only if it is still waiting (§4 9 "Locked"), else the
+     * Approvals list, as after a wait.
+     */
     fun resume() {
-        pending.value?.let(::open)
+        val key = pending.value ?: return
+        if (stillOpen(key)) open(key) else openList()
+    }
+
+    /** The request is no longer waiting: the Approvals list, as the feed opens it. */
+    private fun openList() {
+        pending.value = null
+        nav.navigateTopLevel(ApprovalsRoute)
     }
 
     fun open(key: String) {
@@ -764,12 +774,7 @@ internal class ApprovalOpener(
             waiting = null
             // §4 9 "Locked": after the wait, that request only if it is still open, else the list. Decided again with the screen
             // now in front, which may hold taps too.
-            if (stillOpen(key)) {
-                open(key)
-            } else {
-                pending.value = null
-                nav.navigate(ApprovalsRoute) { launchSingleTop = true }
-            }
+            if (stillOpen(key)) open(key) else openList()
         }
     }
 }

@@ -243,6 +243,11 @@ data class ApprovalDetailUiState(
     val busy: Boolean = false,
     /** Decided here: the screen closes. */
     val done: Boolean = false,
+    /**
+     * An answer was sent from this screen (a decision, Share once or its permission prompt, an end of access, a mute): what it came to
+     * is on screen until the screen closes ([showsOutcome]).
+     */
+    val answered: Boolean = false,
     /** It left the list without a decision here (decided on another device, or expired). */
     val gone: Boolean = false,
     val error: FailureKind? = null,
@@ -415,12 +420,12 @@ data class ApprovalDetailUiState(
     override fun toString(): String = "ApprovalDetailUiState(key=$key, busy=$busy, done=$done, error=$error)"
 
     /**
-     * What an answer here came to, on screen and not yet closed: a failure (of the answer, an end of access, a mute), a critical
-     * use's result, a device request's outcome ("no longer waiting" among them).
+     * What an answer here came to is on screen and the screen has not closed: an answer was sent and it is no longer on its way. Every
+     * ending counts (a failure, a critical use's result, a device request's outcome, a document change, a withdrawal, an issue of
+     * Share once, a refused permission, a share already running); a failure with no answer sent (a payload that did not load) does not.
      */
     val showsOutcome: Boolean
-        get() = !busy && !done &&
-            (error != null || criticalResult != null || outcome != null || endFailure != null || muteError != null)
+        get() = answered && !busy && !done
 }
 
 /**
@@ -474,18 +479,15 @@ class ApprovalDetailViewModel @Inject constructor(
         }
         viewModelScope.launch { items.items.collect { l -> local.update { it.copy(items = l.sortedBy { i -> i.name.lowercase() }) } } }
         // (§4 "The approvals indicator" 9) While an answer is on its way, a tap for another request waits for it to settle, so
-        // that replacing this screen does not end the answer; once it has settled the tap goes ahead.
+        // that replacing this screen does not end the answer; once it has settled the tap goes ahead. What the answer came to, shown
+        // only here, makes the tapped request go over this screen, not in its place: one collector, which flags the outcome before
+        // it releases the hold, so the waiting tap never sees the hold gone and the outcome not yet flagged.
         viewModelScope.launch {
-            local.map { it.busy }.distinctUntilChanged().collect { busy ->
+            local.map { it.busy to it.showsOutcome }.distinctUntilChanged().collect { (busy, outcome) ->
+                if (outcome != showsOutcome) ApprovalsDeciding.outcomeShown(key, outcome)
+                showsOutcome = outcome
                 if (busy && !holdsTaps) ApprovalsDeciding.hold(key) else if (!busy && holdsTaps) ApprovalsDeciding.release(key)
                 holdsTaps = busy
-            }
-        }
-        // What an answer came to and only this screen shows: a request tapped then goes over this screen, not in its place.
-        viewModelScope.launch {
-            local.map { it.showsOutcome }.distinctUntilChanged().collect { on ->
-                if (on != showsOutcome) ApprovalsDeciding.outcomeShown(key, on)
-                showsOutcome = on
             }
         }
         if (items.load.value == ListLoad.NOT_LOADED) viewModelScope.launch { runCatching { items.refresh() } }
@@ -899,7 +901,7 @@ class ApprovalDetailViewModel @Inject constructor(
      */
     fun shareOnce() {
         val a = (uiState.value.approval as? Approval.LocationRequest)?.takeIf { mayShareOnce(it) } ?: return
-        local.update { it.copy(busy = true, error = null, errorCode = null, locationIssue = null) }
+        local.update { it.copy(busy = true, answered = true, error = null, errorCode = null, locationIssue = null) }
         viewModelScope.launch {
             try {
                 val started = location.startAnsweringRequest(
@@ -957,7 +959,7 @@ class ApprovalDetailViewModel @Inject constructor(
         var taken = false
         local.update {
             taken = !it.busy
-            if (taken) it.copy(busy = true, error = null, errorCode = null, locationIssue = null) else it
+            if (taken) it.copy(busy = true, answered = true, error = null, errorCode = null, locationIssue = null) else it
         }
         return taken
     }
@@ -1052,7 +1054,7 @@ class ApprovalDetailViewModel @Inject constructor(
         val s = local.value
         if (!s.confirmEnd || s.busy || isHeld()) return
         val id = (uiState.value.approval as? Approval.DeviceRequest)?.sessionDeviceId ?: return
-        local.update { it.copy(confirmEnd = false, busy = true, ending = uiState.value.gone, endFailure = null) }
+        local.update { it.copy(confirmEnd = false, busy = true, answered = true, ending = uiState.value.gone, endFailure = null) }
         viewModelScope.launch {
             try {
                 devices.endAccess(id)
@@ -1071,7 +1073,7 @@ class ApprovalDetailViewModel @Inject constructor(
         // items holds its next round under the same key at once, so a second tap before the screen closes would decide
         // items the member never saw.
         if (local.value.busy || local.value.done) return
-        local.update { it.copy(busy = true, error = null) }
+        local.update { it.copy(busy = true, answered = true, error = null) }
         viewModelScope.launch {
             try {
                 block()
@@ -1131,7 +1133,7 @@ class ApprovalDetailViewModel @Inject constructor(
         val s = uiState.value
         val a = s.approval as? Approval.Authentication ?: return
         if (!s.withdrawn || !s.canMute || s.busy) return
-        local.update { it.copy(confirmMute = false, busy = true, muteError = null) }
+        local.update { it.copy(confirmMute = false, busy = true, answered = true, muteError = null) }
         viewModelScope.launch {
             try {
                 connections.setAsksMuted(a.connectionId, true)

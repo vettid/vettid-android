@@ -128,4 +128,50 @@ class ApprovalTapHoldTest {
         store.clear()
         assertFalse(ApprovalsDeciding.showsOutcome(key))
     }
+
+    /**
+     * (#466 round) What counts as an outcome on screen: an answer was sent, it is no longer on its way, and the screen has not
+     * closed. Every ending counts; a failure with no answer sent (a payload that did not load) does not.
+     */
+    @Test
+    fun anOutcomeIsAnAnswerSentThatHasNotClosed() {
+        val answered = ApprovalDetailUiState("k", answered = true)
+        val endings = mapOf(
+            "a failed answer" to answered.copy(error = FailureKind.NETWORK),
+            "a critical use's result" to answered.copy(criticalResult = "ok"),
+            "a device request's outcome" to answered.copy(outcome = DeviceOutcome.Allowed(null)),
+            "a failed end of access" to answered.copy(endFailure = EndFailure(FailureKind.NETWORK, null)),
+            "a failed mute" to answered.copy(muteError = FailureKind.NETWORK),
+            "a withdrawn request" to answered.copy(withdrawn = true),
+            "a document change" to answered,
+            "Share once's issue" to answered.copy(locationIssue = com.vettid.core.data.location.SendIssue.LOCATION_OFF),
+            "a refused permission" to answered.copy(locationIssue = com.vettid.core.data.location.SendIssue.NO_PERMISSION),
+        )
+        for ((name, state) in endings) assertTrue(name, state.showsOutcome)
+        assertFalse("still on its way", answered.copy(busy = true).showsOutcome)
+        assertFalse("closed", answered.copy(done = true).showsOutcome)
+        assertFalse("no answer sent: a payload that did not load", ApprovalDetailUiState("k", error = FailureKind.NETWORK).showsOutcome)
+    }
+
+    /** (#466 round) A plain success closes the screen (a Deny): no outcome, so a request tapped then replaces it. */
+    @Test
+    fun aPlainSuccessIsNoOutcome() = runTest {
+        val store = androidx.lifecycle.ViewModelStore()
+        val a = androidx.lifecycle.ViewModelProvider(
+            store,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(session()) as T
+            },
+        )[ApprovalDetailViewModel::class.java]
+        runCurrent()
+        val key = a.uiState.value.key
+        a.deny()
+        advanceUntilIdle()
+        val s = a.uiState.value
+        assertTrue("setup: answered and closed", s.answered && s.done)
+        assertFalse(s.showsOutcome)
+        assertFalse(ApprovalsDeciding.showsOutcome(key))
+        store.clear()
+    }
 }
