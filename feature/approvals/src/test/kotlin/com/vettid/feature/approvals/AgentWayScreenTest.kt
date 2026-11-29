@@ -521,11 +521,17 @@ class AgentWayScreenTest {
         assertEquals(WayKey.of(a), WayKey.of(HeldShow.Run(filesRun(), "GitHub token", "Token")))
     }
 
-    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait. */
+    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait; once settled, both are there. */
     @Test
     fun theDecisionsWaitWhileSettling() {
-        rule.setContent { ApprovalDetailScreen(state(ask(run())).copy(settling = true), DecisionActions()) }
-        rule.onNodeWithText("Deny").assertIsNotEnabled()
-        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("Approve") and androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().size)
+        var settling by androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent { ApprovalDetailScreen(state(ask(run())).copy(settling = settling), DecisionActions()) }
+        rule.onNodeWithTag("agent_way_content").performScrollToNode(hasTestTag("agent_way_end"))
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent_way_approve").assertIsNotEnabled()
+        rule.onNodeWithTag("agent_way_deny").assertIsNotEnabled()
+        rule.runOnIdle { settling = false }
+        rule.onNodeWithTag("agent_way_approve").assertIsEnabled()
+        rule.onNodeWithTag("agent_way_deny").assertIsEnabled()
     }
 }

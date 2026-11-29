@@ -169,4 +169,77 @@ class DecisionSettleTest {
         rule.mainClock.advanceTimeByFrame()
         rule.onNodeWithText("settling").assertExists()
     }
+
+    private fun settleUnder(content: @androidx.compose.runtime.Composable (@androidx.compose.runtime.Composable () -> Unit) -> Unit) {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            content {
+                val settled by rememberDecisionSettled()
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 3)
+    }
+
+    /** The second does not run while the lifecycle is below RESUMED (the app in the background, the entry not in front). */
+    @Test
+    fun itNeedsResumed() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Nor in the frames before the daily check decides (LocalCheckComing). */
+    @Test
+    fun itWaitsForTheCheckComing() {
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCheckComing provides true) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Nor under a call screen drawn over the shell, and it takes the decisions away at once when one comes. */
+    @Test
+    fun itWaitsUnderACallScreen() {
+        var call by androidx.compose.runtime.mutableStateOf(true)
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCallScreenShown provides call) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+        rule.runOnIdle {
+            call = false
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+        rule.runOnIdle {
+            call = true
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Try again (an end of access that failed) is shown disabled while settling. */
+    @Test
+    fun tryAgainWaits() {
+        rule.setContent {
+            ApprovalDetailScreen(
+                ApprovalDetailUiState(
+                    key = session.key, approval = session, settling = true, renewalUntil = now.plusSeconds(600),
+                    endFailure = EndFailure(com.vettid.core.data.vault.FailureKind.NETWORK, null),
+                ),
+                DecisionActions(),
+            )
+        }
+        rule.onNodeWithTag("end_retry").assertIsNotEnabled()
+    }
 }

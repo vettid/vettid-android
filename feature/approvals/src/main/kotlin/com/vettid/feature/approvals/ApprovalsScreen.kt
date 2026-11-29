@@ -1404,8 +1404,11 @@ internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> 
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()
+    // A call screen drawn over the shell hides the request too: its second does not run under the call.
     val inFront = state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-        !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current
+        !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
+        !com.vettid.core.ui.components.LocalCallScreenShown.current
+    val front = androidx.compose.runtime.rememberUpdatedState(inFront)
     androidx.compose.runtime.LaunchedEffect(inFront) {
         settled.value = false
         if (inFront) {
@@ -1413,7 +1416,8 @@ internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> 
             settled.value = true
         }
     }
-    return settled
+    // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
+    return androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { settled.value && front.value } }
 }
 
 /**

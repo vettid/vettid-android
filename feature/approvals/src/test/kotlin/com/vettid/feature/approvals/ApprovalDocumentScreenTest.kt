@@ -73,6 +73,9 @@ class ApprovalDocumentScreenTest {
     /** The window's height the screen is told (null: the configuration's). */
     private var windowH by mutableStateOf<androidx.compose.ui.unit.Dp?>(null)
 
+    /** The screen drawn settling (owner decision a, GC #20668), read in the composition. */
+    private var settleFlag by androidx.compose.runtime.mutableStateOf(false)
+
     private fun show(
         json: String,
         fontScale: Float? = null,
@@ -96,7 +99,7 @@ class ApprovalDocumentScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(density.density, scale ?: density.fontScale)) {
                 DocumentApprovalScreen(
                     r,
-                    state,
+                    if (settleFlag) state.copy(settling = true) else state,
                     DecisionActions(
                         onApprove = { approvals++ },
                         onDocumentSeen = { sha, gen, whole ->
@@ -504,16 +507,16 @@ class ApprovalDocumentScreenTest {
         const val STEP = 0.8f
     }
 
-    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait, whatever was seen. */
+    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait, read through or not; settled, both are there. */
     @Test
     fun theDecisionsWaitWhileSettling() {
-        val r = DocumentSamples.request(DocumentSamples.EXTEND)
-        val shown = shownOf(DocumentSamples.EXTEND)
-        val settlingState = ApprovalDetailUiState(
-            r.key, r, password = "pw-fake-1", document = shown, documentGeneration = 1, documentSeen = shown.document.sha256, settling = true,
-        )
-        rule.setContent { ApprovalDetailScreen(settlingState, DecisionActions()) }
+        show(DocumentSamples.EXTEND)
+        scrollThrough()
+        approve().assertIsEnabled() // read through: Approve is there once settled
+        rule.onNodeWithTag("deny_button").assertIsEnabled()
+        settleFlag = true
+        rule.waitForIdle()
+        approve().assertIsNotEnabled()
         rule.onNodeWithTag("deny_button").assertIsNotEnabled()
-        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasTestTag("primary_button") and androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().size)
     }
 }
