@@ -579,4 +579,16 @@ class RenewalTest {
         runCurrent()
         assertNotNull(m.uiState.value.endFailure)
     }
+
+    /** (#466 round) Ending access is an answer: its screen then shows what it came to until it closes. */
+    @Test
+    fun endingAccessIsAnAnswer() = runTest {
+        val m = vm()
+        runCurrent()
+        assertFalse(m.uiState.value.answered)
+        m.askEndAccess()
+        m.endAccess()
+        runCurrent()
+        assertTrue(m.uiState.value.answered)
+    }
 }

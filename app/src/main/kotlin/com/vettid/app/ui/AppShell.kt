@@ -741,7 +741,13 @@ internal class ApprovalOpener(
      */
     fun resume() {
         val key = pending.value ?: return
-        if (stillOpen(key)) open(key) else openList()
+        val front = nav.approvalEntryInFront()
+        when {
+            // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
+            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key)
+            stillOpen(key) -> open(key)
+            else -> openList()
+        }
     }
 
     /** The request is no longer waiting: the Approvals list, as the feed opens it. */

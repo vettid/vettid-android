@@ -320,4 +320,18 @@ class WithdrawnRequestTest {
         rule.onNodeWithText("Mute").performClick()
         assertEquals(1, confirmed)
     }
+
+    /** (#466 round) A mute is an answer: its screen then shows what it came to until it closes. */
+    @Test
+    fun aMuteIsAnAnswer() = runTest {
+        val vm = detail()
+        vanish()
+        social.withdrawn.value = setOf("a1")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.answered)
+        vm.askMute()
+        vm.mute()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.answered)
+    }
 }

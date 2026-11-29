@@ -503,4 +503,17 @@ class ApprovalDocumentScreenTest {
         /** Of the list's visible height. */
         const val STEP = 0.8f
     }
+
+    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait, whatever was seen. */
+    @Test
+    fun theDecisionsWaitWhileSettling() {
+        val r = DocumentSamples.request(DocumentSamples.EXTEND)
+        val shown = shownOf(DocumentSamples.EXTEND)
+        val settlingState = ApprovalDetailUiState(
+            r.key, r, password = "pw-fake-1", document = shown, documentGeneration = 1, documentSeen = shown.document.sha256, settling = true,
+        )
+        rule.setContent { ApprovalDetailScreen(settlingState, DecisionActions()) }
+        rule.onNodeWithTag("deny_button").assertIsNotEnabled()
+        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasTestTag("primary_button") and androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().size)
+    }
 }
