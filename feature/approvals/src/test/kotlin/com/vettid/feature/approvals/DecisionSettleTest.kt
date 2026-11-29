@@ -57,4 +57,24 @@ class DecisionSettleTest {
         rule.mainClock.advanceTimeBy(200)
         rule.onNodeWithText("settled").assertExists()
     }
+
+    /** The generic request screen (a share decision): Approve and Deny wait too. */
+    @Test
+    fun theGenericScreenWaitsToo() {
+        val share = Approval.ShareDecision(
+            "r1", "c1", null, listOf(com.vettid.core.data.social.ShareItem("i1", "i1", "medical", "data")), "tagged", now,
+        )
+        rule.setContent {
+            ApprovalDetailScreen(ApprovalDetailUiState(key = share.key, approval = share, settling = true), DecisionActions())
+        }
+        rule.onNodeWithText("Share the ticked items").assertIsNotEnabled()
+    }
+
+    /** The route draws its state settling until the second has passed, and as it is after. */
+    @Test
+    fun theRouteDrawsItsStateSettlingFirst() {
+        val s = ApprovalDetailUiState(key = session.key, approval = session)
+        org.junit.Assert.assertTrue(shownWhile(s, settled = false).settling)
+        org.junit.Assert.assertEquals(s, shownWhile(s, settled = true))
+    }
 }

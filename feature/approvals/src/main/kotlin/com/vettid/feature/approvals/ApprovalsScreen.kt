@@ -172,7 +172,7 @@ fun NavGraphBuilder.approvalsDestination(
         val settled by rememberDecisionSettled()
         fun decided(block: () -> Unit) = { if (settled) block() }
         ApprovalDetailScreen(
-            if (settled) state else state.copy(settling = true),
+            shownWhile(state, settled),
             DecisionActions(
                 onBack = { onLeaveDetail(entry.id) },
                 onPassword = vm::setPassword,
@@ -1404,3 +1404,7 @@ internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> 
     }
     return settled
 }
+
+/** The state a request's screen is drawn with: settling until [settled] (its decisions disabled). */
+internal fun shownWhile(state: ApprovalDetailUiState, settled: Boolean): ApprovalDetailUiState =
+    if (settled) state else state.copy(settling = true)

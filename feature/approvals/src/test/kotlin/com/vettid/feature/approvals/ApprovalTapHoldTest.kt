@@ -18,6 +18,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -172,6 +173,40 @@ class ApprovalTapHoldTest {
         assertTrue("setup: answered and closed", s.answered && s.done)
         assertFalse(s.showsOutcome)
         assertFalse(ApprovalsDeciding.showsOutcome(key))
+        store.clear()
+    }
+
+    /**
+     * (#466 round) The outcome is flagged before the hold goes: a tap waiting for the hold (an immediate collector) sees the
+     * outcome already, so it opens over this screen, not in its place.
+     */
+    @Test
+    fun theOutcomeIsFlaggedBeforeTheHoldGoes() = runTest {
+        val store = androidx.lifecycle.ViewModelStore()
+        val a = androidx.lifecycle.ViewModelProvider(
+            store,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm(session()) as T
+            },
+        )[ApprovalDetailViewModel::class.java]
+        runCurrent()
+        val key = a.uiState.value.key
+        val seen = mutableListOf<Boolean>()
+        val watcher = backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            var held = false
+            ApprovalsDeciding.held.collect {
+                val now = ApprovalsDeciding.isHeld(key)
+                if (held && !now) seen += ApprovalsDeciding.showsOutcome(key) // the moment the hold goes
+                held = now
+            }
+        }
+        social.fail["approveDeviceRequest"] = VaultFailure(FailureKind.NETWORK)
+        a.approve()
+        advanceUntilIdle()
+        assertTrue("setup: the hold went", seen.isNotEmpty())
+        assertTrue("the outcome was not flagged when the hold went", seen.all { it })
+        watcher.cancel()
         store.clear()
     }
 }
