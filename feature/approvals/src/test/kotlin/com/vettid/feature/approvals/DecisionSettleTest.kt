@@ -128,7 +128,12 @@ class DecisionSettleTest {
     @Test
     fun theRouteUsesTheGuard() {
         val src = java.io.File("src/main/kotlin/com/vettid/feature/approvals/ApprovalsScreen.kt").readLines().map { it.trim() }
-        for (line in listOf("val settled by rememberDecisionSettled()", "shownWhile(state, settled),", "guarded({ settled }, DecisionActions(")) {
+        val lines = listOf(
+            "val settled by rememberDecisionSettled()",
+            "shownWhile(state, settled),",
+            "guarded({ settled }, DecisionActions(",
+        )
+        for (line in lines) {
             org.junit.Assert.assertTrue(line, src.contains(line))
         }
     }
