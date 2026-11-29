@@ -117,7 +117,7 @@ internal fun AgentWayScreen(
                     item("end") { Text("", Modifier.testTag("agent_way_end")) }
                 }
                 if (!expired) {
-                    val gate = Gate(reached, enabled = reached && state.canApprove && !state.busy)
+                    val gate = Gate(reached, enabled = reached && state.canApprove && !state.busy && !state.settling)
                     Buttons(state, actions, gate, large, obscured, linesMax) { obscured = it }
                 }
             }
@@ -161,7 +161,7 @@ private fun Buttons(
             SecondaryButton(
                 label = stringResource(R.string.approvals_deny),
                 onClick = actions.onDeny,
-                enabled = !state.busy,
+                enabled = !state.busy && !state.settling,
                 modifier = Modifier.weight(1f).testTag("agent_way_deny"),
             )
             Box(

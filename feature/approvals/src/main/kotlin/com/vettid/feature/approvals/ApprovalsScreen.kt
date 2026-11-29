@@ -167,34 +167,38 @@ fun NavGraphBuilder.approvalsDestination(
         }
         // The share items this composition shows: a tap decides these, not a question a later batch changed (§10.12).
         val shown = (state.approval as? Approval.ShareDecision)?.items?.map { it.itemId }
+        // (owner decision a, GC #20668) For a second after the screen opens no decision is taken, so a tap meant for the screen
+        // this one replaced (a held tap opens it under the member's finger) cannot land on it.
+        val settled by rememberDecisionSettled()
+        fun decided(block: () -> Unit) = { if (settled) block() }
         ApprovalDetailScreen(
-            state,
+            if (settled) state else state.copy(settling = true),
             DecisionActions(
                 onBack = { onLeaveDetail(entry.id) },
                 onPassword = vm::setPassword,
-                onApprove = { vm.approve(shown) },
-                onDeny = { vm.deny(shown) },
+                onApprove = decided { vm.approve(shown) },
+                onDeny = decided { vm.deny(shown) },
                 onToggleShareItem = vm::toggleShareItem,
                 onToggleGrant = vm::toggleGrantEntry,
                 onAnswerGrant = vm::answerGrantEntry,
                 onGrantUses = vm::setGrantUses,
                 onGrantExpiresIn = vm::setGrantExpiresIn,
                 onFinish = vm::finish,
-                onAskEndAccess = vm::askEndAccess,
+                onAskEndAccess = decided(vm::askEndAccess),
                 onEndAccess = vm::endAccess,
                 onDismissEndAccess = vm::dismissEndAccess,
                 onDismissEndFailure = vm::dismissEndFailure,
-                onAskMute = vm::askMute,
+                onAskMute = decided(vm::askMute),
                 onMute = vm::mute,
                 onDismissMute = vm::dismissMute,
                 onChooseSeconds = vm::chooseSeconds,
                 onOpenPairing = onOpenPairing,
-                onShareOnce = vm::shareOnce,
-                onPermissionAsked = vm::permissionAsked,
+                onShareOnce = decided(vm::shareOnce),
+                onPermissionAsked = { settled && vm.permissionAsked() },
                 onPermissionNowGranted = vm::permissionNowGranted,
                 onPermissionAnswered = vm::permissionAnswered,
-                onShareWhile = { vm.shareWhileTarget()?.let { onShareLocation(it.connectionId, it.requestId) } },
-                onNotNow = vm::notNow,
+                onShareWhile = decided { vm.shareWhileTarget()?.let { onShareLocation(it.connectionId, it.requestId) } },
+                onNotNow = decided(vm::notNow),
                 onRetryDocument = vm::retryDocument,
                 onDocumentSeen = vm::documentSeen,
             ),
@@ -574,12 +578,13 @@ fun ApprovalDetailScreen(state: ApprovalDetailUiState, actions: DecisionActions,
         body = bodyOf(a),
         primaryLabel = approveLabel(a),
         onPrimary = actions.onApprove,
-        primaryEnabled = state.canApprove,
+        primaryEnabled = state.canApprove && !state.settling,
         busy = state.busy,
         secondaryLabel = stringResource(denyLabelRes(a)),
         onSecondary = actions.onDeny,
         tertiaryLabel = if (state.renewalUntil != null) stringResource(R.string.approvals_deny_end_access) else null,
         onTertiary = actions.onAskEndAccess,
+        actionsEnabled = !state.settling,
         onBack = actions.onBack,
         modifier = modifier.testTag("approval_detail"),
     ) {
@@ -1385,3 +1390,17 @@ private fun kindText(kind: String): String = stringResource(
         else -> R.string.approvals_kind_other
     },
 )
+
+/** (owner decision a, GC #20668) How long a request screen takes no decision after it opens. */
+const val DECISION_SETTLE_MS = 1_000L
+
+/** False for [DECISION_SETTLE_MS] after the composition that remembers it starts, then true. */
+@androidx.compose.runtime.Composable
+internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> {
+    val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(DECISION_SETTLE_MS)
+        settled.value = true
+    }
+    return settled
+}

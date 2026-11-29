@@ -302,7 +302,7 @@ internal fun DocumentApprovalScreen(
                             PrimaryButton(
                                 stringResource(R.string.approvals_auth_purpose_approve),
                                 { if (seen) actions.onApprove() },
-                                enabled = state.canApprove && seen && !state.busy,
+                                enabled = state.canApprove && seen && !state.busy && !state.settling,
                                 busy = state.busy,
                                 // Not while the notice says it can't be shown: scrolling would not help then.
                                 modifier = if (seen || tooTall) Modifier else Modifier.semantics { stateDescription = readToEnd },
@@ -310,7 +310,7 @@ internal fun DocumentApprovalScreen(
                         }
                         TextButton(
                             onClick = actions.onDeny,
-                            enabled = !state.busy,
+                            enabled = !state.busy && !state.settling,
                             modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).testTag("deny_button"),
                         ) {
                             Text(stringResource(R.string.approvals_deny), color = MaterialTheme.colorScheme.onSurface)

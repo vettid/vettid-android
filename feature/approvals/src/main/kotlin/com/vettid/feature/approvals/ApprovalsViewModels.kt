@@ -248,6 +248,11 @@ data class ApprovalDetailUiState(
      * is on screen until the screen closes ([showsOutcome]).
      */
     val answered: Boolean = false,
+    /**
+     * (owner decision a, GC #20668) The screen opened less than [DECISION_SETTLE_MS] ago: its decisions are not taken yet, so a tap
+     * meant for the screen it replaced cannot land on them. Set by the screen's composition, never by the view model.
+     */
+    val settling: Boolean = false,
     /** It left the list without a decision here (decided on another device, or expired). */
     val gone: Boolean = false,
     val error: FailureKind? = null,
