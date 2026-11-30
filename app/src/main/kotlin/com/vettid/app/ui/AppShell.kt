@@ -745,7 +745,9 @@ internal class ApprovalOpener(
         when {
             // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
             front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key)
-            stillOpen(key) -> open(key)
+            // A waiting tap that replaces another request's screen: its hold may have ended during the recreation (holds are
+            // memory), so it is a swap under the member's finger all the same (GC #20745).
+            stillOpen(key) -> open(key, swapped = front != null && front.key != key)
             else -> openList()
         }
     }
