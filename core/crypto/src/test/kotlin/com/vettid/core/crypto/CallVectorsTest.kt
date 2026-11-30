@@ -382,6 +382,8 @@ class CallVectorsTest {
         refused(caller, offer2.mu, offer1.sig, offer1.vaultSig)
         refused(caller, offer1.mu, offer2.sig, offer2.vaultSig)
         refused(caller, offer12.mu, offer1.sig, offer1.vaultSig)
+        // A valid vouch with another update's device signature is refused: the device's signature counts on its own.
+        refused(caller, offer1.mu, offer2.sig, offer1.vaultSig)
         // A valid device signature with a vault signature moved from another update is refused too.
         assertThrows(CryptoException.Signature::class.java) {
             CallWire.verifyShare(caller.vaultIk, caller.deviceIk, offer1.mu, offer1.sig, offer2.vaultSig)
@@ -410,6 +412,11 @@ class CallVectorsTest {
             { CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, "", 1, CallWire.MEDIA_VIDEO, parties) },
         )
         for (f in bad) assertThrows(CryptoException.Key::class.java) { f() }
-        CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, CallWire.MAX_UPDATE_SEQ, CallWire.MEDIA_VIDEO, parties)
+        // The cap by literal ("Changing a call": seq 1 to 65,535), not only by the constant.
+        assertEquals(65_535L, CallWire.MAX_UPDATE_SEQ)
+        CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 65_535L, CallWire.MEDIA_VIDEO, parties)
+        assertThrows(CryptoException.Key::class.java) {
+            CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 65_536L, CallWire.MEDIA_VIDEO, parties)
+        }
     }
 }
