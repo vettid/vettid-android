@@ -301,6 +301,12 @@ internal class CallMachine(
 
         /** An update is owed once the one in flight is done (a network change during another update, a glare lost). */
         var updateOwed = false
+
+        /**
+         * The caller's side of a glare inside the call: the callee's offer set aside while this device's own was out. It
+         * is answered if the caller's own is refused `busy` (the callee's was first at the vault), else let go.
+         */
+        var setAsideUpdate: ReceivedUpdate? = null
     }
 
     init {
@@ -1246,10 +1252,17 @@ internal class CallMachine(
             timer(s, TimerKind.UPDATE_ROLLBACK, window.lasts.plus(UPDATE_GRACE))
             return
         }
+        val setAside = s.setAsideUpdate
+        s.setAsideUpdate = null
         rollBackOwn(s)
         val e = m.error
         when {
-            e is VaultOpException && e.code == "busy" -> timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
+            e is VaultOpException && e.code == "busy" -> {
+                // The other side's offer is open at the vault: answered first (glare: the one set aside), then this
+                // device's own change again after 30 s.
+                if (setAside != null && s.answeringUpdate == null) s.engine?.let { answerUpdate(s, it, setAside) }
+                timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
+            }
             e is VaultOpException && e.highestSeq() != null -> {
                 // A stale seq: catch up and try once more at once.
                 s.updateHighest = maxOf(s.updateHighest, e.highestSeq() ?: 0)
@@ -1311,9 +1324,13 @@ internal class CallMachine(
         s.updateHighest = maxOf(s.updateHighest, u.seq)
         if (s.answeringUpdate != null) return
         if (s.ownUpdate != null) {
-            // Glare inside the call: the caller's offer wins. The caller's vault drops the callee's; the callee rolls
-            // its own back, answers the caller's, and sends its own change again after.
-            if (s.direction == CallDirection.OUTGOING) return
+            // Glare inside the call: the caller's offer wins. The caller sets the callee's aside (answered only if its
+            // own turns out refused `busy`); the callee rolls its own back, answers the caller's, and sends its own
+            // change again after.
+            if (s.direction == CallDirection.OUTGOING) {
+                s.setAsideUpdate = u
+                return
+            }
             s.updateOwed = true
             val own = s.ownUpdate
             s.ownUpdate = null
@@ -1322,6 +1339,11 @@ internal class CallMachine(
             cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
             s.lane.trySend { runCatching { engine.rollbackUpdate() } }
         }
+        answerUpdate(s, engine, u)
+    }
+
+    /** Answers the other device's offer [u]: the answer made, sent, and set only after the vault's `{}`. */
+    private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate) {
         // Video comes with C4's media part: an offer that adds video is not answered here yet (the offerer rolls back
         // at its window's end; the camera never turns on by itself).
         if (u.media == CallWire.MEDIA_VIDEO) return
@@ -1359,6 +1381,7 @@ internal class CallMachine(
         }
         s.ownUpdate = null
         s.ownUpdateOpen = false
+        s.setAsideUpdate = null
         if (s.updateOwed && s.answeringUpdate == null) startUpdate(s)
     }
 

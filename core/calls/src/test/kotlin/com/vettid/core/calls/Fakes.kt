@@ -118,6 +118,34 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         closed = true
         calls += "close"
     }
+
+    // (C4) Updates.
+
+    /** What applying an update answer does (throw: an answer that cannot be used). */
+    var onUpdateAnswer: () -> Unit = {}
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean): String {
+        calls += "updateOffer(restart=$iceRestart)"
+        return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
+    }
+
+    override suspend fun acceptUpdateAnswer(sdp: String) {
+        calls += "updateAnswer"
+        onUpdateAnswer()
+    }
+
+    override suspend fun prepareUpdateAnswer(sdp: String): String {
+        calls += "prepareUpdateAnswer"
+        return "v=0\r\ns=update-answer\r\nm=audio 9 X 111\r\n"
+    }
+
+    override suspend fun commitUpdateAnswer() {
+        calls += "commitUpdateAnswer"
+    }
+
+    override suspend fun rollbackUpdate() {
+        calls += "rollbackUpdate"
+    }
 }
 
 /** Engines in the order the machine asked for them. */
@@ -255,6 +283,23 @@ open class FakeSignalling : CallSignalling {
 
     override suspend fun end(callId: String, reason: String) {
         sent += "end($callId, $reason)"
+    }
+
+    /** (C4) What each update offer gets from the vault, by `seq`: a window, or the exception thrown. */
+    var updateOfferResult: (seq: Int) -> com.vettid.core.vault.UpdateWindow =
+        { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+
+    /** (C4) What each update answer gets from the vault: returns (`{}`) or throws. */
+    var updateAnswerResult: (seq: Int) -> Unit = {}
+
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): com.vettid.core.vault.UpdateWindow {
+        sent += "updateOffer($seq, $media)"
+        return updateOfferResult(seq)
+    }
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String) {
+        sent += "updateAnswer($seq, $media)"
+        updateAnswerResult(seq)
     }
 
     /** The calls the machine let go ([CallSignalling.drop]), in order; not in [sent]: nothing is sent for them. */
