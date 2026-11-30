@@ -44,6 +44,10 @@ object CallWire {
     const val ROLE_OFFER2 = "offer2"
     const val ROLE_ANSWER2 = "answer2"
 
+    /** (C4) `call.update`'s roles (VAULT-MESSAGING 0.98.0 "Changing a call"): no role of the shares starts with `update-`. */
+    const val ROLE_UPDATE_OFFER = "update-offer"
+    const val ROLE_UPDATE_ANSWER = "update-answer"
+
     /** (C2) The salt of `k_confirm`. */
     const val LABEL_CONFIRM = "vettid/vms/2/call-confirm"
 
@@ -212,6 +216,24 @@ object CallWire {
     fun shareMessage(role: String, callId: String, media: String, share: ByteArray): ByteArray {
         val zero = byteArrayOf(0)
         return Bytes.concat(ascii(role), zero, callId.toByteArray(Charsets.UTF_8), zero, ascii(media), zero, share)
+    }
+
+    /**
+     * (C4) The signed bytes of a `call.update`: `mu = role || 0x00 || call_id || 0x00 || seq || 0x00 || media || 0x00 ||
+     * caller_ik (32) || callee_ik (32)`, [role] [ROLE_UPDATE_OFFER] or [ROLE_UPDATE_ANSWER], [seq] in decimal ASCII
+     * without leading zeros (1 or more), [media] `audio` or `video`, the two vault identity keys of [parties]. It is signed
+     * and checked as a share ([signShare], [vouchMessage], [verifyShare]); the SDP and `exp` are not in it.
+     */
+    fun updateMessage(role: String, callId: String, seq: Long, media: String, parties: Parties): ByteArray {
+        if (role != ROLE_UPDATE_OFFER && role != ROLE_UPDATE_ANSWER) throw CryptoException.Key("update role")
+        if (seq < 1) throw CryptoException.Key("update seq")
+        if (media != MEDIA_AUDIO && media != MEDIA_VIDEO) throw CryptoException.Key("update media")
+        if (callId.isEmpty()) throw CryptoException.Key("call id")
+        val zero = byteArrayOf(0)
+        return Bytes.concat(
+            ascii(role), zero, callId.toByteArray(Charsets.UTF_8), zero, ascii(seq.toString()), zero, ascii(media), zero,
+            parties.caller, parties.callee,
+        )
     }
 
     /** The device's signature over a share (`ek_sig`, `enc_sig`): Ed25519(device ik, "vettid/vms/2/call-share" || m). */
