@@ -156,7 +156,7 @@ fun NavGraphBuilder.approvalsDestination(
         ApprovalsScreen(
             state,
             chrome,
-            onOpen = { navigate(ApprovalDetailRoute(it)) },
+            onOpen = { navigate(ApprovalDetailRoute(it, swapped = false)) }, // the member's own choice from the list: live (GC #20745)
             onRetry = vm::refresh,
             onDismissPeerDecline = vm::dismissPeerDecline,
             paused = PausedActions(onResume = vm::resumeAsks, onAskRemove = vm::askRemove, onRemove = vm::remove),

@@ -279,4 +279,13 @@ class DecisionSettleTest {
         rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
         rule.onNodeWithText("settled").assertExists()
     }
+
+    /** (GC #20745) A route is live unless the shell marks it swapped in, and the list opens its requests live. */
+    @Test
+    fun aRouteIsLiveByDefaultAndTheListOpensLive() {
+        org.junit.Assert.assertFalse(ApprovalDetailRoute("k").swapped)
+        val src = java.io.File("src/main/kotlin/com/vettid/feature/approvals/ApprovalsScreen.kt").readLines().map { it.trim() }
+        org.junit.Assert.assertTrue(src.any { it.startsWith("onOpen = { navigate(ApprovalDetailRoute(it, swapped = false)) },") })
+        org.junit.Assert.assertEquals("the route is made in one place in the list", 1, src.count { "ApprovalDetailRoute(it" in it })
+    }
 }
