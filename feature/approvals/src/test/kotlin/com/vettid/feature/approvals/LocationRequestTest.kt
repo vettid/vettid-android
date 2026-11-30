@@ -5,6 +5,7 @@ package com.vettid.feature.approvals
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -401,5 +402,32 @@ class LocationRequestTest {
         runCurrent()
         assertEquals(fresh.expiresAt, m.uiState.value.sharingUntil)
         assertNull(m.shareWhileTarget())
+    }
+
+    /** (owner decision a, GC #20668) While the screen settles none of its three actions can be taken. */
+    @Test
+    fun theActionsWaitWhileSettling() {
+        val s = ApprovalDetailUiState("location:r1", approval = ask(), settling = true)
+        rule.setContent { ApprovalDetailScreen(s, DecisionActions()) }
+        rule.onNodeWithText("Share once").assertIsNotEnabled()
+        rule.onNodeWithText("Share for a while…").assertIsNotEnabled()
+        rule.onNodeWithText("Not now").assertIsNotEnabled()
+    }
+
+    /** (#466 round) Share once and its permission prompt are answers: the screen then shows what they came to. */
+    @Test
+    fun shareOnceAndItsPromptAreAnswers() = runTest {
+        val m = vm(ask())
+        runCurrent()
+        assertFalse(m.uiState.value.answered)
+        m.shareOnce()
+        runCurrent()
+        assertTrue("Share once", m.uiState.value.answered)
+        val n = vm(ask())
+        runCurrent()
+        val taken = n.permissionAsked()
+        runCurrent()
+        assertTrue("setup: the prompt is taken", taken)
+        assertTrue("the prompt", n.uiState.value.answered)
     }
 }

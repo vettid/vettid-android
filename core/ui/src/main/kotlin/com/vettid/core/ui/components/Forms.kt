@@ -308,6 +308,8 @@ fun FormScaffold(
     onSecondary: () -> Unit = {},
     tertiaryLabel: String? = null,
     onTertiary: () -> Unit = {},
+    /** False keeps the secondary and tertiary buttons disabled too (the primary has [primaryEnabled]). */
+    actionsEnabled: Boolean = true,
     header: @Composable ColumnScope.() -> Unit = {},
     topActions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -365,7 +367,7 @@ fun FormScaffold(
                 if (secondaryLabel != null) {
                     TextButton(
                         onClick = onSecondary,
-                        enabled = !busy,
+                        enabled = !busy && actionsEnabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget),
                     ) {
                         Text(secondaryLabel, color = MaterialTheme.colorScheme.onSurface)
@@ -374,7 +376,7 @@ fun FormScaffold(
                 if (tertiaryLabel != null) {
                     TextButton(
                         onClick = onTertiary,
-                        enabled = !busy,
+                        enabled = !busy && actionsEnabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).testTag("tertiary_action"),
                     ) {
                         Text(tertiaryLabel, color = MaterialTheme.colorScheme.error)

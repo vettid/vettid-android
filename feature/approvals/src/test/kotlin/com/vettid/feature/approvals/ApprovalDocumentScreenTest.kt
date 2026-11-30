@@ -73,6 +73,9 @@ class ApprovalDocumentScreenTest {
     /** The window's height the screen is told (null: the configuration's). */
     private var windowH by mutableStateOf<androidx.compose.ui.unit.Dp?>(null)
 
+    /** The screen drawn settling (owner decision a, GC #20668), read in the composition. */
+    private var settleFlag by androidx.compose.runtime.mutableStateOf(false)
+
     private fun show(
         json: String,
         fontScale: Float? = null,
@@ -96,7 +99,7 @@ class ApprovalDocumentScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(density.density, scale ?: density.fontScale)) {
                 DocumentApprovalScreen(
                     r,
-                    state,
+                    if (settleFlag) state.copy(settling = true) else state,
                     DecisionActions(
                         onApprove = { approvals++ },
                         onDocumentSeen = { sha, gen, whole ->
@@ -502,5 +505,18 @@ class ApprovalDocumentScreenTest {
         const val MAX_STEPS = 4_000
         /** Of the list's visible height. */
         const val STEP = 0.8f
+    }
+
+    /** (owner decision a, GC #20668) While the screen settles its Approve and Deny wait, read through or not; settled, both are there. */
+    @Test
+    fun theDecisionsWaitWhileSettling() {
+        show(DocumentSamples.EXTEND)
+        scrollThrough()
+        approve().assertIsEnabled() // read through: Approve is there once settled
+        rule.onNodeWithTag("deny_button").assertIsEnabled()
+        settleFlag = true
+        rule.waitForIdle()
+        approve().assertIsNotEnabled()
+        rule.onNodeWithTag("deny_button").assertIsNotEnabled()
     }
 }

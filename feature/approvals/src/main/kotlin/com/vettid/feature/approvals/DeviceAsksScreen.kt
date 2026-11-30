@@ -208,7 +208,7 @@ internal fun DeviceRequestScreen(
             else -> stringResource(R.string.approvals_approve)
         },
         onPrimary = if (pairing) actions.onOpenPairing else actions.onApprove,
-        primaryEnabled = pairing || state.canApprove,
+        primaryEnabled = (pairing || state.canApprove) && !state.settling,
         busy = state.busy,
         secondaryLabel = when {
             // The pairing this phone can't check is rejected (owner decision 2026-11-03); the held one is compared.
@@ -218,6 +218,7 @@ internal fun DeviceRequestScreen(
         onSecondary = actions.onDeny,
         tertiaryLabel = if (state.renewalUntil != null) stringResource(R.string.approvals_deny_end_access) else null,
         onTertiary = actions.onAskEndAccess,
+        actionsEnabled = !state.settling,
         onBack = actions.onBack,
         modifier = modifier.testTag("approval_detail"),
     ) {

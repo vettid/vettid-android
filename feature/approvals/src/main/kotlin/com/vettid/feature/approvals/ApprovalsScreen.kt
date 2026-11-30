@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import com.vettid.core.data.account.AccountNames
@@ -72,6 +73,10 @@ import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.format.failureText
 import com.vettid.core.ui.theme.Spacing
 import com.vettid.core.ui.theme.VettIdShape
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 /** Type-safe navigation route of the Approvals screen. */
@@ -83,6 +88,44 @@ data object ApprovalsRoute
 data class ApprovalDetailRoute(val key: String) {
     companion object {
         const val ARG = "key"
+    }
+}
+
+/**
+ * (ANDROID-PLAN §4 "The approvals indicator" 9, "Navigation") The requests whose screen holds a tap for another request, by
+ * [Approval.key]: while its answer is on its way (an answer, a share, an end of access, a mute: anything the screen sends, and
+ * the phone's own location prompt). Replacing it would end its view model, and with it that answer. So the shell opens another
+ * request once the answer has settled. Memory only; counted per screen, so two screens of one request do not release each
+ * other.
+ */
+object ApprovalsDeciding {
+    private val counts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val shown = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** The screens holding taps, per key. */
+    val held: StateFlow<Map<String, Int>> = counts.asStateFlow()
+
+    /** Whether a screen of [key] holds taps now. */
+    fun isHeld(key: String): Boolean = (counts.value[key] ?: 0) > 0
+
+    /** A screen of [key] begins to hold taps. */
+    fun hold(key: String) = counts.update { it.bump(key, +1) }
+
+    /** That screen no longer holds them (its answer settled, or it went). */
+    fun release(key: String) = counts.update { it.bump(key, -1) }
+
+    /**
+     * Whether a screen of [key] shows what its answer came to (a failure, a critical use's result, "no longer waiting"): a
+     * request opened then goes over it, not in its place, so that Back shows that outcome.
+     */
+    fun showsOutcome(key: String): Boolean = (shown.value[key] ?: 0) > 0
+
+    /** A screen of [key] begins ([on]) or stops showing its answer's outcome. */
+    fun outcomeShown(key: String, on: Boolean) = shown.update { it.bump(key, if (on) +1 else -1) }
+
+    private fun Map<String, Int>.bump(key: String, by: Int): Map<String, Int> {
+        val n = (this[key] ?: 0) + by
+        return if (n > 0) this + (key to n) else this - key
     }
 }
 
@@ -125,9 +168,12 @@ fun NavGraphBuilder.approvalsDestination(
         }
         // The share items this composition shows: a tap decides these, not a question a later batch changed (§10.12).
         val shown = (state.approval as? Approval.ShareDecision)?.items?.map { it.itemId }
+        // (owner decision a, GC #20668) For a second after the screen opens no decision is taken, so a tap meant for the screen
+        // this one replaced (a held tap opens it under the member's finger) cannot land on it.
+        val settled by rememberDecisionSettled()
         ApprovalDetailScreen(
-            state,
-            DecisionActions(
+            shownWhile(state, settled),
+            guarded({ settled }, DecisionActions(
                 onBack = { onLeaveDetail(entry.id) },
                 onPassword = vm::setPassword,
                 onApprove = { vm.approve(shown) },
@@ -155,7 +201,7 @@ fun NavGraphBuilder.approvalsDestination(
                 onNotNow = vm::notNow,
                 onRetryDocument = vm::retryDocument,
                 onDocumentSeen = vm::documentSeen,
-            ),
+            )),
         )
     }
 }
@@ -532,12 +578,13 @@ fun ApprovalDetailScreen(state: ApprovalDetailUiState, actions: DecisionActions,
         body = bodyOf(a),
         primaryLabel = approveLabel(a),
         onPrimary = actions.onApprove,
-        primaryEnabled = state.canApprove,
+        primaryEnabled = state.canApprove && !state.settling,
         busy = state.busy,
         secondaryLabel = stringResource(denyLabelRes(a)),
         onSecondary = actions.onDeny,
         tertiaryLabel = if (state.renewalUntil != null) stringResource(R.string.approvals_deny_end_access) else null,
         onTertiary = actions.onAskEndAccess,
+        actionsEnabled = !state.settling,
         onBack = actions.onBack,
         modifier = modifier.testTag("approval_detail"),
     ) {
@@ -585,7 +632,7 @@ private fun WithdrawnScreen(a: Approval, state: ApprovalDetailUiState, actions: 
         modifier = modifier.testTag("approval_detail"),
     ) {
         Facts(a, withdrawn = true)
-        WithdrawnNotice(a, state.canMute, state.busy, actions.onAskMute)
+        WithdrawnNotice(a, state.canMute, state.busy || state.settling, actions.onAskMute)
         // Only a failed mute is said here; a decision that failed meanwhile is moot.
         state.muteError?.let {
             Spacer(Modifier.height(Spacing.m))
@@ -614,7 +661,7 @@ private fun GoneScreen(a: Approval?, state: ApprovalDetailUiState, actions: Deci
         // A failed end is said here too (never silent), with Try again while the session is live; not while held.
         val f = state.endFailure
         if (a != null && f != null && !state.held) {
-            EndFailureNotice(f, deviceSentenceInline(a), actions, canRetry = state.renewalUntil != null)
+            EndFailureNotice(f, deviceSentenceInline(a), actions, canRetry = state.renewalUntil != null, settling = state.settling)
         }
     }
     if (a == null || state.held) return
@@ -648,7 +695,7 @@ internal fun RenewalNotices(state: ApprovalDetailUiState, a: Approval, actions: 
     }
     state.endFailure?.let { f ->
         Spacer(Modifier.height(Spacing.m))
-        EndFailureNotice(f, deviceSentenceInline(a), actions, canRetry = state.renewalUntil != null)
+        EndFailureNotice(f, deviceSentenceInline(a), actions, canRetry = state.renewalUntil != null, settling = state.settling)
     }
 }
 
@@ -672,7 +719,7 @@ internal fun deviceSentenceStart(a: Approval): String {
 
 /** Ending access failed (the Devices page's words): the request stays open; Try again asks the confirmation again. */
 @Composable
-private fun EndFailureNotice(f: EndFailure, name: String, actions: DecisionActions, canRetry: Boolean) {
+private fun EndFailureNotice(f: EndFailure, name: String, actions: DecisionActions, canRetry: Boolean, settling: Boolean = false) {
     // A refused daily check says why in the vault's words; anything else says what did not happen.
     val body = if (f.kind == com.vettid.core.data.vault.FailureKind.OWNER_CHECK_REQUIRED) {
         failureText(f.kind.messageRes(), f.kind.vaultCode(f.code))
@@ -687,7 +734,7 @@ private fun EndFailureNotice(f: EndFailure, name: String, actions: DecisionActio
         actions = {
             // Nothing to retry once the session has passed.
             if (canRetry) {
-                TextButton(onClick = actions.onAskEndAccess, modifier = Modifier.testTag("end_retry")) {
+                TextButton(onClick = actions.onAskEndAccess, enabled = !settling, modifier = Modifier.testTag("end_retry")) {
                     Text(stringResource(R.string.approvals_retry))
                 }
             }
@@ -1343,3 +1390,64 @@ private fun kindText(kind: String): String = stringResource(
         else -> R.string.approvals_kind_other
     },
 )
+
+/** (owner decision a, GC #20668) How long a request screen takes no decision after it opens. */
+const val DECISION_SETTLE_MS = 1_000L
+
+/**
+ * True once the screen has been in front for [DECISION_SETTLE_MS]: its destination resumed and the app visible (the entry's lifecycle),
+ * and not under the daily check's cover. Each time it leaves the front the second starts again, so a held tap that opened it in the
+ * background, or behind the check, does not let it settle unseen.
+ */
+@androidx.compose.runtime.Composable
+internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> {
+    val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val state = lifecycle.currentStateAsState()
+    // A call screen drawn over the shell hides the request too: its second does not run under the call.
+    val inFront = state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+        !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
+        !com.vettid.core.ui.components.LocalCallScreenShown.current
+    val front = androidx.compose.runtime.rememberUpdatedState(inFront)
+    androidx.compose.runtime.LaunchedEffect(inFront) {
+        settled.value = false
+        if (inFront) {
+            kotlinx.coroutines.delay(DECISION_SETTLE_MS)
+            settled.value = true
+        }
+    }
+    // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
+    return androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { settled.value && front.value } }
+}
+
+/**
+ * [actions] with every decision, and every choice that shapes one (share items, grant entries and their limits, a session's length),
+ * taking effect only once [settled]: through a button, the keyboard's action or TalkBack alike. Back, the password, the document and
+ * the dialogs' dismissals are not decisions.
+ */
+internal fun guarded(settled: () -> Boolean, actions: DecisionActions): DecisionActions {
+    fun g(block: () -> Unit): () -> Unit = { if (settled()) block() }
+    fun <T> g1(block: (T) -> Unit): (T) -> Unit = { if (settled()) block(it) }
+    return actions.copy(
+        onApprove = g(actions.onApprove),
+        onDeny = g(actions.onDeny),
+        onToggleShareItem = g1(actions.onToggleShareItem),
+        onToggleGrant = g1(actions.onToggleGrant),
+        onAnswerGrant = { i, id -> if (settled()) actions.onAnswerGrant(i, id) },
+        onGrantUses = g1(actions.onGrantUses),
+        onGrantExpiresIn = g1(actions.onGrantExpiresIn),
+        onAskEndAccess = g(actions.onAskEndAccess),
+        onEndAccess = g(actions.onEndAccess),
+        onAskMute = g(actions.onAskMute),
+        onMute = g(actions.onMute),
+        onChooseSeconds = g1(actions.onChooseSeconds),
+        onShareOnce = g(actions.onShareOnce),
+        onPermissionAsked = { settled() && actions.onPermissionAsked() },
+        onShareWhile = g(actions.onShareWhile),
+        onNotNow = g(actions.onNotNow),
+    )
+}
+
+/** The state a request's screen is drawn with: settling until [settled] (its decisions disabled). */
+internal fun shownWhile(state: ApprovalDetailUiState, settled: Boolean): ApprovalDetailUiState =
+    if (settled) state else state.copy(settling = true)

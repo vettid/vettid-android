@@ -1,0 +1,245 @@
+package com.vettid.feature.approvals
+
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import com.vettid.core.data.social.Approval
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.time.Instant
+
+/**
+ * (owner decision a, GC #20668) A request's screen takes no decision for a second after it opens: a tap meant for the screen it
+ * replaced cannot land on Approve, Allow or Deny.
+ */
+@RunWith(RobolectricTestRunner::class)
+class DecisionSettleTest {
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val now = Instant.now()
+    private val session = Approval.DeviceRequest(
+        "device.session.pending", "s1", "Build bot", "agent", null, now, now.plusSeconds(600), deviceId = "A", seconds = 3_600,
+    )
+
+    @Test
+    fun theDecisionsAreDisabledWhileSettling() {
+        rule.setContent {
+            ApprovalDetailScreen(ApprovalDetailUiState(key = session.key, approval = session, settling = true), DecisionActions())
+        }
+        rule.onNodeWithText("Allow").assertIsNotEnabled()
+        rule.onNodeWithText("Deny").assertIsNotEnabled()
+    }
+
+    @Test
+    fun theDecisionsAreEnabledOnceSettled() {
+        rule.setContent {
+            ApprovalDetailScreen(ApprovalDetailUiState(key = session.key, approval = session), DecisionActions())
+        }
+        rule.onNodeWithText("Allow").assertIsEnabled()
+        rule.onNodeWithText("Deny").assertIsEnabled()
+    }
+
+    @Test
+    fun itSettlesAfterASecond() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled()
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS - 100)
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** The generic request screen (a share decision): Approve and Deny wait too. */
+    @Test
+    fun theGenericScreenWaitsToo() {
+        val share = Approval.ShareDecision(
+            "r1", "c1", null, listOf(com.vettid.core.data.social.ShareItem("i1", "i1", "medical", "data")), "tagged", now,
+        )
+        rule.setContent {
+            ApprovalDetailScreen(ApprovalDetailUiState(key = share.key, approval = share, settling = true), DecisionActions())
+        }
+        rule.onNodeWithText("Share the ticked items").assertIsNotEnabled()
+    }
+
+    /** The route draws its state settling until the second has passed, and as it is after. */
+    @Test
+    fun theRouteDrawsItsStateSettlingFirst() {
+        val s = ApprovalDetailUiState(key = session.key, approval = session)
+        org.junit.Assert.assertTrue(shownWhile(s, settled = false).settling)
+        org.junit.Assert.assertEquals(s, shownWhile(s, settled = true))
+    }
+
+    /** The generic screen's Deny and tertiary (end access on a renewal) wait too. */
+    @Test
+    fun theGenericDenyAndTertiaryWait() {
+        val share = Approval.ShareDecision(
+            "r1", "c1", null, listOf(com.vettid.core.data.social.ShareItem("i1", "i1", "medical", "data")), "tagged", now,
+        )
+        rule.setContent {
+            ApprovalDetailScreen(
+                ApprovalDetailUiState(key = share.key, approval = share, settling = true, renewalUntil = now.plusSeconds(600)),
+                DecisionActions(),
+            )
+        }
+        rule.onNodeWithText("Do not share").assertIsNotEnabled()
+        rule.onNodeWithTag("tertiary_action").assertIsNotEnabled()
+    }
+
+    /** Every decision and every choice the screen passes on takes effect only once settled, the permission prompt included. */
+    @Test
+    fun theGuardedActionsWaitForTheSecond() {
+        val calls = mutableListOf<String>()
+        val raw = DecisionActions(
+            onApprove = { calls += "approve" }, onDeny = { calls += "deny" }, onToggleShareItem = { calls += "share" },
+            onToggleGrant = { calls += "grant" }, onAnswerGrant = { _, _ -> calls += "answer" }, onGrantUses = { calls += "uses" },
+            onGrantExpiresIn = { calls += "expires" }, onAskEndAccess = { calls += "askEnd" }, onEndAccess = { calls += "end" },
+            onAskMute = { calls += "askMute" }, onMute = { calls += "mute" }, onChooseSeconds = { calls += "seconds" },
+            onShareOnce = { calls += "once" }, onPermissionAsked = { calls += "prompt"; true }, onShareWhile = { calls += "while" },
+            onNotNow = { calls += "notNow" }, onBack = { calls += "back" },
+        )
+        var settled = false
+        fun all(a: DecisionActions): Boolean {
+            a.onApprove(); a.onDeny(); a.onToggleShareItem("i"); a.onToggleGrant(0); a.onAnswerGrant(0, "i"); a.onGrantUses(1)
+            a.onGrantExpiresIn(1L); a.onAskEndAccess(); a.onEndAccess(); a.onAskMute(); a.onMute(); a.onChooseSeconds(60)
+            a.onShareOnce(); val p = a.onPermissionAsked(); a.onShareWhile(); a.onNotNow(); a.onBack()
+            return p
+        }
+        val g = guarded({ settled }, raw)
+        org.junit.Assert.assertFalse("the prompt is not taken while settling", all(g))
+        org.junit.Assert.assertEquals("only Back while settling", listOf("back"), calls)
+        calls.clear()
+        settled = true
+        org.junit.Assert.assertTrue(all(g))
+        org.junit.Assert.assertEquals(17, calls.size)
+    }
+
+    /** The route draws its state through the guard: its actions guarded, its state settling. */
+    @Test
+    fun theRouteUsesTheGuard() {
+        val src = java.io.File("src/main/kotlin/com/vettid/feature/approvals/ApprovalsScreen.kt").readLines().map { it.trim() }
+        val lines = listOf(
+            "val settled by rememberDecisionSettled()",
+            "shownWhile(state, settled),",
+            "guarded({ settled }, DecisionActions(",
+        )
+        for (line in lines) {
+            org.junit.Assert.assertTrue(line, src.contains(line))
+        }
+    }
+
+    /** The second counts only while the screen is in front: not under the daily check's cover, and again from the start after it. */
+    @Test
+    fun itSettlesOnlyInFront() {
+        rule.mainClock.autoAdvance = false
+        var covered by androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCheckCovered provides covered) {
+                val settled by rememberDecisionSettled()
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 3)
+        rule.onNodeWithText("settling").assertExists()
+        rule.runOnIdle {
+            covered = false
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame() // the composition sees the cover gone, and the second starts
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS - 100)
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(200)
+        rule.onNodeWithText("settled").assertExists()
+        rule.runOnIdle {
+            covered = true
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    private fun settleUnder(content: @androidx.compose.runtime.Composable (@androidx.compose.runtime.Composable () -> Unit) -> Unit) {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            content {
+                val settled by rememberDecisionSettled()
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 3)
+    }
+
+    /** The second does not run while the lifecycle is below RESUMED (the app in the background, the entry not in front). */
+    @Test
+    fun itNeedsResumed() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Nor in the frames before the daily check decides (LocalCheckComing). */
+    @Test
+    fun itWaitsForTheCheckComing() {
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCheckComing provides true) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Nor under a call screen drawn over the shell, and it takes the decisions away at once when one comes. */
+    @Test
+    fun itWaitsUnderACallScreen() {
+        var call by androidx.compose.runtime.mutableStateOf(true)
+        settleUnder { inner ->
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCallScreenShown provides call) { inner() }
+        }
+        rule.onNodeWithText("settling").assertExists()
+        rule.runOnIdle {
+            call = false
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+        rule.runOnIdle {
+            call = true
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("settling").assertExists()
+    }
+
+    /** Try again (an end of access that failed) is shown disabled while settling. */
+    @Test
+    fun tryAgainWaits() {
+        rule.setContent {
+            ApprovalDetailScreen(
+                ApprovalDetailUiState(
+                    key = session.key, approval = session, settling = true, renewalUntil = now.plusSeconds(600),
+                    endFailure = EndFailure(com.vettid.core.data.vault.FailureKind.NETWORK, null),
+                ),
+                DecisionActions(),
+            )
+        }
+        rule.onNodeWithTag("end_retry").assertIsNotEnabled()
+    }
+}
