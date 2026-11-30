@@ -47,6 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -105,6 +106,8 @@ fun SecretField(
     holdsInput: Boolean = true,
 ) {
     var visible by rememberSaveable { mutableStateOf(false) }
+    // (#17934) The last thing typed had a character this PIN field drops (anything but 0-9): said under the field.
+    var dropped by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // A PIN or password prompt on screen is a credential operation in progress, typed or not: the daily owner check waits
@@ -114,11 +117,21 @@ fun SecretField(
     // setter, so it is gone from the view model's state too. A stored value being edited (holdsInput false) is not wiped.
     if (holdsInput) {
         val current by rememberUpdatedState(value)
-        WipesOnCover { if (current.isNotEmpty()) onValueChange("") }
+        WipesOnCover {
+            dropped = false // (#17934) an emptied field has nothing dropped to say
+            if (current.isNotEmpty()) onValueChange("")
+        }
     }
     OutlinedTextField(
         value = value,
-        onValueChange = { v -> onValueChange(if (isPin) v.filter { it in '0'..'9' } else v) },
+        onValueChange = { v ->
+            if (isPin) {
+                dropped = dropsPinCharacters(v)
+                onValueChange(v.filter { it in '0'..'9' })
+            } else {
+                onValueChange(v)
+            }
+        },
         label = { Text(label) },
         singleLine = true,
         enabled = enabled,
@@ -126,18 +139,7 @@ fun SecretField(
         // The error and the supporting line both show (A6 audit A4: "wrong PIN" used to hide the wait that follows
         // it, so the field looked frozen). The error is a polite live region, so the result of an attempt is spoken
         // (A1); the supporting line is not: a countdown there must not be read out every second.
-        supportingText = if (error != null || supporting != null) {
-            {
-                Column {
-                    if (error != null) {
-                        Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("secret_field_error"))
-                    }
-                    if (supporting != null) Text(supporting, Modifier.testTag("secret_field_supporting"))
-                }
-            }
-        } else {
-            null
-        },
+        supportingText = secretFieldLines(error, supporting, digitsOnly = isPin && dropped),
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(
             keyboardType = if (isPin) KeyboardType.NumberPassword else KeyboardType.Password,
@@ -159,6 +161,38 @@ fun SecretField(
             }
         },
         modifier = modifier.excludeFromAutofill().fillMaxWidth(),
+    )
+}
+
+/**
+ * The lines under a [SecretField]: the error (a polite live region, so an attempt's result is spoken), the digits-only line,
+ * and the supporting line (not announced: a countdown there must not be read out every second). Null when there are none.
+ */
+private fun secretFieldLines(error: String?, supporting: String?, digitsOnly: Boolean): (@Composable () -> Unit)? {
+    if (error == null && supporting == null && !digitsOnly) return null
+    return {
+        Column {
+            if (error != null) {
+                Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("secret_field_error"))
+            }
+            if (digitsOnly) PinDigitsOnlyLine()
+            if (supporting != null) Text(supporting, Modifier.testTag("secret_field_supporting"))
+        }
+    }
+}
+
+/**
+ * (#17934) Whether [typed] has a character a PIN field drops: anything but the ASCII digits 0-9 (a keyboard may type another
+ * script's digits, which the vault refuses).
+ */
+fun dropsPinCharacters(typed: String): Boolean = typed.any { it !in '0'..'9' }
+
+/** (#17934) The line under a PIN field that dropped a typed character (owner-approved 2026-11-28), announced politely. */
+@Composable
+fun PinDigitsOnlyLine() {
+    Text(
+        stringResource(R.string.core_ui_pin_digits_only),
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("pin_digits_only"),
     )
 }
 

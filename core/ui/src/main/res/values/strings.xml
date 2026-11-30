@@ -40,6 +40,8 @@
     <string name="core_ui_filter_off">%1$s filter off</string>
     <string name="core_ui_favorite_add">Add %1$s to favorites</string>
     <string name="core_ui_favorite_remove">Remove %1$s from favorites</string>
+    <!-- Owner-approved 2026-11-28 (#19884): under a PIN field that dropped a typed character. -->
+    <string name="core_ui_pin_digits_only">Use the digits 0 to 9.</string>
     <string name="core_ui_cd_show_secret">Show %1$s</string>
     <string name="core_ui_cd_hide_secret">Hide %1$s</string>
     <string name="core_ui_cd_strength">Password strength: %1$s</string>

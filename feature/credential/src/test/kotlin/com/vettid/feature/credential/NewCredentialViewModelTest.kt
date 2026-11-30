@@ -56,22 +56,48 @@ class NewCredentialViewModelTest {
         assertFalse(ChangePasswordUiState(askPin = true, pin = "97531").pinReady)
     }
 
-    /** The daily check wiped the entries while the confirmation was open: Confirm sends nothing and closes it. */
+    /**
+     * The daily check wiped the entries while the confirmation was open: Confirm sends nothing and closes it. One field per
+     * case (#17934), so that each of the three terms of the check at the send is needed.
+     */
     @Test
     fun entriesWipedUnderTheConfirmationAreNotSent() = runTest {
+        val wipes = mapOf<String, (NewCredentialViewModel) -> Unit>(
+            "the PIN" to { it.setPin("") },
+            "the current password" to { it.setCurrent("") },
+            "the new password" to { it.setPassword("") },
+        )
+        for ((field, wipe) in wipes) {
+            val vm = NewCredentialViewModel(vault, vault)
+            filled(vm)
+            vm.setAcknowledged(true)
+            vm.submit()
+            assertTrue(field, vm.uiState.value.confirming)
+            // What the check's wipe does to that secret field.
+            wipe(vm)
+            vm.confirm()
+            advanceUntilIdle()
+            assertFalse(field, "newCredential" in vault.calls)
+            assertFalse(field, vm.uiState.value.confirming)
+            // (#17934) The form says why Confirm closed, until the member types again.
+            assertTrue(field, vm.uiState.value.entriesCleared)
+        }
+        // Any typing takes it away.
         val vm = NewCredentialViewModel(vault, vault)
-        filled(vm)
-        vm.setAcknowledged(true)
-        vm.submit()
-        assertTrue(vm.uiState.value.confirming)
-        // What the check's wipe does to the secret fields.
-        vm.setPin("")
-        vm.setCurrent("")
-        vm.setPassword("")
-        vm.confirm()
-        advanceUntilIdle()
-        assertFalse("newCredential" in vault.calls)
-        assertFalse(vm.uiState.value.confirming)
+        val typing = listOf<(NewCredentialViewModel) -> Unit>(
+            { it.setPin("975310") }, { it.setCurrent("old") }, { it.setPassword("x") }, { it.setConfirm("x") },
+        )
+        for ((i, type) in typing.withIndex()) {
+            // Armed by the same path: filled, confirming, an entry wiped, Confirm.
+            filled(vm)
+            vm.setAcknowledged(true)
+            vm.submit()
+            vm.setPin("")
+            vm.confirm()
+            assertTrue("armed $i", vm.uiState.value.entriesCleared)
+            type(vm)
+            assertFalse("typing $i", vm.uiState.value.entriesCleared)
+        }
     }
 
     @Test

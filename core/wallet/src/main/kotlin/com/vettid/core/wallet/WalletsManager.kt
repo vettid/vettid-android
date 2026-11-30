@@ -24,6 +24,7 @@ import com.vettid.core.chain.Spendable
 import com.vettid.core.chain.SummaryCompare
 import com.vettid.core.chain.Tx
 import com.vettid.core.chain.Wallet
+import com.vettid.core.data.policy.PinPolicy
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.vault.vaultGuard
@@ -670,13 +671,18 @@ class WalletsManager(
         require(offered(network) && network != Network.MAINNET) { "not a network to create on" }
         require(caps == null || CapsRules.problem(caps) == null) { "limits" }
         val g = openGen()
-        val wallet = walletRead { ops().create(name, network.vaultName, password) }
-        val saved = keepCaps(wallet.id, caps, g, hold = true)
-        // The limit was chosen (or No limit) on the step before: a reset later does not ask this wallet's question again.
-        flags.clearAskCaps(wallet.id)
-        val kept = publish(g) {
-            showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
-            listedFlow.value = true
+        // (#17921) The wallet the vault made, its chosen limit kept on this phone and the wallet shown, as one step that a
+        // cancelled caller (a tap that pops the flow) does not cut: else the vault's wallet would be left without its limit.
+        val (wallet, saved, kept) = withContext(NonCancellable) {
+            val wallet = walletRead { ops().create(name, network.vaultName, password) }
+            val saved = keepCaps(wallet.id, caps, g, hold = true)
+            // The limit was chosen (or No limit) on the step before: a reset later does not ask this wallet's question again.
+            flags.clearAskCaps(wallet.id)
+            val kept = publish(g) {
+                showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
+                listedFlow.value = true
+            }
+            Triple(wallet, saved, kept)
         }
         if (!kept) return Created(wallet, null, VaultFailure(FailureKind.OTHER, CLEARED), !saved)
         return try {
@@ -718,28 +724,35 @@ class WalletsManager(
         require(offered(network) && network != Network.MAINNET) { "not a network to create on" }
         require(caps == null || CapsRules.problem(caps) == null) { "limits" }
         val g = openGen()
-        val wallet = walletRead { ops().create(name, network.vaultName, password, WalletImport(words, passphrase)) }
-        val saved = keepCaps(wallet.id, caps, g, hold = false)
-        flags.clearAskCaps(wallet.id)
-        // The words were typed, so the wallet starts backed up; a flag that cannot be written is tried once more and then said.
-        val recorded = flags.setBackedUp(wallet.id) || flags.setBackedUp(wallet.id)
-        flagsChangedFlow.update { it + 1 }
-        val kept = publish(g) {
-            showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
-            listedFlow.value = true
+        // (#17921) As a new wallet's: the vault's wallet, its limit kept, its flags and its showing in one uncut step.
+        val imported = withContext(NonCancellable) {
+            val wallet = walletRead { ops().create(name, network.vaultName, password, WalletImport(words, passphrase)) }
+            val saved = keepCaps(wallet.id, caps, g, hold = false)
+            flags.clearAskCaps(wallet.id)
+            // The words were typed, so the wallet starts backed up; a flag that cannot be written is tried once more and then said.
+            val recorded = flags.setBackedUp(wallet.id) || flags.setBackedUp(wallet.id)
+            flagsChangedFlow.update { it + 1 }
+            val kept = publish(g) {
+                showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
+                listedFlow.value = true
+            }
+            ImportStep(wallet, saved, recorded, kept)
         }
-        if (!kept) {
+        if (!imported.kept) {
             val lost = if (caps == null) null else VaultFailure(FailureKind.OTHER, CLEARED)
-            return Imported(wallet, lost, !recorded, !saved)
+            return Imported(imported.wallet, lost, !imported.recorded, !imported.saved)
         }
         val failure = try {
-            settleCaps(wallet.id)
+            settleCaps(imported.wallet.id)
             null
         } catch (e: VaultFailure) {
             e
         }
-        return Imported(wallet, failure, !recorded, !saved && failure != null)
+        return Imported(imported.wallet, failure, !imported.recorded, !imported.saved && failure != null)
     }
+
+    /** An import's uncut first step ([importWith]): the vault's wallet, whether its limit and backup flag were kept, and shown. */
+    private data class ImportStep(val wallet: VaultWallet, val saved: Boolean, val recorded: Boolean, val kept: Boolean)
 
     /**
      * The limits chosen for a new wallet, kept on this phone before anything else happens to it (a restart then still sends them).
@@ -871,13 +884,17 @@ class WalletsManager(
             val w = walletsFlow.value.firstOrNull { it.id == walletId } ?: noWallet()
             vaultGuard { ops().capsSet(walletId, w.version, perTx, perPeriod) }
         }
-        val version = try {
-            send()
-        } catch (e: VaultFailure) {
-            if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
-            throw e
+        // (#17921) The send and the publish of what the vault answered are not cancelled with the caller (a leave from Spending
+        // limits opened over Send): a lowered limit is always shown as the vault holds it.
+        withContext(NonCancellable) {
+            val version = try {
+                send()
+            } catch (e: VaultFailure) {
+                if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
+                throw e
+            }
+            publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
         }
-        publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
     }
 
     /** The wallet's version and limits as this phone holds them now: what a raise form is chosen against ([raiseCaps]). */
@@ -904,6 +921,7 @@ class WalletsManager(
         pin: CharArray,
         password: CharArray,
     ) {
+        requirePinForm(pin)
         require(CapsRules.problem(perTx, perPeriod) == null) { "limits" }
         val g = openGen()
         // The pending limits cannot be known while the settings file is unreadable: say so (the reset is on the wallet's screen).
@@ -926,8 +944,21 @@ class WalletsManager(
             reload(walletId, g)
             throw VaultFailure(FailureKind.CONFLICT, CAPS_CHANGED)
         }
+        // (#17921) As a lower: the raise and the publish of its answer are not cancelled with the caller.
+        withContext(NonCancellable) { raiseAndPublish(walletId, seen, perTx, perPeriod, pin, password, g) }
+    }
+
+    private suspend fun raiseAndPublish(
+        walletId: String,
+        seen: CapsSeen,
+        perTx: Long?,
+        perPeriod: Long?,
+        pin: CharArray,
+        password: CharArray,
+        g: Long,
+    ) {
         val version = try {
-            withContext(NonCancellable) { vaultGuard { ops().capsRaise(walletId, seen.version, perTx, perPeriod, pin, password) } }
+            vaultGuard { ops().capsRaise(walletId, seen.version, perTx, perPeriod, pin, password) }
         } catch (e: VaultFailure) {
             if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
             throw e
@@ -956,7 +987,13 @@ class WalletsManager(
     suspend fun revealPhrase(walletId: String, password: CharArray, pin: CharArray? = null): RevealedPhrase =
         wiped(password, pin) { revealPhraseWith(walletId, password, pin) }
 
+    /** (#17934) A PIN not of the vault's form ([PinPolicy.wellFormed]) is not sent: refused before anything is. */
+    private fun requirePinForm(pin: CharArray) {
+        if (!PinPolicy.wellFormed(pin)) throw VaultFailure(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
+    }
+
     private suspend fun revealPhraseWith(walletId: String, password: CharArray, pin: CharArray?): RevealedPhrase {
+        pin?.let(::requirePinForm)
         val g = openGen()
         // A pending limit goes first (a wallet made in this session waits for its check, which is this reveal).
         settleFirst(walletId)
