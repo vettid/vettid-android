@@ -213,4 +213,210 @@ class CallVectorsTest {
         val other = CallFrames.frameKey(CallMedia.directionKey(kCall, one, CallMedia.DIRECTION_CALLEE, callId), s1)
         assertNull(CallFrames.open(other, sealed, CallFrames.AUDIO_CLEAR_SIZE))
     }
+
+    // (C4) VAULT-MESSAGING 0.98.0 §16: the video direction keys and call.update's signatures, computed independently
+    // there (Python), not yet in calls.json: reproduced here from the spec's text.
+
+    private fun hx(vararg parts: String): ByteArray = Bytes.unhex(parts.joinToString(""))
+
+    /** Form 2's `k_call` (§16, "Form 2 names both vaults"), from which the video rows are computed. */
+    private val kCall2 = d.hex("k_call2_hex")
+
+    @Test
+    fun theVideoLabel() {
+        assertEquals("vettid/vms/2/call-media-video", MediaSuite.AES_128_GCM.videoLabel)
+        assertEquals("vettid/vms/2/call-media-video", MediaSuite.AES_256_GCM.videoLabel)
+    }
+
+    private class VideoRow(val n: CallMedia.Negotiated, val direction: String, val key: String, val frameKey: String)
+
+    @Test
+    fun theVideoDirectionKeysAndFrameKeys() {
+        val two = CallMedia.Negotiated(MediaSuite.AES_256_GCM, listOf(2, 1))
+        val rows = listOf(
+            VideoRow(
+                one, CallMedia.DIRECTION_CALLER,
+                "58ebe47acaf91ab3221a0bb0f8b3a11a93965015d18d061733210dc7c3173ad0",
+                "16a200a892d61f3462150688f4dfc6db",
+            ),
+            VideoRow(
+                one, CallMedia.DIRECTION_CALLEE,
+                "0a1d01f9bdbf0b1aedd1b4b052f23662244b16fea5b1ea9b3c9692fae942fc9e",
+                "096d8d41165d153be6e4cd5011f8ab21",
+            ),
+            VideoRow(
+                two, CallMedia.DIRECTION_CALLER,
+                "c3fd343f5dcaf9590ea57150015f658e6efbde12e4dad698902e74d13f28f572",
+                "31d85acf0965608614a065dc931b04f2" + "7b2a9a80756ca1b0f2f1869c5901bd66",
+            ),
+            VideoRow(
+                two, CallMedia.DIRECTION_CALLEE,
+                "27b5902cbd0ec7f59ec29ae7a57e3a1e9dd532388c677c3db36d6e02a3990dff",
+                "07b35d960d4932cafe103c366c58ebb1" + "0984b47829b006a96195c2f0821ae83c",
+            ),
+        )
+        for (r in rows) {
+            val k = CallMedia.videoDirectionKey(kCall2, r.n, r.direction, callId)
+            assertBytes("k_dir_video ${r.direction} ${r.n.chosen}", Bytes.unhex(r.key), k)
+            assertBytes("video frame key ${r.direction} ${r.n.chosen}", Bytes.unhex(r.frameKey), CallFrames.frameKey(k, r.n.chosen))
+        }
+        // The audio k_dir of form 2's first row, which the video key of that row is not.
+        assertEquals(
+            "f50365693517abe27d0128be02100c7fa28d4ef8b849a49a760edb0f9bf4c51f",
+            Bytes.hex(CallMedia.directionKey(kCall2, one, CallMedia.DIRECTION_CALLER, callId)),
+        )
+        assertEquals(
+            "c1fab1d6be18302437291d492dc21644faa17383e518150cc13004aaf5360d4c",
+            Bytes.hex(CallMedia.videoDirectionKey(kCall2, CallMedia.Negotiated(s1, listOf(2, 1)), CallMedia.DIRECTION_CALLER, callId)),
+        )
+    }
+
+    /** A device MUST test that an audio frame opens only under k_dir and a video frame only under k_dir_video. */
+    @Test
+    fun anAudioFrameOpensOnlyUnderAudioKeysAndAVideoFrameOnlyUnderVideoKeys() {
+        val audio = CallFrames.frameKey(CallMedia.directionKey(kCall2, one, CallMedia.DIRECTION_CALLER, callId), s1)
+        val video = CallFrames.frameKey(CallMedia.videoDirectionKey(kCall2, one, CallMedia.DIRECTION_CALLER, callId), s1)
+        val frame = Bytes.unhex("78797a7b7c7d7e7f808182838485868788898a8b")
+        val iv = CallFrames.iv(0x11223344, 960, 0)
+        val sealedAudio = CallFrames.seal(audio, frame, CallFrames.AUDIO_CLEAR_SIZE, iv)
+        val sealedVideo = CallFrames.seal(video, frame, CallFrames.AUDIO_CLEAR_SIZE, iv)
+        assertArrayEquals(frame, CallFrames.open(audio, sealedAudio, CallFrames.AUDIO_CLEAR_SIZE))
+        assertArrayEquals(frame, CallFrames.open(video, sealedVideo, CallFrames.AUDIO_CLEAR_SIZE))
+        assertNull(CallFrames.open(video, sealedAudio, CallFrames.AUDIO_CLEAR_SIZE))
+        assertNull(CallFrames.open(audio, sealedVideo, CallFrames.AUDIO_CLEAR_SIZE))
+    }
+
+    private val parties get() = CallWire.Parties(caller.vaultIk, callee.vaultIk)
+
+    private class Update(val role: String, val seq: Long, val media: String, val mu: ByteArray, val sig: ByteArray, val vaultSig: ByteArray)
+
+    private val offer1 = Update(
+        CallWire.ROLE_UPDATE_OFFER, 1, CallWire.MEDIA_VIDEO,
+        hx(
+        "7570646174652d6f666665720030314a42325a3656394b334d344e355036513752385339543530003100766964656f00",
+        "c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445af80cccdce4ae1c07ae208a2adf99a310",
+        "ae4207e0306fa0236110b06827bbb8d0",
+    ),
+        hx(
+        "98da08e87b394f47cb7306551652c1f3bd929e3088f4c3e7eb83c28b1e7de26a7e857ed79d04c269c650ff992b384fa0",
+        "1480f46f9eba90f35dc24fcc15a6400b",
+    ),
+        hx(
+        "98d5bdebd3cf4c11b2d1a1b73579a525eddcef84b973c642868d91273080a8afe7356c1b99b27db890957b359f500b4f",
+        "f4665b809172d82bc65f0a1a223efc08",
+    ),
+    )
+    private val answer1 = Update(
+        CallWire.ROLE_UPDATE_ANSWER, 1, CallWire.MEDIA_VIDEO,
+        hx(
+        "7570646174652d616e737765720030314a42325a3656394b334d344e355036513752385339543530003100766964656f",
+        "00c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445af80cccdce4ae1c07ae208a2adf99a3",
+        "10ae4207e0306fa0236110b06827bbb8d0",
+    ),
+        hx(
+        "ba8774bf9eb48b9ae6654d9d49e01c6a31bb719cfacaab2d5a3710eb411cf7fadcc4bf843956516cb8e7527e42f08269",
+        "962308898b3f604272e446241d72ab06",
+    ),
+        hx(
+        "c51d6f14aa294d05253aae5c6bf8d9054cbfb0eddf2644b460ffec8be4e821e58828effb938396bb9ae4184922ec4cd0",
+        "b46243d67eaa7ea538a657edd6d73706",
+    ),
+    )
+    private val offer2 = Update(
+        CallWire.ROLE_UPDATE_OFFER, 2, CallWire.MEDIA_VIDEO,
+        hx(
+        "7570646174652d6f666665720030314a42325a3656394b334d344e355036513752385339543530003200766964656f00",
+        "c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445af80cccdce4ae1c07ae208a2adf99a310",
+        "ae4207e0306fa0236110b06827bbb8d0",
+    ),
+        hx(
+        "7660f0d5b4ff5c8b9628929352a4637f75209e6c7ee6269c449265bc4a583287db599e9dece9e575a9c4658667f24299",
+        "ab8d83ecb81f78e8d9b71f1dd3dcda00",
+    ),
+        hx(
+        "fddc2b26cf2bace41b755b70dbf1f1cc53c6d9b5499a965a669cd9fd02e45f5865d0ac21c9e539d87e041911f2bdd236",
+        "d483b261e4814d11e66ad1afe4c80403",
+    ),
+    )
+    private val offer12 = Update(
+        CallWire.ROLE_UPDATE_OFFER, 12, CallWire.MEDIA_AUDIO,
+        hx(
+        "7570646174652d6f666665720030314a42325a3656394b334d344e35503651375238533954353000313200617564696f",
+        "00c050c5637a44fa8629fff3cccce2300cb362a63d99d95fc54145266f4332445af80cccdce4ae1c07ae208a2adf99a3",
+        "10ae4207e0306fa0236110b06827bbb8d0",
+    ),
+        hx(
+        "bddb3aa06e35f08a4e722dd9f19d0223ca1fd8537641eb834bf3e4d33e1404fe23bb8ee37ecf50035739a681820c501c",
+        "9b1728214ece4f2a3c70d4f13157020d",
+    ),
+        hx(
+        "df733c7153dbc8d526ce901c638874b8d74d833741aeb984c6957c9a69e487a22afb0df956081b5a825f72a0559e9aec",
+        "63ca1a965b3e210d5fe9b91d3b396a04",
+    ),
+    )
+
+    private fun reproduce(u: Update, by: Party) {
+        val m = CallWire.updateMessage(u.role, callId, u.seq, u.media, parties)
+        assertBytes("${u.role} ${u.seq} mu", u.mu, m)
+        assertBytes("${u.role} ${u.seq} update_sig", u.sig, CallWire.signShare(by.device, m))
+        assertBytes("${u.role} ${u.seq} vault_sig", u.vaultSig, by.vault.sign(CallWire.LABEL_VOUCH, CallWire.vouchMessage(by.deviceIk, m)))
+        CallWire.verifyShare(by.vaultIk, by.deviceIk, m, u.sig, u.vaultSig)
+    }
+
+    @Test
+    fun theUpdateSignatures() {
+        reproduce(offer1, caller)
+        reproduce(answer1, callee)
+        reproduce(offer2, caller)
+        reproduce(offer12, caller)
+    }
+
+    private fun refused(by: Party, message: ByteArray, sig: ByteArray, vaultSig: ByteArray) =
+        assertThrows(CryptoException.Signature::class.java) { CallWire.verifyShare(by.vaultIk, by.deviceIk, message, sig, vaultSig) }
+
+    /** §16's negative cases: an offer's signatures never as an answer's or the reverse, a seq never as another's. */
+    @Test
+    fun anUpdateSignatureDoesNotMoveToAnotherRoleOrSeq() {
+        refused(callee, offer1.mu, answer1.sig, answer1.vaultSig)
+        refused(caller, answer1.mu, offer1.sig, offer1.vaultSig)
+        refused(caller, offer2.mu, offer1.sig, offer1.vaultSig)
+        refused(caller, offer1.mu, offer2.sig, offer2.vaultSig)
+        refused(caller, offer12.mu, offer1.sig, offer1.vaultSig)
+        // A valid vouch with another update's device signature is refused: the device's signature counts on its own.
+        refused(caller, offer1.mu, offer2.sig, offer1.vaultSig)
+        // A valid device signature with a vault signature moved from another update is refused too.
+        assertThrows(CryptoException.Signature::class.java) {
+            CallWire.verifyShare(caller.vaultIk, caller.deviceIk, offer1.mu, offer1.sig, offer2.vaultSig)
+        }
+    }
+
+    /** A share's signatures never verify as an update's, nor an update's as a share's (the roles keep them apart). */
+    @Test
+    fun aShareSignatureIsNeverAnUpdates() {
+        val s = d.sub("offer_share")
+        val share = CallWire.shareMessage(CallWire.ROLE_OFFER, callId, CallWire.MEDIA_AUDIO, ek)
+        val shareSig = s.b64("device_sig_b64")
+        val shareVault = s.b64("vault_sig_b64")
+        CallWire.verifyShare(caller.vaultIk, caller.deviceIk, share, shareSig, shareVault)
+        refused(caller, offer1.mu, shareSig, shareVault)
+        refused(caller, share, offer1.sig, offer1.vaultSig)
+    }
+
+    @Test
+    fun aBadUpdateIsRefused() {
+        val bad = listOf<() -> ByteArray>(
+            { CallWire.updateMessage(CallWire.ROLE_OFFER, callId, 1, CallWire.MEDIA_VIDEO, parties) },
+            { CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 0, CallWire.MEDIA_VIDEO, parties) },
+            { CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, CallWire.MAX_UPDATE_SEQ + 1, CallWire.MEDIA_VIDEO, parties) },
+            { CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 1, "screen", parties) },
+            { CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, "", 1, CallWire.MEDIA_VIDEO, parties) },
+        )
+        for (f in bad) assertThrows(CryptoException.Key::class.java) { f() }
+        // The cap by literal ("Changing a call": seq 1 to 65,535), not only by the constant.
+        assertEquals(65_535L, CallWire.MAX_UPDATE_SEQ)
+        CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 65_535L, CallWire.MEDIA_VIDEO, parties)
+        assertThrows(CryptoException.Key::class.java) {
+            CallWire.updateMessage(CallWire.ROLE_UPDATE_OFFER, callId, 65_536L, CallWire.MEDIA_VIDEO, parties)
+        }
+    }
 }

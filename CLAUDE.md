@@ -191,7 +191,7 @@ The A2 exit test:
 
 - Calls (CALLS-PLAN 0.1.1 phase C1, in progress; `docs/calls/CALL-MEDIA.md` is the app's note; VAULT-MESSAGING §10.10 is normative): `:core:crypto` `call/`
   (`CallWire` against vettid-vault's `calls.json`, `MediaSuite`: the closed registry of media suites, `CallMedia`: the
-  suite in the SDP and the two direction keys, `CallFrames`), `:core:vault` `CallApi.kt` (the seven `call.*` types; call
+  suite in the SDP and the four direction keys (audio's and, from C4, video's), `CallFrames`), `:core:vault` `CallApi.kt` (the seven `call.*` types; call
   signalling is sent with `VaultDevice.sendOnce`, never through the outbox, except `call.end`), `:core:calls`
   (`MediaEngine` / `WebRtcMediaEngine`, `CallMachine` over `CallSignalling`). Rules that are not to be broken:
   **never switch the media stack's logging on** (it logs key material at INFO: `MediaLogGuard`, and `MediaGuardsTest`

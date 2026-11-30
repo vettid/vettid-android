@@ -4,6 +4,9 @@ private const val HKDF_SHA_256 = "HKDF-SHA-256"
 private const val LABEL_MEDIA = "vettid/vms/2/call-media"
 private const val LABEL_FRAME = "vettid/vms/2/call-frame"
 
+/** (C4, VAULT-MESSAGING 0.98.0 "Video frames") HKDF salt of the video direction keys, `k_dir_video`. */
+private const val LABEL_MEDIA_VIDEO = "vettid/vms/2/call-media-video"
+
 /** The cipher that encrypts media frames. */
 enum class FrameCipher { AES_GCM }
 
@@ -28,6 +31,8 @@ enum class MediaSuite(
     val mediaLabel: String,
     /** HKDF salt of the frame key (the frame cryptor's "ratchet salt"). */
     val frameLabel: String,
+    /** (C4) HKDF salt of the video direction keys, `k_dir_video`: video never shares a key with audio. */
+    val videoLabel: String,
     /**
      * Whether the suite may only be used over a DTLS handshake with a post-quantum key exchange. No suite asks for
      * it today: the frame encryption does not rely on DTLS (CALLING-SERVICE §7).
@@ -35,7 +40,7 @@ enum class MediaSuite(
     val pqDtlsRequired: Boolean,
 ) {
     /** AES-128-GCM frames in the media stack's frame-cryptor format. The suite of every call today. */
-    AES_128_GCM(1, FrameCipher.AES_GCM, 16, HKDF_SHA_256, LABEL_MEDIA, LABEL_FRAME, false),
+    AES_128_GCM(1, FrameCipher.AES_GCM, 16, HKDF_SHA_256, LABEL_MEDIA, LABEL_FRAME, LABEL_MEDIA_VIDEO, false),
 
     /**
      * AES-256-GCM frames in the same format, with a 32-byte frame key. The media stack can do it since
@@ -45,7 +50,7 @@ enum class MediaSuite(
      * `call.start` carries form 1, i.e. until form 1 is retired (VAULT-MESSAGING "Mixed releases"): form 2's key
      * confirmation is necessary but not sufficient.
      */
-    AES_256_GCM(2, FrameCipher.AES_GCM, 32, HKDF_SHA_256, LABEL_MEDIA, LABEL_FRAME, false),
+    AES_256_GCM(2, FrameCipher.AES_GCM, 32, HKDF_SHA_256, LABEL_MEDIA, LABEL_FRAME, LABEL_MEDIA_VIDEO, false),
     ;
 
     companion object {

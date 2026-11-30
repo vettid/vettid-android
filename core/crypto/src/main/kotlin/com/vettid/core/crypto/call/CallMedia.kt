@@ -15,6 +15,7 @@ import com.vettid.core.crypto.kdf.Hkdf
  * Each direction has its own key ([directionKey]), so that the frame cipher's nonce, which holds no randomness, can
  * never repeat under one key across the two senders.
  */
+@Suppress("TooManyFunctions") // the suite in the SDP and the four direction keys of §10.10
 object CallMedia {
     /** Session-level SDP attribute of an offer: the caller's suites, decimal, separated by one space. */
     const val ATTR_OFFERED = "vettid-media-suites"
@@ -50,12 +51,23 @@ object CallMedia {
      * direction || 0x00 || call_id, L = 32)`: `chosen` in decimal, `offered` as decimal numbers joined by one
      * space, [direction] [DIRECTION_CALLER] or [DIRECTION_CALLEE] (who sends the frames). All ASCII.
      */
-    fun directionKey(kCall: ByteArray, n: Negotiated, direction: String, callId: String): ByteArray {
+    fun directionKey(kCall: ByteArray, n: Negotiated, direction: String, callId: String): ByteArray =
+        derive(kCall, n, direction, callId, n.chosen.mediaLabel)
+
+    /**
+     * (C4, VAULT-MESSAGING 0.98.0 "Video frames") `k_dir_video`: [directionKey] with the suite's video label as the salt
+     * and the same info, so audio and video never share a GCM key. Nothing of it is negotiated; an update changes none
+     * of its inputs.
+     */
+    fun videoDirectionKey(kCall: ByteArray, n: Negotiated, direction: String, callId: String): ByteArray =
+        derive(kCall, n, direction, callId, n.chosen.videoLabel)
+
+    private fun derive(kCall: ByteArray, n: Negotiated, direction: String, callId: String, salt: String): ByteArray {
         if (kCall.size != CallWire.KEY_SIZE) throw CryptoException.Key("k_call size")
         if (direction != DIRECTION_CALLER && direction != DIRECTION_CALLEE) throw CryptoException.Key("direction")
         if (callId.isEmpty()) throw CryptoException.Key("call id")
         val info = "${n.chosen.id}\u0000${n.offered.joinToString(" ")}\u0000$direction\u0000$callId".toByteArray(Charsets.UTF_8)
-        return Hkdf.derive(kCall, n.chosen.mediaLabel.toByteArray(Charsets.US_ASCII), info, DIRECTION_KEY_SIZE)
+        return Hkdf.derive(kCall, salt.toByteArray(Charsets.US_ASCII), info, DIRECTION_KEY_SIZE)
     }
 
     /** The list a caller sends: [supported] in the registry's order of preference. */

@@ -36,6 +36,10 @@ and versioned: a number is never reused or redefined, and a device uses only sui
 | 1 | AES-GCM, the media stack's frame-cryptor format (§5) | 128 bits | HKDF-SHA-256 | `vettid/vms/2/call-media` | `vettid/vms/2/call-frame` | DTLS-SRTP as the stack negotiates it; no post-quantum DTLS required | **in use** |
 | 2 | the same format | 256 bits | HKDF-SHA-256 | `vettid/vms/2/call-media` | `vettid/vms/2/call-frame` | the same | **the engine can do it; not offered in form 1**: the stack's key provider takes the key size since `io.github.webrtc-sdk:android` 150.7871.04 (webrtc-sdk/webrtc PR #302); the frame-key derivation (§4 with L = 32) and the frame format are confirmed against that release **[D]**. Not offered while any `call.start` carries form 1, i.e. until form 1 is retired (§2.2; VAULT-MESSAGING "Call forms", rules 1 and 3, and "Mixed releases"): form 2's key confirmation is necessary but not sufficient |
 
+(C4, VAULT-MESSAGING 0.98.0 "Video frames") Each suite also has a **video direction-key label**,
+`vettid/vms/2/call-media-video` (`MediaSuite.videoLabel`), for the video keys of §3; the frame-key label, the key
+lengths and the frame format are the same for video.
+
 What a device **offers** is the registry cut down to what its media engine can do, in the registry's order of
 preference (2 before 1), and further by the call's form: in form 1 (the SDP attribute of §2.1, which nothing
 signs) a device offers and chooses suite 1 only (`MediaSuite.formOne`), and that holds for every `call.start` that
@@ -142,6 +146,12 @@ call_id   the call's id (a ULID), as in the signalling
 - A direction key is 32 bytes for every suite: it is key *material* for the suite's frame-key derivation (§4).
 - Two keys, because the frame cipher's IV holds no randomness (§6): with one key for both directions its
   uniqueness would rest on the two senders' SSRCs differing.
+- (C4, VAULT-MESSAGING 0.98.0 "Video frames") **Video has two direction keys of its own**, `k_dir_video`: the same
+  derivation with the suite's video label as the salt (`CallMedia.videoDirectionKey`), so audio and video never
+  share a GCM key, whatever their SSRCs. A device derives all four keys before it wipes `k_call`, wipes the video
+  keys when the call ends, and sets them in the same key provider under the participant ids `send-video` and
+  `receive-video` (audio keeps `send` and `receive`), so a video key never overwrites an audio key. An update
+  (`call.update`) changes none of the inputs.
 
 ## 4. The frame cryptor's configuration and the frame key
 
@@ -216,8 +226,11 @@ out      = header || sealed || iv || 0x0C || key_index                          
   wrap. (`CallsController`.)
 - **No replay protection** at this layer (SRTP's replay window underneath covers the network; a TURN server holds
   no SRTP key) **[S]**.
-- **A new offer/answer inside a call** (`call.update`, C4) may keep the keys only if the RTP streams keep their
-  SSRCs and their timestamps keep moving forward; otherwise it needs new keys.
+- **A new offer/answer inside a call** (`call.update`, C4; VAULT-MESSAGING 0.98.0 "Changing a call") changes no
+  key, peer or `call_id`. A new video sender's SSRC must differ from every earlier video SSRC of the call, or the
+  call ends (`call.end{failed}`), and a call that has carried video MUST end 12 hours after it was answered (the
+  video RTP timestamp wraps sooner than audio's). Its signed transcript `mu` is `CallWire.updateMessage`, signed and
+  checked as a share.
 - **Hostile frames.** The stack's `decryptFrame` reads the trailer and the IV by offsets from the end of a frame
   without checking its length **[I]** (not tested). Only the other device of the call can produce valid SRTP, so it
   is a possible crash by a connection the member took a call from, not a key or content exposure. To be reported
@@ -304,6 +317,16 @@ by this module (`CallVectorsTest`) and independently with Python's `hmac` and `c
 | offered `2 1`, chosen `2`: `k_dir("caller")` | `129e7ea015351c448613b72d821141780fbc2681c9562f2b47894d999c609617` |
 | … its frame key (suite 2, 32 bytes; frames of the native library under this `k_dir` open under it **[D]**) | `e2637ed9e4ab88d26b3f34869104e58d355e1eb7b6c5b7d3aea521bda4fd83da` |
 | offered `2 1`, chosen `1`: `k_dir("caller")` | `eb7c3d3b7c0d8d3a42b85e908c9f9dbf5b76a56a11e91d0e9138134c7328aec0` |
+
+(C4, VAULT-MESSAGING 0.98.0 §16) The video direction keys, from form 2's `k_call`
+(`fc69525bf7681cf0aa0bf2109578a36ba249fef9ea06a7f10bf6f44668d5612e`, `calls.json`'s `k_call2_hex`), and the
+`call.update` signatures (`mu`, `update_sig`, `vault_sig` for seq 1, 2 and 12, with §16's negatives) are reproduced
+in `CallVectorsTest`; the first two:
+
+| | |
+|---|---|
+| offered `1`, chosen `1`: `k_dir_video("caller")` | `58ebe47acaf91ab3221a0bb0f8b3a11a93965015d18d061733210dc7c3173ad0` |
+| … its frame key | `16a200a892d61f3462150688f4dfc6db` |
 
 One audio frame under the first frame key: frame `78797a7b7c7d7e7f808182838485868788898a8b` (20 bytes, the first
 one clear), SSRC `0x11223344`, RTP timestamp 960, counter 0:
