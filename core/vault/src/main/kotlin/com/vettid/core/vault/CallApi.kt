@@ -200,6 +200,8 @@ class IncomingCall @MadeByCallApi constructor(
     internal val ek: ByteArray,
     /** (C2) The members as this device names them when the offer carried form 2 (it then answers in form 2); else null. */
     internal val parties: CallWire.Parties? = null,
+    /** (C4) What this call's `call.update`s are checked against: form 2 only (a form 1 call cannot be updated). */
+    val updates: CallUpdates? = null,
 ) {
     /** (C2) Whether this device answers in form 2. */
     val formTwo: Boolean get() = parties != null
@@ -211,7 +213,13 @@ class IncomingCall @MadeByCallApi constructor(
 }
 
 /** The callee's verified answer on the calling device: its SDP (without the media-suite attribute) and the call's keys. */
-class AcceptedCall @MadeByCallApi constructor(val callId: String, val sdp: String, val keys: CallKeys)
+class AcceptedCall @MadeByCallApi constructor(
+    val callId: String,
+    val sdp: String,
+    val keys: CallKeys,
+    /** (C4) What this call's `call.update`s are checked against: form 2 only (a form 1 call cannot be updated). */
+    val updates: CallUpdates? = null,
+)
 
 /** One ICE candidate of `call.ice`. It holds a network address: [toString] does not print it. */
 @Serializable
@@ -252,17 +260,17 @@ data class CallRecord(
     @SerialName("device_id") val deviceId: String? = null,
 )
 
-private fun JsonObject.need(k: String): String = VaultJson.str(this, k) ?: throw CallMessageException("missing $k")
+internal fun JsonObject.need(k: String): String = VaultJson.str(this, k) ?: throw CallMessageException("missing $k")
 
-private fun JsonObject.b64(k: String, n: Int = -1): ByteArray = try {
+internal fun JsonObject.b64(k: String, n: Int = -1): ByteArray = try {
     Base64s.decodeStd(need(k), n)
 } catch (e: CryptoException) {
     throw CallMessageException("malformed $k", e)
 }
 
-private fun JsonObject.callId(): String = need("call_id").also { if (!Ulid.isValid(it)) throw CallMessageException("call_id") }
+internal fun JsonObject.callId(): String = need("call_id").also { if (!Ulid.isValid(it)) throw CallMessageException("call_id") }
 
-private fun <T> checked(what: String, block: () -> T): T = try {
+internal fun <T> checked(what: String, block: () -> T): T = try {
     block()
 } catch (e: CryptoException) {
     throw CallMessageException(what, e)
@@ -298,7 +306,7 @@ private fun verifyPeerShare(o: JsonObject, message: ByteArray, pinnedFingerprint
 }
 
 /** `peer_ik`, which must be the key whose fingerprint the connection's details show (rule 6). */
-private fun peerIkOf(o: JsonObject, pinnedFingerprint: String): ByteArray {
+internal fun peerIkOf(o: JsonObject, pinnedFingerprint: String): ByteArray {
     val peerIk = o.b64("peer_ik", Suite.ED25519_PUBLIC_SIZE)
     val shown = IkFingerprint.format(peerIk)
     if (pinnedFingerprint.isEmpty() || !Bytes.constantTimeEquals(shown.toByteArray(), pinnedFingerprint.toByteArray())) {
@@ -335,6 +343,12 @@ private fun JsonObject.suiteOf(): Int {
 }
 
 private fun sdpOf(o: JsonObject): String = o.need("sdp").also(::checkSdp)
+
+/** (C4) An update's SDP, checked as a call's is (the video section's rules come with the media engine's video). */
+internal fun updateSdpOf(o: JsonObject): String = sdpOf(o)
+
+/** (C4) Checks this device's own update SDP before it is signed and sent. */
+internal fun checkUpdateSdp(sdp: String) = checkSdp(sdp)
 
 /**
  * The size of §10.10 and the one shape a VettID call has: exactly one media section, audio, Opus alone. Anything
@@ -483,10 +497,11 @@ fun VaultApi.callIncoming(
     if (form2 == 3) {
         val signed = o.suiteListOf("suites")
         val parties = checked("call parties") { CallWire.Parties(peerIk, device.vaultIdentityKey()) }
+        val callerDevice = o.b64("device_ik", Suite.ED25519_PUBLIC_SIZE)
         checked("key-exchange share (form 2)") {
             CallWire.verifyShare(
                 vaultIk = peerIk,
-                deviceIk = o.b64("device_ik", Suite.ED25519_PUBLIC_SIZE),
+                deviceIk = callerDevice,
                 message = CallWire.offerMessage2(callId, media, signed, parties, ek),
                 deviceSig = o.b64("device_sig2", Suite.ED25519_SIGNATURE_SIZE),
                 vaultSig = o.b64("vault_sig2", Suite.ED25519_SIGNATURE_SIZE),
@@ -494,7 +509,8 @@ fun VaultApi.callIncoming(
         }
         // In form 2 the choice is from the signed list; the SDP attribute is ignored and removed.
         val negotiated = checked("media suites") { CallMedia.choose(signed, suites) }
-        return IncomingCall(callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek, parties)
+        val updates = CallUpdates(callId, parties, callerDevice, caller = false)
+        return IncomingCall(callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek, parties, updates)
     }
     val negotiated = checked("media suites") { CallMedia.choose(CallMedia.offeredIn(sdp), MediaSuite.formOne(suites)) }
     return IncomingCall(callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek)
@@ -603,12 +619,13 @@ private fun VaultApi.acceptForm2(call: OutgoingCall, o: JsonObject, sdp: String,
     val offered = o.suiteListOf("offered")
     val chosen = o.suiteOf()
     val confirm = o.b64("confirm", CallWire.CONFIRM_SIZE)
+    val calleeDevice = o.b64("device_ik", Suite.ED25519_PUBLIC_SIZE)
     checked("key-exchange share (form 2)") {
         val peerIk = peerIkOf(o, pinnedFingerprint)
         if (!Bytes.constantTimeEquals(peerIk, parties.callee)) throw CryptoException.Signature("the answer names another callee")
         CallWire.verifyShare(
             vaultIk = peerIk,
-            deviceIk = o.b64("device_ik", Suite.ED25519_PUBLIC_SIZE),
+            deviceIk = calleeDevice,
             message = CallWire.answerMessage2(call.callId, chosen, offered, parties, enc),
             deviceSig = o.b64("device_sig", Suite.ED25519_SIGNATURE_SIZE),
             vaultSig = o.b64("vault_sig", Suite.ED25519_SIGNATURE_SIZE),
@@ -632,7 +649,8 @@ private fun VaultApi.acceptForm2(call: OutgoingCall, o: JsonObject, sdp: String,
         }
         if (!ok) throw CallMessageException("key confirmation")
         call.destroy()
-        return AcceptedCall(call.callId, CallMedia.sdpWithout(sdp), CallKeys.derive(kCall, negotiated, call.callId, caller = true))
+        val updates = CallUpdates(call.callId, parties, calleeDevice, caller = true)
+        return AcceptedCall(call.callId, CallMedia.sdpWithout(sdp), CallKeys.derive(kCall, negotiated, call.callId, caller = true), updates)
     } finally {
         Bytes.wipe(kCall)
     }
@@ -837,9 +855,14 @@ sealed interface CallEvent {
     data class Ended(val callId: String, val reason: String, val supersededBy: String? = null) : CallEvent
 
     data class Ice(val ice: CallIce) : CallEvent
+
+    /** (C4) A `call.update` from the other device, checked later against the call ([callUpdateIn]). */
+    class Update(val message: VaultMessage) : CallEvent {
+        override fun toString(): String = "Update"
+    }
 }
 
-private val CALL_EVENT_TYPES = setOf("call.offer", "call.answer", "call.ringing", "call.end", "call.ice")
+private val CALL_EVENT_TYPES = setOf("call.offer", "call.answer", "call.ringing", "call.end", "call.ice", "call.update")
 
 private fun parseIce(m: VaultMessage): CallIce? {
     val id = VaultJson.str(m.body, "call_id") ?: return null
@@ -869,6 +892,7 @@ fun callEventsIn(events: Flow<VaultMessage>): Flow<CallEvent> =
             "call.ringing" -> VaultJson.str(m.body, "call_id")?.let { CallEvent.Ringing(it) }
             "call.end" -> parseEnd(m)?.let { CallEvent.Ended(it.callId, it.reason, it.supersededBy) }
             "call.ice" -> parseIce(m)?.let { CallEvent.Ice(it) }
+            "call.update" -> CallEvent.Update(m)
             else -> null
         }
     }
