@@ -756,14 +756,15 @@ internal class ApprovalOpener(
         nav.navigateTopLevel(ApprovalsRoute)
     }
 
-    fun open(key: String) {
+    /** [swapped]: opened after waiting for a held screen's answer, so the new screen settles first (GC #20745). */
+    fun open(key: String, swapped: Boolean = false) {
         waiting?.cancel()
         waiting = null
         pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
         if (scope == null || (holding == null && !gated())) {
-            nav.openApprovalNow(key)
+            nav.openApprovalNow(key, swapped)
             return
         }
         pending.value = key
@@ -780,7 +781,8 @@ internal class ApprovalOpener(
             waiting = null
             // §4 9 "Locked": after the wait, that request only if it is still open, else the list. Decided again with the screen
             // now in front, which may hold taps too.
-            if (stillOpen(key)) open(key) else openList()
+            // It replaces the screen it waited for under the member's finger: that opening settles first.
+            if (stillOpen(key)) open(key, swapped || holding != null) else openList()
         }
     }
 }
@@ -793,16 +795,16 @@ private fun NavHostController.approvalEntryInFront(): ApprovalInFront? =
     currentBackStackEntry?.takeIf { it.destination.hasRoute(ApprovalDetailRoute::class) }
         ?.let { ApprovalInFront(it.id, it.toRoute<ApprovalDetailRoute>().key) }
 
-internal fun NavHostController.openApprovalNow(key: String) {
+internal fun NavHostController.openApprovalNow(key: String, swapped: Boolean = false) {
     val front = approvalEntryInFront()
     when {
-        front == null -> navigate(ApprovalDetailRoute(key))
+        front == null -> navigate(ApprovalDetailRoute(key, swapped))
         front.key == key -> Unit
         // A screen that shows what its answer came to (a failure, a result) stays under the new one: Back shows it.
-        ApprovalsDeciding.showsOutcome(front.key) -> navigate(ApprovalDetailRoute(key))
+        ApprovalsDeciding.showsOutcome(front.key) -> navigate(ApprovalDetailRoute(key, swapped))
         else -> {
             val replaced = currentBackStackEntry?.destination?.id ?: return
-            navigate(ApprovalDetailRoute(key)) { popUpTo(replaced) { inclusive = true } }
+            navigate(ApprovalDetailRoute(key, swapped)) { popUpTo(replaced) { inclusive = true } }
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
+import androidx.navigation.toRoute
 import com.vettid.core.data.account.AccountNames
 import com.vettid.core.data.items.ItemCategories
 import com.vettid.core.data.social.Approval
@@ -83,9 +84,12 @@ import kotlinx.serialization.Serializable
 @Serializable
 data object ApprovalsRoute
 
-/** One approval, by its [Approval.key]. */
+/**
+ * One approval, by its [Approval.key]. [swapped]: the shell opened it in place of a request screen whose answer it waited for
+ * (a held tap, ApprovalOpener), so it settles a second first (owner decision a, GC #20745); any other opening is live at once.
+ */
 @Serializable
-data class ApprovalDetailRoute(val key: String) {
+data class ApprovalDetailRoute(val key: String, val swapped: Boolean = false) {
     companion object {
         const val ARG = "key"
     }
@@ -168,9 +172,9 @@ fun NavGraphBuilder.approvalsDestination(
         }
         // The share items this composition shows: a tap decides these, not a question a later batch changed (§10.12).
         val shown = (state.approval as? Approval.ShareDecision)?.items?.map { it.itemId }
-        // (owner decision a, GC #20668) For a second after the screen opens no decision is taken, so a tap meant for the screen
-        // this one replaced (a held tap opens it under the member's finger) cannot land on it.
-        val settled by rememberDecisionSettled()
+        // (owner decisions a, GC #20668 and #20745) Opened by a held tap in place of a screen whose answer settled, for a second
+        // no decision is taken, so a tap meant for that screen cannot land on this one. Any other opening is live at once.
+        val settled by rememberDecisionSettled(swapped = entry.toRoute<ApprovalDetailRoute>().swapped)
         ApprovalDetailScreen(
             shownWhile(state, settled),
             guarded({ settled }, DecisionActions(
@@ -1391,16 +1395,18 @@ private fun kindText(kind: String): String = stringResource(
     },
 )
 
-/** (owner decision a, GC #20668) How long a request screen takes no decision after it opens. */
+/** (owner decisions a, GC #20668 and #20745) How long a request screen a held tap swapped in takes no decision. */
 const val DECISION_SETTLE_MS = 1_000L
 
 /**
- * True once the screen has been in front for [DECISION_SETTLE_MS]: its destination resumed and the app visible (the entry's lifecycle),
+ * For a screen not [swapped] in by a held tap, true at once (GC #20745). Otherwise true once the screen has been in front for
+ * [DECISION_SETTLE_MS]: its destination resumed and the app visible (the entry's lifecycle),
  * and not under the daily check's cover. Each time it leaves the front the second starts again, so a held tap that opened it in the
  * background, or behind the check, does not let it settle unseen.
  */
 @androidx.compose.runtime.Composable
-internal fun rememberDecisionSettled(): androidx.compose.runtime.State<Boolean> {
+internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.runtime.State<Boolean> {
+    if (!swapped) return androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()

@@ -129,7 +129,7 @@ class DecisionSettleTest {
     fun theRouteUsesTheGuard() {
         val src = java.io.File("src/main/kotlin/com/vettid/feature/approvals/ApprovalsScreen.kt").readLines().map { it.trim() }
         val lines = listOf(
-            "val settled by rememberDecisionSettled()",
+            "val settled by rememberDecisionSettled(swapped = entry.toRoute<ApprovalDetailRoute>().swapped)",
             "shownWhile(state, settled),",
             "guarded({ settled }, DecisionActions(",
         )
@@ -241,5 +241,42 @@ class DecisionSettleTest {
             )
         }
         rule.onNodeWithTag("end_retry").assertIsNotEnabled()
+    }
+
+    /** (owner decision a, GC #20745) A screen not swapped in by a held tap is live at once, with nothing to wait for. */
+    @Test
+    fun aScreenNotSwappedInIsLiveAtOnce() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** Not even behind the check's cover: only a swapped-in screen waits for the front (GC #20745). */
+    @Test
+    fun aScreenNotSwappedInIsLiveUnderTheCover() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCheckCovered provides true) {
+                val settled by rememberDecisionSettled(swapped = false)
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** A swapped-in screen settles after the second, as before. */
+    @Test
+    fun aSwappedInScreenSettles() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = true)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
     }
 }
