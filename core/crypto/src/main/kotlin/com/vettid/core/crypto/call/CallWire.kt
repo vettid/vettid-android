@@ -48,6 +48,9 @@ object CallWire {
     const val ROLE_UPDATE_OFFER = "update-offer"
     const val ROLE_UPDATE_ANSWER = "update-answer"
 
+    /** (C4) `call.update`'s `seq` is 1 to 65,535 ("Changing a call"); the jump limit is the vault's. */
+    const val MAX_UPDATE_SEQ = 65_535L
+
     /** (C2) The salt of `k_confirm`. */
     const val LABEL_CONFIRM = "vettid/vms/2/call-confirm"
 
@@ -221,12 +224,12 @@ object CallWire {
     /**
      * (C4) The signed bytes of a `call.update`: `mu = role || 0x00 || call_id || 0x00 || seq || 0x00 || media || 0x00 ||
      * caller_ik (32) || callee_ik (32)`, [role] [ROLE_UPDATE_OFFER] or [ROLE_UPDATE_ANSWER], [seq] in decimal ASCII
-     * without leading zeros (1 or more), [media] `audio` or `video`, the two vault identity keys of [parties]. It is signed
+     * without leading zeros (1 to [MAX_UPDATE_SEQ]), [media] `audio` or `video`, the two vault identity keys of [parties]. It is signed
      * and checked as a share ([signShare], [vouchMessage], [verifyShare]); the SDP and `exp` are not in it.
      */
     fun updateMessage(role: String, callId: String, seq: Long, media: String, parties: Parties): ByteArray {
         if (role != ROLE_UPDATE_OFFER && role != ROLE_UPDATE_ANSWER) throw CryptoException.Key("update role")
-        if (seq < 1) throw CryptoException.Key("update seq")
+        if (seq !in 1..MAX_UPDATE_SEQ) throw CryptoException.Key("update seq")
         if (media != MEDIA_AUDIO && media != MEDIA_VIDEO) throw CryptoException.Key("update media")
         if (callId.isEmpty()) throw CryptoException.Key("call id")
         val zero = byteArrayOf(0)

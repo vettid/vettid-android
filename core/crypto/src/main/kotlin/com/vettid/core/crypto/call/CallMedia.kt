@@ -15,6 +15,7 @@ import com.vettid.core.crypto.kdf.Hkdf
  * Each direction has its own key ([directionKey]), so that the frame cipher's nonce, which holds no randomness, can
  * never repeat under one key across the two senders.
  */
+@Suppress("TooManyFunctions") // the suite in the SDP and the four direction keys of §10.10
 object CallMedia {
     /** Session-level SDP attribute of an offer: the caller's suites, decimal, separated by one space. */
     const val ATTR_OFFERED = "vettid-media-suites"
