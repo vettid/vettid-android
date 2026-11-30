@@ -21,7 +21,7 @@ import java.time.Instant
  * of it is used: the call, `seq`, role, media, no share, the member and device that set the call up, and both
  * signatures over the update's transcript.
  */
-@OptIn(MadeByCallApi::class)
+@OptIn(MadeByCallApi::class, kotlinx.serialization.ExperimentalSerializationApi::class)
 class CallUpdateApiTest {
     private val sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
     private val callId = Ulid.new()
@@ -89,6 +89,10 @@ class CallUpdateApiTest {
             "seq too high" to update { it["seq"] = JsonPrimitive(65536) },
             "seq as a string" to update { it["seq"] = JsonPrimitive("1") },
             "seq with a fraction" to update { it["seq"] = JsonPrimitive(1.5) },
+            "seq 1.0" to update { it["seq"] = JsonPrimitive(1.0) },
+            "seq with a leading zero" to update { it["seq"] = kotlinx.serialization.json.JsonUnquotedLiteral("01") },
+            "seq negative" to update { it["seq"] = JsonPrimitive(-1) },
+            "seq absent" to update { it.remove("seq") },
             "an unknown role" to update { it["role"] = JsonPrimitive("restart") },
             "an unknown media" to update { it["media"] = JsonPrimitive("screen") },
             "a share's ek" to update { it["ek"] = JsonPrimitive("AAAA") },
