@@ -210,6 +210,8 @@ object CallsModule {
         CallService.host = controller
         // The member's lock waits (two seconds at most) for a live call's hang-up to reach the vault.
         manager.onBeforeLock { controller.endCallBeforeLock() }
+        // (C4) A change of the default network restarts a live call's ICE (the machine ignores it with no call).
+        DefaultNetworkWatch.register(context) { controller.networkChanged() }
     }
 
     @Provides

@@ -5,8 +5,11 @@ import com.vettid.core.vault.CallCandidate
 import com.vettid.core.vault.CallEvent
 import com.vettid.core.vault.CallKeys
 import com.vettid.core.vault.CallMessageException
+import com.vettid.core.vault.CallUpdates
 import com.vettid.core.vault.IncomingCall
 import com.vettid.core.vault.OutgoingCall
+import com.vettid.core.vault.UpdateWindow
+import com.vettid.core.vault.VaultJson
 import com.vettid.core.vault.VaultOpException
 import com.vettid.core.vault.nothingSent
 import kotlinx.coroutines.CancellationException
@@ -75,6 +78,9 @@ internal class VaultCallSignalling(
     private val lock = Any()
     private val placed = LinkedHashMap<String, OutgoingCall>()
     private val ringing = LinkedHashMap<String, IncomingCall>()
+
+    /** (C4) Active form 2 calls: what their updates are checked against, and the connection (for its pinned key). */
+    private val updatable = LinkedHashMap<String, Pair<CallUpdates, String>>()
     private val refusedFlow = MutableStateFlow(0)
     private val errorsFlow = MutableStateFlow(0)
 
@@ -114,6 +120,7 @@ internal class VaultCallSignalling(
                     forget(e.callId)
                     SignalEvent.End(e.callId, e.reason, e.supersededBy)
                 }
+                is CallEvent.Update -> update(e)
             }
         },
         late.receiveAsFlow(),
@@ -177,6 +184,7 @@ internal class VaultCallSignalling(
         } ?: return null
         return try {
             val accepted = gateway.accept(call, e.message, identity(call.connectionId))
+            accepted.updates?.let { u -> synchronized(lock) { keepUpdatable(u, call.connectionId) } }
             SignalEvent.Answer(accepted.callId, accepted.sdp, handOver(accepted.keys))
         } catch (x: CancellationException) {
             throw x
@@ -188,6 +196,32 @@ internal class VaultCallSignalling(
             call.destroy()
         }
     }
+
+    /**
+     * (C4) A `call.update` for an active form 2 call, checked against what the call was set up with; refused (counted,
+     * dropped) otherwise. The `seq` and glare rules are the machine's.
+     */
+    private suspend fun update(e: CallEvent.Update): SignalEvent? {
+        val callId = VaultJson.str(e.message.body, "call_id") ?: return null
+        val (u, connectionId) = synchronized(lock) { updatable[callId] } ?: return null
+        return try {
+            SignalEvent.Update(gateway.updateIn(e.message, u, identity(connectionId)))
+        } catch (x: CancellationException) {
+            throw x
+        } catch (@Suppress("TooGenericExceptionCaught") x: Exception) {
+            count(x)
+            null
+        }
+    }
+
+    private fun updatableCall(callId: String): CallUpdates =
+        synchronized(lock) { updatable[callId]?.first } ?: throw CallSecurityException("this call cannot be updated")
+
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
+        gateway.updateOffer(updatableCall(callId), seq, media, sdp)
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String) =
+        gateway.updateAnswer(updatableCall(callId), seq, media, sdp)
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
     private fun handOver(keys: CallKeys): MediaKeys = try {
@@ -207,7 +241,13 @@ internal class VaultCallSignalling(
     }
 
     /** Lets [callId] go, its key destroyed (rule 3); true if a call here had that id. Under [lock]. */
+    private fun keepUpdatable(u: CallUpdates, connectionId: String) {
+        updatable[u.callId] = u to connectionId
+        while (updatable.size > MAX_KEPT) updatable.remove(updatable.keys.first())
+    }
+
     private fun letGo(callId: String): Boolean {
+        updatable.remove(callId)
         val known = placed.remove(callId)?.also { it.destroy() } != null
         return ringing.remove(callId) != null || known
     }
@@ -345,7 +385,9 @@ internal class VaultCallSignalling(
         if (call.negotiated.chosen !in suites) throw CallSecurityException("the engine cannot do the negotiated suite")
         return try {
             // An offer in form 2 proves the vault C2 for this call, whatever the `call.list` read has found yet.
-            handOver(gateway.answer(call, sdp, keepalive = formTwo || call.formTwo))
+            handOver(gateway.answer(call, sdp, keepalive = formTwo || call.formTwo)).also {
+                call.updates?.let { u -> synchronized(lock) { keepUpdatable(u, call.connectionId) } }
+            }
         } catch (e: CallMessageException) {
             throw CallSecurityException("call.answer", e)
         }

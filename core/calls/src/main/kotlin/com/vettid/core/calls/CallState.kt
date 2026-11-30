@@ -160,6 +160,13 @@ data class CallTimings(
      * this long after its connection is established (VAULT-MESSAGING "Key confirmation").
      */
     val decrypt: Duration = Duration.ofSeconds(20),
+    /**
+     * (C4, ANDROID-PLAN 0.1.148) After the phone's default network changes, an ICE-restart update follows this long
+     * after the last change (chosen; not in the spec).
+     */
+    val networkSettle: Duration = Duration.ofSeconds(2),
+    /** (C4) An update offer refused `busy` (the other side's offer won at its vault) is sent again this long after. */
+    val updateBusyRetry: Duration = Duration.ofSeconds(30),
     /** The caller rings for the offer's lifetime, kept within these bounds whatever the two clocks say. */
     val minRing: Duration = Duration.ofSeconds(10),
     val maxRing: Duration = Duration.ofSeconds(60),

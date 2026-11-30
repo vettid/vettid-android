@@ -114,6 +114,29 @@ interface MediaEngine {
      */
     fun setHeld(held: Boolean)
 
+    /**
+     * (C4, VAULT-MESSAGING 0.98.0 "Changing a call") An update offer in an active call, an ICE restart when
+     * [iceRestart]; set as this device's local description at once (its candidates go as `call.ice`). Undone by
+     * [rollbackUpdate] when it is refused, unanswered or answered in a way that cannot be used. The cryptors and keys
+     * are those of the call: an update changes none.
+     */
+    suspend fun createUpdateOffer(iceRestart: Boolean): String = throw UnsupportedOperationException("call updates")
+
+    /** (C4) The answer to this device's open update offer. */
+    suspend fun acceptUpdateAnswer(sdp: String): Unit = throw UnsupportedOperationException("call updates")
+
+    /**
+     * (C4) The other device's update offer: applied as the remote description, and the answer made but **not set**:
+     * the device sets it only after its vault has accepted it ([commitUpdateAnswer]), else [rollbackUpdate].
+     */
+    suspend fun prepareUpdateAnswer(sdp: String): String = throw UnsupportedOperationException("call updates")
+
+    /** (C4) Sets the answer [prepareUpdateAnswer] made, once its vault has answered `{}`. */
+    suspend fun commitUpdateAnswer(): Unit = throw UnsupportedOperationException("call updates")
+
+    /** (C4) Back to the call as it was: this device's open offer, or the other's offer applied, rolled back. */
+    suspend fun rollbackUpdate(): Unit = throw UnsupportedOperationException("call updates")
+
     /** A reading of the stack's statistics, or null while there are none. */
     suspend fun diagnostics(): MediaDiagnostics?
 

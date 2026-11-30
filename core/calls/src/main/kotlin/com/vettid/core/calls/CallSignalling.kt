@@ -4,6 +4,9 @@ import com.vettid.core.crypto.Bytes
 import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.vault.CallCandidate
+import com.vettid.core.vault.ReceivedUpdate
+import com.vettid.core.vault.UpdateWindow
+import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.flow.Flow
 import java.io.IOException
 import java.time.Duration
@@ -66,6 +69,13 @@ sealed interface SignalEvent {
     data class AnswerRejected(val callId: String) : SignalEvent
 
     data class Ice(val callId: String, val candidates: List<CallCandidate>) : SignalEvent
+
+    /** (C4) A checked `call.update` from the other device ([ReceivedUpdate]). */
+    class Update(val update: ReceivedUpdate) : SignalEvent {
+        val callId: String get() = update.callId
+
+        override fun toString(): String = "Update($update)"
+    }
 
     /** [supersededBy] (C2, "Glare"): the call that won over this device's own outgoing call to the same connection. */
     data class End(val callId: String, val reason: String, val supersededBy: String? = null) : SignalEvent
@@ -136,6 +146,18 @@ internal interface CallSignalling {
 
     /** (C2) `call.keepalive` for the active call [callId], while the vault is C2 ([formTwo]). */
     suspend fun keepalive(callId: String) {}
+
+    /**
+     * (C4) This device's `call.update` offer for an active form 2 call: the vault's window once it has accepted it,
+     * or [VaultOpException] (`not_found`, `bad_request` with `highest`, `busy`, `limit`, `unsupported_type`). A call
+     * that cannot be updated (form 1) throws [CallSecurityException].
+     */
+    suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
+        throw VaultOpException("call.update", "unsupported_type")
+
+    /** (C4) This device's `call.update` answer to the offer with [seq]: returns once the vault has accepted it. */
+    suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String): Unit =
+        throw VaultOpException("call.update", "unsupported_type")
 
     /** (C2) Whether this device's vault is C2 (`call.list` `v: 2`): form 2, keep-alives. */
     val formTwo: Boolean get() = false

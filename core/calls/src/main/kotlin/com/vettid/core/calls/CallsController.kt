@@ -450,6 +450,12 @@ class CallsController(
 
     override fun hangUp() = machine.hangUp()
 
+    /**
+     * (C4, ANDROID-PLAN 0.1.148) The phone's default network changed (Wi-Fi to mobile data, or back): a live form 2
+     * call sends an ICE-restart update after 2 s with no further change, with no action by the member.
+     */
+    fun networkChanged() = machine.networkChanged()
+
     fun setMuted(muted: Boolean) {
         note("set mute=$muted")
         machine.setMuted(muted)
