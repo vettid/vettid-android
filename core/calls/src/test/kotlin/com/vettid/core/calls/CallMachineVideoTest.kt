@@ -850,7 +850,9 @@ class CallMachineVideoTest {
         runCurrent()
         m.setVideo(true)
         runCurrent()
-        assertEquals(listOf("updateOffer(1, video)"), updatesSent())
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        advanceTimeBy(60_000)
+        assertEquals("no duplicate after the answer either", listOf("updateOffer(1, video)"), updatesSent())
     }
 }
 
