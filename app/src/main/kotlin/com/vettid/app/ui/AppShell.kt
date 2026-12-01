@@ -759,13 +759,18 @@ internal class ApprovalOpener(
         nav.navigateTopLevel(ApprovalsRoute)
     }
 
-    /** [swapped]: opened after waiting for a held screen's answer, so the new screen settles first (GC #20745). */
+    /**
+     * [swapped]: the new screen settles first (its decisions wait 1 s): it is opened after waiting for a held screen's
+     * answer (GC #20745), or after waiting for the app lock or the daily check to lift (GC #21519), so it appears where
+     * the member's finger may still be.
+     */
     fun open(key: String, swapped: Boolean = false) {
         waiting?.cancel()
         waiting = null
         pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
+        val coveredAtTap = gated()
         if (scope == null || (holding == null && !gated())) {
             nav.openApprovalNow(key, swapped)
             return
@@ -780,12 +785,14 @@ internal class ApprovalOpener(
                     nav.currentBackStackEntryFlow.filter { it.id != holding.entryId },
                 ).first()
             }
+            val covered = coveredAtTap || gated()
             snapshotFlow { gated() }.first { !it }
             waiting = null
             // §4 9 "Locked": after the wait, that request only if it is still open, else the list. Decided again with the screen
             // now in front, which may hold taps too.
-            // It replaces the screen it waited for under the member's finger: that opening settles first.
-            if (stillOpen(key)) open(key, swapped || holding != null) else openList()
+            // It replaces the screen it waited for, or the lock or daily check that just lifted, under the member's finger: that
+            // opening settles first.
+            if (stillOpen(key)) open(key, swapped || holding != null || covered) else openList()
         }
     }
 }

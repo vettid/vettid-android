@@ -85,8 +85,9 @@ import kotlinx.serialization.Serializable
 data object ApprovalsRoute
 
 /**
- * One approval, by its [Approval.key]. [swapped]: the shell opened it in place of a request screen whose answer it waited for
- * (a held tap, ApprovalOpener), so it settles a second first (owner decision a, GC #20745); any other opening is live at once.
+ * One approval, by its [Approval.key]. [swapped]: the shell opened it after a wait, so it settles a second first: in place of a
+ * request screen whose answer it waited for (a held tap, ApprovalOpener; owner decision a, GC #20745), or once the app lock or
+ * the daily check it waited for lifted (owner decision b, GC #21519). Any other opening is live at once.
  */
 @Serializable
 data class ApprovalDetailRoute(val key: String, val swapped: Boolean = false) {
@@ -172,8 +173,9 @@ fun NavGraphBuilder.approvalsDestination(
         }
         // The share items this composition shows: a tap decides these, not a question a later batch changed (§10.12).
         val shown = (state.approval as? Approval.ShareDecision)?.items?.map { it.itemId }
-        // (owner decisions a, GC #20668 and #20745) Opened by a held tap in place of a screen whose answer settled, for a second
-        // no decision is taken, so a tap meant for that screen cannot land on this one. Any other opening is live at once.
+        // (owner decisions GC #20668, #20745, #21519) Opened by a tap that waited (for a screen whose answer settled, or for the app
+        // lock or daily check to lift), for a second no decision is taken, so a tap meant for what was there cannot land on this
+        // one. Any other opening is live at once.
         val settled by rememberDecisionSettled(swapped = entry.toRoute<ApprovalDetailRoute>().swapped)
         ApprovalDetailScreen(
             shownWhile(state, settled),
@@ -1395,11 +1397,11 @@ private fun kindText(kind: String): String = stringResource(
     },
 )
 
-/** (owner decisions a, GC #20668 and #20745) How long a request screen a held tap swapped in takes no decision. */
+/** (owner decisions GC #20668, #20745, #21519) How long a request screen opened after a tap's wait takes no decision. */
 const val DECISION_SETTLE_MS = 1_000L
 
 /**
- * For a screen not [swapped] in by a held tap, true at once (GC #20745). Otherwise true once the screen has been in front for
+ * For a screen not [swapped] in after a tap's wait, true at once (GC #20745, #21519). Otherwise true once the screen has been in front for
  * [DECISION_SETTLE_MS]: its destination resumed and the app visible (the entry's lifecycle),
  * and not under the daily check's cover. Each time it leaves the front the second starts again, so a held tap that opened it in the
  * background, or behind the check, does not let it settle unseen.
