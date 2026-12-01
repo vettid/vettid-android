@@ -118,6 +118,48 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         closed = true
         calls += "close"
     }
+
+    // (C4) Updates.
+
+    /** What applying an update answer does (throw: an answer that cannot be used). */
+    var onUpdateAnswer: () -> Unit = {}
+
+    /** What preparing an update answer does (throw: an offer that cannot be answered). */
+    var onPrepareUpdateAnswer: () -> Unit = {}
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean): String {
+        calls += "updateOffer(restart=$iceRestart)"
+        return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
+    }
+
+    /** When set, applying an update answer waits until the test lets it. */
+    var acceptGate: Channel<Unit>? = null
+
+    override suspend fun acceptUpdateAnswer(sdp: String) {
+        acceptGate?.receive()
+        calls += "updateAnswer"
+        onUpdateAnswer()
+    }
+
+    override suspend fun prepareUpdateAnswer(sdp: String): String {
+        calls += "prepareUpdateAnswer"
+        onPrepareUpdateAnswer()
+        return "v=0\r\ns=update-answer\r\nm=audio 9 X 111\r\n"
+    }
+
+    /** When set, committing an answer waits until the test lets it; [onCommitUpdateAnswer] then runs (throw: it fails). */
+    var commitGate: Channel<Unit>? = null
+    var onCommitUpdateAnswer: () -> Unit = {}
+
+    override suspend fun commitUpdateAnswer() {
+        commitGate?.receive()
+        calls += "commitUpdateAnswer"
+        onCommitUpdateAnswer()
+    }
+
+    override suspend fun rollbackUpdate() {
+        calls += "rollbackUpdate"
+    }
 }
 
 /** Engines in the order the machine asked for them. */
@@ -255,6 +297,35 @@ open class FakeSignalling : CallSignalling {
 
     override suspend fun end(callId: String, reason: String) {
         sent += "end($callId, $reason)"
+    }
+
+    /** (C4) What each update offer gets from the vault, by `seq`: a window, or the exception thrown. */
+    var updateOfferResult: (seq: Int) -> com.vettid.core.vault.UpdateWindow =
+        { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+
+    /** (C4) What each update answer gets from the vault: returns (`{}`) or throws. */
+    var updateAnswerResult: (seq: Int) -> Unit = {}
+
+    /** (C4) When set, an update offer's answer from the vault waits until the test lets it. */
+    var updateGate: Channel<Unit>? = null
+
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): com.vettid.core.vault.UpdateWindow {
+        sent += "updateOffer($seq, $media)"
+        updateGate?.receive()
+        return updateOfferResult(seq)
+    }
+
+    /** (C4) When set, an update answer's response from the vault waits until the test lets it. */
+    var updateAnswerGate: Channel<Unit>? = null
+
+    /** (C4) The window each update answer was sent with. */
+    val answerWindows = mutableListOf<java.time.Duration>()
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) {
+        sent += "updateAnswer($seq, $media)"
+        answerWindows += window
+        updateAnswerGate?.receive()
+        updateAnswerResult(seq)
     }
 
     /** The calls the machine let go ([CallSignalling.drop]), in order; not in [sent]: nothing is sent for them. */

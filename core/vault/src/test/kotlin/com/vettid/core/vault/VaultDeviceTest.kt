@@ -10282,4 +10282,142 @@ class VaultDeviceTest {
             op.await()
         }
     }
+
+    // --- calls, C4: call.update end to end (VAULT-MESSAGING 0.98.0 §10.10 "Changing a call") ---
+
+    /** [peer]'s device's `call.update`, vouched by its vault, as this app's vault passes it on. */
+    @Suppress("LongParameterList")
+    private fun peerUpdate(
+        peer: CallPeer,
+        callId: String,
+        seq: Int,
+        role: String,
+        p: CallWire.Parties,
+        now: Instant = Instant.now(),
+        signedSeq: Int = seq,
+    ): String {
+        val signed = if (role == "offer") CallWire.ROLE_UPDATE_OFFER else CallWire.ROLE_UPDATE_ANSWER
+        val b = JsonBuilder().string("call_id", callId).raw("seq", seq.toString()).string("role", role).string("media", "audio").string("sdp", sdp)
+        if (role == "offer") b.string("exp", ts(now.plusSeconds(30))).string("now", ts(now))
+        return peer.vouched(b, CallWire.updateMessage(signed, callId, signedSeq.toLong(), "audio", p)).build()
+    }
+
+    /** The update this device sent: its fields, and `update_sig` by this device's key over the expected transcript. */
+    private fun assertSentUpdate(body: com.vettid.core.crypto.json.JsonObject, secrets: DeviceSecrets, callId: String, seq: Int, role: String, signedRole: String, p: CallWire.Parties) {
+        assertEquals(callId, body.string("call_id"))
+        assertEquals(seq.toLong(), body.uint("seq", 1, 65_535))
+        assertEquals(role, body.string("role"))
+        assertEquals("audio", body.string("media"))
+        val sig = body.base64("update_sig", 64)
+        val mu = CallWire.updateMessage(signedRole, callId, seq.toLong(), "audio", p)
+        assertTrue("update_sig over mu", com.vettid.core.crypto.Ed25519.verify(secrets.identity.publicKey, CallWire.LABEL_SHARE, mu, sig))
+        for (other in listOf(
+            CallWire.updateMessage(signedRole, callId, seq.toLong() + 1, "audio", p),
+            CallWire.updateMessage(signedRole, callId, seq.toLong(), "video", p),
+            CallWire.updateMessage(if (signedRole == CallWire.ROLE_UPDATE_OFFER) CallWire.ROLE_UPDATE_ANSWER else CallWire.ROLE_UPDATE_OFFER, callId, seq.toLong(), "audio", p),
+        )) {
+            assertTrue("not over another seq, media or role", !com.vettid.core.crypto.Ed25519.verify(secrets.identity.publicKey, CallWire.LABEL_SHARE, other, sig))
+        }
+    }
+
+    /**
+     * The caller's side: the call accepted in form 2 can be updated, pinned to the device that signed the answer (not
+     * the callee's vault, not this device); its update offer is signed over the update's transcript and returns the
+     * vault's window; the callee's answer is checked on arrival, and one for another `seq` is refused.
+     */
+    @OptIn(MadeByCallApi::class)
+    @Test
+    fun aFormTwoCallersUpdatesEndToEnd() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val api = VaultApi(d)
+            val peer = CallPeer()
+            val starting = async(Dispatchers.IO) { api.callStart("conn-1", sdp, MediaSuite.entries, peerIk = peer.vault.publicKey) }
+            val req = v.open(nextDeposit().second)
+            val b = StrictJson.parseObject(req.body)
+            val callId = b.string("call_id")
+            val ek = b.base64("ek", 1216)
+            val p = CallWire.Parties(v.ik.publicKey, peer.vault.publicKey)
+            val exp = Instant.now().plusSeconds(45).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+            d.handle(v.seal("call.start", v.ice(JsonBuilder().string("call_id", callId).string("exp", ts(exp)), callId).build(), re = req.id, status = Inner.STATUS_OK))
+            val call = starting.await()
+            d.handle(v.seal("call.answer", form2Answer(peer, callId, ek, p)))
+            val accepted = api.callAccept(call, d.awaitEvent("call.answer"), peer.pinned)
+            accepted.keys.destroy()
+
+            val u = checkNotNull(accepted.updates)
+            assertTrue(u.caller)
+            assertTrue("pinned to the answering device", u.peerDeviceIk.contentEquals(peer.device.publicKey))
+            assertTrue("not its vault", !u.peerDeviceIk.contentEquals(peer.vault.publicKey))
+            assertTrue(u.peerIk.contentEquals(peer.vault.publicKey))
+
+            // This device's offer.
+            val offering = async(Dispatchers.IO) { api.callUpdateOffer(u, 1, "audio", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
+            val up = v.open(nextDeposit().second)
+            assertEquals("call.update", up.type)
+            assertSentUpdate(StrictJson.parseObject(up.body), secrets, callId, 1, "offer", CallWire.ROLE_UPDATE_OFFER, p)
+            val now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+            d.handle(v.seal("call.update", JsonBuilder().string("exp", ts(now.plusSeconds(30))).string("now", ts(now)).build(), re = up.id, status = Inner.STATUS_OK))
+            assertEquals(java.time.Duration.ofSeconds(30), offering.await().lasts)
+
+            // The callee's answer: checked on arrival; one signed for another seq is refused.
+            d.handle(v.seal("call.update", peerUpdate(peer, callId, 1, "answer", p)))
+            val got = api.callUpdateIn(d.awaitEvent("call.update"), u, peer.pinned)
+            assertEquals(1, got.seq)
+            assertEquals("answer", got.role)
+            d.handle(v.seal("call.update", peerUpdate(peer, callId, 2, "answer", p, signedSeq = 1)))
+            val moved = d.awaitEvent("call.update")
+            assertThrows(CallMessageException::class.java) { api.callUpdateIn(moved, u, peer.pinned) }
+        }
+    }
+
+    /**
+     * The callee's side: the form 2 offer can be updated, pinned to the device that signed the offer; the caller's
+     * update offer is checked on arrival with its window; this device's answer is signed over the answer's transcript.
+     */
+    @OptIn(MadeByCallApi::class)
+    @Test
+    fun aFormTwoCalleesUpdatesEndToEnd() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val api = VaultApi(d)
+            val peer = CallPeer()
+            val callId = Ulid.new()
+            val offerKey = CallWire.newOfferKey()
+            val ek = offerKey.publicKey.bytes()
+            val p = CallWire.Parties(peer.vault.publicKey, v.ik.publicKey)
+            val exp = Instant.now().plusSeconds(45).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+            val m2 = CallWire.offerMessage2(callId, "audio", listOf(1), p, ek)
+            val offer = peer.vouched(
+                v.ice(JsonBuilder().string("call_id", callId).string("connection_id", "conn-1").string("media", "audio")
+                    .string("sdp", CallMedia.sdpWithOffer(sdp, listOf(1))).base64("ek", ek).string("exp", ts(exp)), callId),
+                CallWire.shareMessage("offer", callId, "audio", ek),
+            ).raw("suites", "[1]").base64("device_sig2", CallWire.signShare(peer.device, m2))
+                .base64("vault_sig2", peer.vault.sign(CallWire.LABEL_VOUCH, CallWire.vouchMessage(peer.device.publicKey, m2))).build()
+            d.handle(v.seal("call.offer", offer))
+            val call = api.callIncoming(d.awaitEvent("call.offer"), peer.pinned)
+            val u = checkNotNull(call.updates)
+            assertTrue(!u.caller)
+            assertTrue("pinned to the offering device", u.peerDeviceIk.contentEquals(peer.device.publicKey))
+            assertTrue("not its vault", !u.peerDeviceIk.contentEquals(peer.vault.publicKey))
+            assertTrue(u.peerIk.contentEquals(peer.vault.publicKey))
+
+            // The caller's offer: checked on arrival, with its window.
+            d.handle(v.seal("call.update", peerUpdate(peer, callId, 1, "offer", p)))
+            val got = api.callUpdateIn(d.awaitEvent("call.update"), u, peer.pinned)
+            assertEquals(java.time.Duration.ofSeconds(30), got.window?.lasts)
+
+            // This device's answer.
+            val answering = async(Dispatchers.IO) { api.callUpdateAnswer(u, 1, "audio", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
+            val up = v.open(nextDeposit().second)
+            assertSentUpdate(StrictJson.parseObject(up.body), secrets, callId, 1, "answer", CallWire.ROLE_UPDATE_ANSWER, p)
+            d.handle(v.seal("call.update", "{}", re = up.id, status = Inner.STATUS_OK))
+            answering.await()
+        }
+    }
 }
+

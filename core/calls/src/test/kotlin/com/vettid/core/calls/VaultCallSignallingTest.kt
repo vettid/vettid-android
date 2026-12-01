@@ -91,6 +91,27 @@ class VaultCallSignallingTest {
         }
 
         override suspend fun list(limit: Int): com.vettid.core.vault.CallList = com.vettid.core.vault.CallList(emptyList(), emptyList())
+
+        var updateIn: (VaultMessage) -> com.vettid.core.vault.ReceivedUpdate = { throw CallMessageException("not set") }
+
+        override suspend fun updateIn(
+            event: VaultMessage,
+            u: com.vettid.core.vault.CallUpdates,
+            pinnedFingerprint: String,
+        ): com.vettid.core.vault.ReceivedUpdate {
+            asked += "updateIn(${u.callId}, $pinnedFingerprint)"
+            return updateIn(event)
+        }
+
+        override suspend fun updateOffer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+        ): com.vettid.core.vault.UpdateWindow {
+            asked += "updateOffer(${u.callId}, $seq)"
+            return com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
     }
 
     private val gateway = Gateway()
@@ -745,4 +766,82 @@ class VaultCallSignallingTest {
             .toList()
         assertEquals(emptyList<String>(), offenders)
     }
+
+    /**
+     * (C4) A `call.update` reaches the machine only for a form 2 call this device has answered (or whose answer it
+     * accepted), and only once the gateway's checks passed against the connection's identity; this device's own
+     * updates go only for such a call.
+     */
+    @Test
+    fun anUpdateIsPassedOnOnlyForAnUpdatableCallAndAfterItsChecks() = runTest {
+        val s = signalling(c2 = true)
+        val parties = CallWire.Parties(ByteArray(32) { 1 }, ByteArray(32) { 2 })
+        val u = com.vettid.core.vault.CallUpdates(CALL_ID, parties, ByteArray(32) { 3 }, caller = false)
+        val updateEvent = CallEvent.Update(message("call.update", """{"call_id":"$CALL_ID"}"""))
+        gateway.updateIn = { com.vettid.core.vault.ReceivedUpdate(CALL_ID, 1, "offer", "audio", "v=0\r\n", null) }
+
+        // Not a call this device is in: not even checked.
+        gateway.channel.send(updateEvent)
+        runCurrent()
+        assertTrue(out.isEmpty())
+        assertThrows(CallSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
+        }
+
+        gateway.incoming = { incomingCall(parties = parties).let { c ->
+            IncomingCall(c.callId, c.connectionId, c.media, c.sdp, c.exp, c.ringFor, c.ice, c.negotiated, ByteArray(1216), parties, u)
+        } }
+        gateway.answerKeys = keys()
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        s.answer(CALL_ID, "v=0\r\n", listOf(s1))
+        out.clear()
+        gateway.asked.clear()
+
+        gateway.channel.send(updateEvent)
+        runCurrent()
+        assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
+        assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+
+        // One that fails its checks is counted and dropped.
+        out.clear()
+        gateway.updateIn = { throw CallMessageException("update signature") }
+        val refused = s.refused.value
+        gateway.channel.send(updateEvent)
+        runCurrent()
+        assertTrue(out.isEmpty())
+        assertEquals(refused + 1, s.refused.value)
+
+        // Once the call is let go, nothing more of it.
+        s.drop(CALL_ID)
+        gateway.asked.clear()
+        gateway.channel.send(updateEvent)
+        runCurrent()
+        assertTrue(gateway.asked.isEmpty())
+    }
+
+    /** (C4) The caller's call, its answer accepted in form 2, can be updated: the callee's updates pass after their checks. */
+    @Test
+    fun theCallersCallStaysUpdatableAfterItsAnswerIsAccepted() = runTest {
+        val s = signalling(c2 = true, keys = mapOf("conn-1" to ByteArray(32) { 2 }))
+        val parties = CallWire.Parties(ByteArray(32) { 1 }, ByteArray(32) { 2 })
+        val u = com.vettid.core.vault.CallUpdates(CALL_ID, parties, ByteArray(32) { 3 }, caller = true)
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", keys(), u) }
+        gateway.updateIn = { com.vettid.core.vault.ReceivedUpdate(CALL_ID, 1, "answer", "audio", "v=0\r\n", null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        assertTrue(out.toString(), out.any { it is SignalEvent.Answer })
+        out.clear()
+        gateway.asked.clear()
+        gateway.channel.send(CallEvent.Update(message("call.update", """{"call_id":"$CALL_ID"}""")))
+        runCurrent()
+        assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
+        assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+    }
 }
+

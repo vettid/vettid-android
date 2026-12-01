@@ -236,6 +236,84 @@ class WebRtcMediaEngine private constructor(
         return announced(answer.description)
     }
 
+    /** (C4) The answer [prepareUpdateAnswer] made, kept until its vault has accepted it. */
+    private var preparedAnswer: SessionDescription? = null
+
+    private suspend fun setLocal(pc: PeerConnection, d: SessionDescription) {
+        on {
+            val set = CompletableDeferred<Unit>()
+            pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), d)
+            set
+        }.await()
+    }
+
+    private suspend fun setRemote(pc: PeerConnection, d: SessionDescription) {
+        on {
+            val set = CompletableDeferred<Unit>()
+            pc.setRemoteDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), d)
+            set
+        }.await()
+    }
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean): String {
+        val pc = on { checkNotNull(connection) { "no call" } }
+        val offer = on {
+            val created = CompletableDeferred<SessionDescription>()
+            val constraints = MediaConstraints()
+            if (iceRestart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            pc.createOffer(describing(created), constraints)
+            created
+        }.await()
+        setLocal(pc, offer)
+        return announced(offer.description)
+    }
+
+    override suspend fun acceptUpdateAnswer(sdp: String) {
+        val pc = on { checkNotNull(connection) { "no call" } }
+        setRemote(pc, SessionDescription(SessionDescription.Type.ANSWER, remote(sdp)))
+        on {
+            requireAllMediaEncrypted(pc)
+            addHeldRemote(pc)
+        }
+    }
+
+    override suspend fun prepareUpdateAnswer(sdp: String): String {
+        val pc = on { checkNotNull(connection) { "no call" } }
+        setRemote(pc, SessionDescription(SessionDescription.Type.OFFER, remote(sdp)))
+        on {
+            requireAllMediaEncrypted(pc)
+            addHeldRemote(pc)
+        }
+        val answer = on {
+            val created = CompletableDeferred<SessionDescription>()
+            pc.createAnswer(describing(created), MediaConstraints())
+            created
+        }.await()
+        on { preparedAnswer = answer }
+        return announced(answer.description)
+    }
+
+    override suspend fun commitUpdateAnswer() {
+        val pc = on { checkNotNull(connection) { "no call" } }
+        val answer = on { checkNotNull(preparedAnswer) { "no prepared answer" }.also { preparedAnswer = null } }
+        setLocal(pc, answer)
+    }
+
+    override suspend fun rollbackUpdate() {
+        val pc = on { checkNotNull(connection) { "no call" } }
+        val state = on { preparedAnswer = null; pc.signalingState() }
+        val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
+        when (state) {
+            PeerConnection.SignalingState.HAVE_LOCAL_OFFER -> setLocal(pc, rollback)
+            PeerConnection.SignalingState.HAVE_REMOTE_OFFER -> {
+                setRemote(pc, rollback)
+                // Candidates of the generation restored, kept while the offer was pending, go now.
+                on { addHeldRemote(pc) }
+            }
+            else -> Unit // already stable: nothing to undo
+        }
+    }
+
     override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) {
         try {
             on {
@@ -255,11 +333,23 @@ class WebRtcMediaEngine private constructor(
         }
     }
 
+    /** (C4) The other device's candidates for a description not applied yet (an ICE restart's): see [IceUfrags]. */
+    private val heldRemote = IceUfrags.Held()
+
+    private fun remoteUfrags(pc: PeerConnection): Set<String> = pc.remoteDescription?.description?.let(IceUfrags::ofSdp).orEmpty()
+
     override suspend fun addRemoteCandidates(candidates: List<CallCandidate>) {
         on {
             val pc = connection ?: return@on
-            for (c in candidates) pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
+            for (c in heldRemote.take(candidates, remoteUfrags(pc))) {
+                pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
+            }
         }
+    }
+
+    /** (C4) After an update's remote description: the candidates kept for it are added. Runs on the worker. */
+    private fun addHeldRemote(pc: PeerConnection) {
+        for (c in heldRemote.release(remoteUfrags(pc))) pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
     }
 
     override fun setMuted(muted: Boolean) {

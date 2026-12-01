@@ -6,12 +6,17 @@ import com.vettid.core.vault.CallCandidate
 import com.vettid.core.vault.CallEvent
 import com.vettid.core.vault.CallKeys
 import com.vettid.core.vault.CallList
+import com.vettid.core.vault.CallMessageException
 import com.vettid.core.vault.CallShareFaults
+import com.vettid.core.vault.CallUpdates
 import com.vettid.core.vault.CallPermission
 import com.vettid.core.vault.IncomingCall
 import com.vettid.core.vault.OutgoingCall
+import com.vettid.core.vault.ReceivedUpdate
+import com.vettid.core.vault.UpdateWindow
 import com.vettid.core.vault.VaultApi
 import com.vettid.core.vault.VaultMessage
+import com.vettid.core.vault.VaultOpException
 import com.vettid.core.vault.callAccept
 import com.vettid.core.vault.callAnswer
 import com.vettid.core.vault.callEnd
@@ -21,6 +26,9 @@ import com.vettid.core.vault.callIncoming
 import com.vettid.core.vault.callKeepalive
 import com.vettid.core.vault.callList
 import com.vettid.core.vault.callPermissionChange
+import com.vettid.core.vault.callUpdateAnswer
+import com.vettid.core.vault.callUpdateIn
+import com.vettid.core.vault.callUpdateOffer
 import com.vettid.core.vault.callPermissionList
 import com.vettid.core.vault.callPermissionSet
 import com.vettid.core.vault.callRinging
@@ -75,6 +83,21 @@ interface CallGateway {
     suspend fun ice(callId: String, candidates: List<CallCandidate>)
 
     suspend fun end(callId: String, reason: String)
+
+    /** (C4) `call.update`'s offer ([callUpdateOffer]): the vault's `{exp, now}` once it has accepted it. */
+    suspend fun updateOffer(u: CallUpdates, seq: Int, media: String, sdp: String): UpdateWindow =
+        throw VaultOpException("call.update", "unsupported_type")
+
+    /**
+     * (C4) `call.update`'s answer ([callUpdateAnswer]): the vault's `{}` once it has accepted it; sent again once with
+     * the same id after [window] (the offer's) with no response, and waited for a while after that.
+     */
+    suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String, window: java.time.Duration): Unit =
+        throw VaultOpException("call.update", "unsupported_type")
+
+    /** (C4) Checks a received `call.update` ([callUpdateIn]), or throws. */
+    suspend fun updateIn(event: VaultMessage, u: CallUpdates, pinnedFingerprint: String): ReceivedUpdate =
+        throw CallMessageException("call updates")
 
     suspend fun list(limit: Int): CallList
 
@@ -165,6 +188,15 @@ class VaultCallGateway internal constructor(
 
     override suspend fun end(callId: String, reason: String) = sendEnd(callId, reason)
 
+    override suspend fun updateOffer(u: CallUpdates, seq: Int, media: String, sdp: String): UpdateWindow =
+        api().callUpdateOffer(u, seq, media, sdp, UPDATE_RESENDS, UPDATE_TIMEOUT)
+
+    override suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String, window: java.time.Duration) =
+        api().callUpdateAnswer(u, seq, media, sdp, listOf(window), window.plus(UPDATE_LATE))
+
+    override suspend fun updateIn(event: VaultMessage, u: CallUpdates, pinnedFingerprint: String): ReceivedUpdate =
+        api().callUpdateIn(event, u, pinnedFingerprint)
+
     override suspend fun list(limit: Int): CallList = api().callList(limit)
 
     override suspend fun setPermission(connectionId: String, allowed: Boolean) = api().callPermissionSet(connectionId, allowed)
@@ -201,3 +233,13 @@ internal open class CallOps {
 
     companion object Default : CallOps()
 }
+
+/**
+ * (C4) An update's request and its one resend with the same inner id ("What a device does": a request with no
+ * response is sent again once, and gets the same answer), within the offer's 30 s window.
+ */
+private val UPDATE_RESENDS: List<java.time.Duration> = listOf(java.time.Duration.ofSeconds(10))
+private val UPDATE_TIMEOUT: java.time.Duration = java.time.Duration.ofSeconds(25)
+
+/** (C4) How long an update answer's one resend, after the offer's window, is waited for (chosen; not in the spec). */
+private val UPDATE_LATE: java.time.Duration = java.time.Duration.ofSeconds(10)
