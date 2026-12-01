@@ -112,14 +112,14 @@ internal class CallMachine(
     private var inBackground = false
 
     /**
-     * (C4, review of part 4) The camera as it should be now, decided here alone: on only while the call has video, the
-     * member's choice is on, the decrypt hold is over and the app is in front. Told to the engine only when it changes;
-     * the engine's camera is off until then (so an add's offer, the wait for the answer, a hold or the background
-     * never capture).
+     * (C4, the lead's ruling GC #21795) The camera as it should be now, decided here alone: on only while the call has video,
+     * the member's choice is on, no drop is pending, the decrypt hold is over and the app is in front. Told to the engine
+     * only when it changes; the engine's camera is off until then (so an add's offer, the wait for the answer, a hold or the
+     * background never capture).
      */
     private fun applyCamera(s: Session) {
         val engine = s.engine ?: return
-        val on = s.videoOn && s.cameraChoice && !s.heldForDecrypt && !inBackground
+        val on = s.videoOn && s.cameraChoice && !s.dropPending && !s.heldForDecrypt && !inBackground
         if (s.cameraApplied == on) return
         s.cameraApplied = on
         engine.setCameraOn(on)
@@ -214,7 +214,8 @@ internal class CallMachine(
         class RemoteApplied(val seq: Int) : Msg
         class Gathering(val seq: Int) : Msg
         class Failed(val seq: Int, val reason: CallEnd) : Msg
-        class Timer(val seq: Int, val kind: TimerKind) : Msg
+        /** [gen]: the timer's generation ([timer]): one that is no longer the registered one is stale. */
+        class Timer(val seq: Int, val kind: TimerKind, val gen: Long = 0) : Msg
         class Path(val seq: Int, val relayed: Boolean) : Msg
 
         /** (C4) The phone's default network changed (Wi-Fi to mobile data, or back). */
@@ -327,6 +328,9 @@ internal class CallMachine(
         val pendingLocal = ArrayDeque<CallCandidate>()
         val timers = mutableMapOf<TimerKind, Job>()
 
+        /** Each registered timer's generation ([timer]). */
+        val timerGen = mutableMapOf<TimerKind, Long>()
+
         /** The engine's work, in order. */
         val lane = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
@@ -387,6 +391,9 @@ internal class CallMachine(
 
         /** The next own offer restarts ICE (a change of network). */
         var restartIce = false
+
+        /** (GC #21795) The offer in hand is an ICE restart. */
+        var ownUpdateRestart = false
 
         /** The `media` of this device's answer under way, and of the offer it answers. */
         var answerMedia: String = CallWire.MEDIA_AUDIO
@@ -569,7 +576,7 @@ internal class CallMachine(
             is Msg.RemoteApplied -> if (s != null && s.seq == m.seq) onRemoteApplied(s)
             is Msg.Gathering -> if (s != null && s.seq == m.seq && s.gathered == 0) timer(s, TimerKind.GATHER, timings.gather)
             is Msg.Failed -> if (s != null && s.seq == m.seq && s.supersededBy == null) finish(s, m.reason, CallReason.FAILED)
-            is Msg.Timer -> if (s != null && s.seq == m.seq) onTimer(s, m.kind)
+            is Msg.Timer -> if (s != null && s.seq == m.seq) onTimer(s, m.kind, m.gen)
             is Msg.Path -> if (s != null && s.seq == m.seq) s.relayed = m.relayed
             Msg.NetworkChanged -> if (s != null && updatable(s)) timer(s, TimerKind.NET_SETTLE, timings.networkSettle)
             is Msg.UpdateSent -> if (s != null && s.seq == m.seq) onUpdateSent(s, m)
@@ -1308,23 +1315,44 @@ internal class CallMachine(
 
     private fun timer(s: Session, kind: TimerKind, after: Duration) {
         s.timers.remove(kind)?.cancel()
+        // (GC #21795 item 5) Each timer a generation of its own: a message of one cancelled, or replaced by a newer one
+        // of the same kind, is stale even if a timer of its kind is registered again.
+        val gen = ++timerGenNext
+        s.timerGen[kind] = gen
         s.timers[kind] = s.launch {
             delay(after.toMillis())
-            post(Msg.Timer(s.seq, kind))
+            post(Msg.Timer(s.seq, kind, gen))
         }
     }
 
     private fun cancelTimer(s: Session, kind: TimerKind) {
         s.timers.remove(kind)?.cancel()
+        s.timerGen.remove(kind)
+    }
+
+    /** The last timer generation given ([timer]). */
+    private var timerGenNext = 0L
+
+    /** Tests: the generation of the registered timer of kind [kind] (a [TimerKind] name), or null. */
+    internal fun timerGenForTest(kind: String): Long? = session?.timerGen?.get(TimerKind.valueOf(kind))
+
+    /**
+     * Tests: a timer message of kind [kind] with generation [gen] queued as a real one is, so that a test can queue one
+     * just ahead of or behind what cancels it (the order a real dispatcher can make).
+     */
+    internal fun queueTimerForTest(kind: String, gen: Long) {
+        val s = session ?: return
+        post(Msg.Timer(s.seq, TimerKind.valueOf(kind), gen))
     }
 
     @Suppress("CyclomaticComplexMethod") // one branch per timer
-    private fun onTimer(s: Session, kind: TimerKind) {
+    private fun onTimer(s: Session, kind: TimerKind, gen: Long) {
         // A lost glare waits for its winner: only its ring timer still counts (a timer already queued is stale).
         if (s.supersededBy != null && kind != TimerKind.RING_OUT) return
-        // (GC #21354) An update's timer already in the inbox when it was cancelled (the vault's {} just before the
-        // answer's window ended, say) is stale: only one still registered counts.
-        if (kind in UPDATE_TIMERS && kind !in s.timers) return
+        // (GC #21354, #21795 item 5) An update's timer already in the inbox when it was cancelled (the vault's {} just
+        // before the answer's window ended, say), or replaced by a newer one of its kind, is stale: only the registered
+        // generation counts.
+        if (kind in UPDATE_TIMERS && (kind !in s.timers || s.timerGen[kind] != gen)) return
         when (kind) {
             TimerKind.RING_OUT -> ringOutOver(s)
             // Nothing is sent: the missed call is recorded by this member's vault when the caller's timeout arrives.
@@ -1449,8 +1477,10 @@ internal class CallMachine(
         // network only.
         val video = s.videoWanted && !s.dropPending
         s.ownUpdateMedia = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
+        // (GC #21795 item 2) A restart stays owed until a restart offer is answered and applied (onUpdateApplied): a
+        // resend after busy, a stale seq or a lost glare is a restart too.
         val restart = s.restartIce
-        s.restartIce = false
+        s.ownUpdateRestart = restart
         s.lane.trySend {
             val made = try {
                 Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(restart, video))
@@ -1614,11 +1644,13 @@ internal class CallMachine(
             s.reAddAfterDrop = false
             changeFailuresFlow.update { it + 1 }
         }
-        // At most [MAX_DROP_RETRIES] times: after that the drop stays pending, carried by the next update whatever it is.
-        if (!s.dropPending || s.dropRetries >= MAX_DROP_RETRIES) return
+        // (The lead's ruling GC #21795 item 3) Tried again while it is pending: 30 s, doubling, at most DROP_RETRY_MAX
+        // between tries, with no count (the vault's cap of offers bounds them).
+        if (!s.dropPending) return
+        val wait = timings.updateBusyRetry.multipliedBy(1L shl s.dropRetries.coerceAtMost(DROP_BACKOFF_STEPS))
         s.dropRetries++
         // Its own timer, which holds nothing back: an ICE restart meanwhile carries the drop itself (it offers audio).
-        timer(s, TimerKind.DROP_RETRY, timings.updateBusyRetry)
+        timer(s, TimerKind.DROP_RETRY, minOf(wait, DROP_RETRY_MAX))
     }
 
     /**
@@ -1839,6 +1871,10 @@ internal class CallMachine(
             if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
             s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
             if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
+            if (s.answeringOfferMedia == CallWire.MEDIA_AUDIO && s.answerMedia == CallWire.MEDIA_AUDIO) {
+                dropApplied(s) // the other side's audio offer, answered and applied: both sides agree on audio
+                updateWork(s) // a re-add held back goes
+            }
             publish(s)
         }
         updateAnswerDone(s)
@@ -1874,6 +1910,10 @@ internal class CallMachine(
             return
         }
         // Answered and applied (counted as accepted when the answer came: onUpdateAnswer).
+        if (s.ownUpdateRestart) {
+            s.restartIce = false // the restart went through
+            s.ownUpdateRestart = false
+        }
         s.ownUpdate = null
         s.ownUpdateOpen = false
         s.ownUpdateAnswered = false
@@ -1882,27 +1922,15 @@ internal class CallMachine(
         // The member's change is done only when this offer carried it (an ICE restart in flight when they asked is not it:
         // their change is still owed); the other side's no to it is an answer too, not a failure.
         val carried = s.ownUpdateMedia == wantedMedia(s)
+        // (GC #21795 item 4) The change this offer carried is done first, so that a re-add the drop held back starts
+        // as a change of its own (counted if it fails).
+        if (carried) changeDone(s)
         // A drop the member made meanwhile wins: its offer is owed.
         val hadVideo = s.videoOn
         s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
-        if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
-            s.dropPending = false
-            s.dropRetries = 0
-            cancelTimer(s, TimerKind.DROP_RETRY)
-            if (s.reAddAfterDrop) {
-                // The member asked for video again while the drop was out: it goes now.
-                s.reAddAfterDrop = false
-                s.videoWanted = true
-                s.memberChange = true
-                s.memberChangeCounted = false
-                s.updateOwed = true
-                // The camera starts when the answer has video ([applyCamera]).
-                s.cameraChoice = true
-            }
-        }
+        if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) dropApplied(s)
         // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
         if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_AUDIO) videoTurnedDown(s, hadVideo, carried)
-        if (carried) changeDone(s)
         publish(s)
         updateWork(s)
     }
@@ -1917,7 +1945,7 @@ internal class CallMachine(
     private fun videoTurnedDown(s: Session, hadVideo: Boolean, carried: Boolean) {
         when {
             hadVideo -> noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
-            carried && s.memberChange && s.videoWanted && !s.dropPending -> noticesFlow.tryEmit(CallNotice.KEPT_VOICE_ONLY)
+            carried && s.videoWanted && !s.dropPending -> noticesFlow.tryEmit(CallNotice.KEPT_VOICE_ONLY)
         }
         s.videoWanted = false
     }
@@ -1936,6 +1964,8 @@ internal class CallMachine(
         if (!updatable(s) || on && !engine.video) return
         if (on) {
             if (s.videoOn && !s.dropPending) return
+            // (GC #21795 nit) Video already asked for and on its way: a second tap sends nothing more.
+            if (s.videoWanted && !s.dropPending && !s.reAddAfterDrop) return
             if (s.dropPending) {
                 // (The lead's ruling on #474) With the drop's audio offer still out, the add goes once it is applied;
                 // with no drop in flight (it failed and waits for its retry), it is refused as an ordinary failure,
@@ -1957,6 +1987,11 @@ internal class CallMachine(
             s.cameraChoice = true
             publish(s) // "Asking {First} to turn on video…"
         } else {
+            // (GC #21795 item 4) A drop again while the drop's offer is out: the re-add asked for meanwhile is cancelled.
+            if (s.reAddAfterDrop) {
+                s.reAddAfterDrop = false
+                return
+            }
             if (!s.videoOn && !s.videoWanted) return
             // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
             s.dropPending = true
@@ -1994,6 +2029,26 @@ internal class CallMachine(
     /** The member's change went through. */
     private fun changeDone(s: Session) {
         s.memberChange = false
+    }
+
+    /**
+     * Both sides now agree on audio: an offer with media audio answered and applied, this device's own (GC #21537 item 1)
+     * or the other side's (the lead's ruling GC #21795 item 3). A pending drop ends; a re-add the member asked for while it
+     * was out goes now, as a change of its own.
+     */
+    private fun dropApplied(s: Session) {
+        if (!s.dropPending && !s.reAddAfterDrop) return
+        s.dropPending = false
+        s.dropRetries = 0
+        cancelTimer(s, TimerKind.DROP_RETRY)
+        if (s.reAddAfterDrop) {
+            s.reAddAfterDrop = false
+            s.videoWanted = true
+            s.memberChange = true
+            s.memberChangeCounted = false
+            s.updateOwed = true
+            s.cameraChoice = true // the camera starts once the answer has video ([applyCamera])
+        }
     }
 
     /** An own offer failed (rolled back): a member's change is counted once; adding video then ends, a drop stays pending. */
@@ -2196,7 +2251,11 @@ internal class CallMachine(
         )
 
         /** (C4) A failed drop is tried again at most this many times (chosen; not in the spec). */
-        const val MAX_DROP_RETRIES = 5
+        /** The longest wait between a pending drop's tries (GC #21795 item 3). */
+        val DROP_RETRY_MAX: Duration = Duration.ofMinutes(10)
+
+        /** Doublings past which the wait is DROP_RETRY_MAX anyway (30 s x 2^5 > 10 min). */
+        const val DROP_BACKOFF_STEPS = 5
 
         /** (C4) Notices kept for a screen that is a moment late to read them. */
         const val NOTICES_BUFFER = 4

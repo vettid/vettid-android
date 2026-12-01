@@ -158,8 +158,9 @@ class VaultCallSignallingTest {
         chosen: MediaSuite = s1,
         offered: List<Int> = listOf(1),
         parties: CallWire.Parties? = null,
+        media: String = "audio",
     ) = IncomingCall(
-        CALL_ID, connectionId, "audio", "v=0\r\n", T0.plusSeconds(45), Duration.ofSeconds(45),
+        CALL_ID, connectionId, media, "v=0\r\n", T0.plusSeconds(45), Duration.ofSeconds(45),
         CallWire.IceConfig(CALL_ID, T0.plusSeconds(600), emptyList()), CallMedia.Negotiated(chosen, offered), ByteArray(1216), parties,
     )
 
@@ -891,6 +892,24 @@ class VaultCallSignallingTest {
         runCurrent()
         gateway.answerKeys = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
         assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.answer(CALL_ID, "v=0", listOf(s1)) } }
+    }
+
+    /** (GC #21795 item 6, I7) A video call's media reaches the machine with its offer. */
+    @Test
+    fun aVideoOffersMediaReachesTheMachine() = runTest {
+        signalling()
+        gateway.incoming = { incomingCall(media = "video") }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        assertEquals("video", out.filterIsInstance<SignalEvent.Offer>().single().media)
+    }
+
+    /** (GC #21795 item 6, K04b/K05) MediaKeys.wipe zeroes the video keys too. */
+    @Test
+    fun mediaKeysWipeTheVideoKeys() {
+        val k = MediaKeys(s1, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
+        k.wipe()
+        for (b in listOf(k.send, k.receive, k.sendVideo, k.receiveVideo)) assertTrue(b.all { it == 0.toByte() })
     }
 }
 

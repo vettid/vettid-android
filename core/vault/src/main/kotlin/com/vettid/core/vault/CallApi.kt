@@ -166,18 +166,27 @@ class CallKeys @MadeByCallApi constructor(
          * before it wipes `k_call`) video's, and wipes it.
          */
         @OptIn(MadeByCallApi::class)
-        fun derive(kCall: ByteArray, n: CallMedia.Negotiated, callId: String, caller: Boolean): CallKeys = try {
-            val fromCaller = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId)
-            val fromCallee = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId)
-            val videoFromCaller = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId)
-            val videoFromCallee = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId)
-            if (caller) {
-                CallKeys(n.chosen, fromCaller, fromCallee, videoFromCaller, videoFromCallee)
-            } else {
-                CallKeys(n.chosen, fromCallee, fromCaller, videoFromCallee, videoFromCaller)
+        fun derive(kCall: ByteArray, n: CallMedia.Negotiated, callId: String, caller: Boolean): CallKeys {
+            // (GC #21795) Whatever fails, every key made so far is wiped with k_call: none outlives a failed derive.
+            val made = mutableListOf<ByteArray>()
+            fun keep(k: ByteArray) = k.also { made += it }
+            var done = false
+            try {
+                val fromCaller = keep(CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId))
+                val fromCallee = keep(CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId))
+                val videoFromCaller = keep(CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId))
+                val videoFromCallee = keep(CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId))
+                val keys = if (caller) {
+                    CallKeys(n.chosen, fromCaller, fromCallee, videoFromCaller, videoFromCallee)
+                } else {
+                    CallKeys(n.chosen, fromCallee, fromCaller, videoFromCallee, videoFromCaller)
+                }
+                done = true
+                return keys
+            } finally {
+                Bytes.wipe(kCall)
+                if (!done) made.forEach { it.fill(0) }
             }
-        } finally {
-            Bytes.wipe(kCall)
         }
     }
 }
