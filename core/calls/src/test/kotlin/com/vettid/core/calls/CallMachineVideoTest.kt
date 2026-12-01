@@ -938,7 +938,8 @@ class CallMachineVideoTest {
         runCurrent()
         assertFalse("dropped", live(m).video)
         advanceTimeBy(5_000)
-        assertTrue("the drop's audio offer goes: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(") && it.endsWith("audio)") })
+        val audioOffer = updatesSent().any { it.startsWith("updateOffer(") && it.endsWith("audio)") }
+        assertTrue("the drop's audio offer goes: ${updatesSent()}", audioOffer)
     }
 
     /** (F11.2) A lost glare answered with video: the owed resend failing is not "couldn't change the call", the wish is met. */
