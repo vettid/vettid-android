@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,8 +86,9 @@ import kotlinx.serialization.Serializable
 data object ApprovalsRoute
 
 /**
- * One approval, by its [Approval.key]. [swapped]: the shell opened it in place of a request screen whose answer it waited for
- * (a held tap, ApprovalOpener), so it settles a second first (owner decision a, GC #20745); any other opening is live at once.
+ * One approval, by its [Approval.key]. [swapped]: the shell opened it after a wait, so it settles a second first: in place of a
+ * request screen whose answer it waited for (a held tap, ApprovalOpener; owner decision a, GC #20745), or once the app lock or
+ * the daily check it waited for lifted (owner decision b, GC #21519). Any other opening is live at once.
  */
 @Serializable
 data class ApprovalDetailRoute(val key: String, val swapped: Boolean = false) {
@@ -126,6 +128,24 @@ object ApprovalsDeciding {
 
     /** A screen of [key] begins ([on]) or stops showing its answer's outcome. */
     fun outcomeShown(key: String, on: Boolean) = shown.update { it.bump(key, if (on) +1 else -1) }
+
+    private val random = java.security.SecureRandom()
+    private val epochFlow = MutableStateFlow(random.nextLong())
+
+    /**
+     * (owner decision GC #21550, 2) Changes each time a cover comes up over the shell: the app lock, the vault's unlock,
+     * the daily check. A request screen keeps the value it was opened under (saved with it, so a screen restored after
+     * the lock still has it); when they differ, a cover came up since, and the screen settles before its decisions go
+     * live. Random, so that no value repeats after a process restart.
+     */
+    val coverEpoch: StateFlow<Long> = epochFlow.asStateFlow()
+
+    /** A cover is coming up (the app calls it as the lock engages, the vault's unlock shows, or the daily check covers). */
+    fun coverUp() {
+        var next = random.nextLong()
+        while (next == epochFlow.value) next = random.nextLong()
+        epochFlow.value = next
+    }
 
     private fun Map<String, Int>.bump(key: String, by: Int): Map<String, Int> {
         val n = (this[key] ?: 0) + by
@@ -172,8 +192,9 @@ fun NavGraphBuilder.approvalsDestination(
         }
         // The share items this composition shows: a tap decides these, not a question a later batch changed (§10.12).
         val shown = (state.approval as? Approval.ShareDecision)?.items?.map { it.itemId }
-        // (owner decisions a, GC #20668 and #20745) Opened by a held tap in place of a screen whose answer settled, for a second
-        // no decision is taken, so a tap meant for that screen cannot land on this one. Any other opening is live at once.
+        // (owner decisions GC #20668, #20745, #21519) Opened by a tap that waited (for a screen whose answer settled, or for the app
+        // lock or daily check to lift), for a second no decision is taken, so a tap meant for what was there cannot land on this
+        // one. Any other opening is live at once.
         val settled by rememberDecisionSettled(swapped = entry.toRoute<ApprovalDetailRoute>().swapped)
         ApprovalDetailScreen(
             shownWhile(state, settled),
@@ -1395,18 +1416,23 @@ private fun kindText(kind: String): String = stringResource(
     },
 )
 
-/** (owner decisions a, GC #20668 and #20745) How long a request screen a held tap swapped in takes no decision. */
+/** (owner decisions GC #20668, #20745, #21519) How long a request screen opened after a tap's wait takes no decision. */
 const val DECISION_SETTLE_MS = 1_000L
 
 /**
- * For a screen not [swapped] in by a held tap, true at once (GC #20745). Otherwise true once the screen has been in front for
+ * For a screen not [swapped] in after a tap's wait, true at once (GC #20745, #21519). Otherwise true once the screen has been in front for
  * [DECISION_SETTLE_MS]: its destination resumed and the app visible (the entry's lifecycle),
  * and not under the daily check's cover. Each time it leaves the front the second starts again, so a held tap that opened it in the
  * background, or behind the check, does not let it settle unseen.
  */
 @androidx.compose.runtime.Composable
 internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.runtime.State<Boolean> {
-    if (!swapped) return androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    // (GC #21550, 2) A cover that came up since this screen opened (the app lock, the vault's unlock, the daily check) arms
+    // the second too, swapped or not, from the first frame after it; a screen opened since, not swapped, is live at once.
+    // The value it opened under is saved with it: a screen restored after the lock compares against its own.
+    val epoch by ApprovalsDeciding.coverEpoch.collectAsState()
+    val epochAtOpen = androidx.compose.runtime.saveable.rememberSaveable { ApprovalsDeciding.coverEpoch.value }
+    val armed = swapped || epoch != epochAtOpen
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()
@@ -1415,7 +1441,8 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
     val front = androidx.compose.runtime.rememberUpdatedState(inFront)
-    androidx.compose.runtime.LaunchedEffect(inFront) {
+    val armedNow = androidx.compose.runtime.rememberUpdatedState(armed)
+    androidx.compose.runtime.LaunchedEffect(inFront, epoch) {
         settled.value = false
         if (inFront) {
             kotlinx.coroutines.delay(DECISION_SETTLE_MS)
@@ -1423,7 +1450,9 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         }
     }
     // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
-    return androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { settled.value && front.value } }
+    return androidx.compose.runtime.remember {
+        androidx.compose.runtime.derivedStateOf { !armedNow.value || settled.value && front.value }
+    }
 }
 
 /**
