@@ -1564,6 +1564,7 @@ internal class CallMachine(
         }
     }
 
+    @Suppress("ReturnCount") // already answered, open, and an own offer failing its own check
     private fun onUpdateSent(s: Session, m: Msg.UpdateSent) {
         // Answered already: the other side has the offer, so its vault accepted it; a late window or error changes nothing.
         if (s.ownUpdate != m.update || s.ownUpdateAnswered) return
@@ -1626,8 +1627,9 @@ internal class CallMachine(
     }
 
     /**
-     * (#21537 item 1) A drop stays pending until an audio offer is answered and applied: after a failure it is tried again
-     * after [CallTimings.updateBusyRetry] (the vault's rate cap bounds it), the camera off meanwhile.
+     * (#21537 item 1; the lead's ruling GC #21795 item 3) A drop stays pending until an audio offer is answered and applied:
+     * after a failure it is tried again after [CallTimings.updateBusyRetry], doubling to [DROP_RETRY_MAX] between tries,
+     * with no count (the vault's cap of offers bounds them), the camera off meanwhile. A re-add waiting for it is refused.
      */
     private fun retryDrop(s: Session) {
         if (s.reAddAfterDrop) {
@@ -2267,7 +2269,6 @@ internal class CallMachine(
             TimerKind.DROP_RETRY,
         )
 
-        /** (C4) A failed drop is tried again at most this many times (chosen; not in the spec). */
         /** The longest wait between a pending drop's tries (GC #21795 item 3). */
         val DROP_RETRY_MAX: Duration = Duration.ofMinutes(10)
 

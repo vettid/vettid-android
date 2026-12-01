@@ -227,15 +227,23 @@ internal class VaultCallSignalling(
         gateway.updateAnswer(updatableCall(callId), seq, media, sdp, window)
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
-    private fun handOver(keys: CallKeys): MediaKeys = try {
-        MediaKeys(
-            keys.suite, keys.send(), keys.receive(),
+    private fun handOver(keys: CallKeys): MediaKeys {
+        // The copies made so far are wiped if the hand-over fails (GC #21848 item 6).
+        val made = mutableListOf<ByteArray>()
+        try {
+            val send = keys.send().also { made += it }
+            val receive = keys.receive().also { made += it }
             // Every call has its four keys (CallKeys.derive): none missing is handed over, fail closed.
-            keys.sendVideo() ?: throw CallSecurityException("no video keys"),
-            keys.receiveVideo() ?: throw CallSecurityException("no video keys"),
-        )
-    } finally {
-        keys.destroy()
+            val sendVideo = keys.sendVideo()?.also { made += it }
+            val receiveVideo = keys.receiveVideo()?.also { made += it }
+            if (sendVideo == null || receiveVideo == null) throw CallSecurityException("no video keys")
+            return MediaKeys(keys.suite, send, receive, sendVideo, receiveVideo)
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            made.forEach { it.fill(0) }
+            throw e
+        } finally {
+            keys.destroy()
+        }
     }
 
     /** The vault ended [callId]: its key goes, and if no call here has that id while a start is out, it is remembered. */
