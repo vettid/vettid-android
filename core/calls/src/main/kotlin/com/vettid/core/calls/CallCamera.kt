@@ -33,7 +33,8 @@ internal class CallCamera(
     private var capturer: CameraVideoCapturer? = null
     private var capturing = false
     private var textures: SurfaceTextureHelper? = null
-    private var wanted = true
+    /** The machine's word (off until it says on): an add's offer, a hold or the background never capture. */
+    private var wanted = false
     private var front = true
     private val ticker = Executors.newSingleThreadScheduledExecutor { Thread(it, "vettid-call-black-frames") }
     private var blackFrames: ScheduledFuture<*>? = null
@@ -82,9 +83,24 @@ internal class CallCamera(
         if (active && videoTrack != null && capturer != null) apply()
     }
 
-    fun switch() {
-        front = !front
-        capturer?.switchCamera(null)
+    /**
+     * The other camera, only while capturing (the screen offers it only then; the stack refuses a switch of a camera
+     * that is not running). [done] is told the camera in use once the stack has switched; a failure (one camera, a
+     * switch already going) changes nothing.
+     */
+    fun switch(done: (Boolean) -> Unit) {
+        val cam = capturer ?: return
+        if (!capturing) return
+        cam.switchCamera(
+            object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
+                    front = isFrontCamera
+                    done(isFrontCamera)
+                }
+
+                override fun onCameraSwitchError(errorDescription: String?) = Unit
+            },
+        )
     }
 
     /**

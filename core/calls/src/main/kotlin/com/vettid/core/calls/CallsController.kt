@@ -158,8 +158,11 @@ enum class CameraUse {
     ACCEPT,
 }
 
-/** (C4) A use of the camera that waits for its permission; [call] is the connection a video call goes to. */
-data class CameraRequest(val use: CameraUse, val call: String? = null)
+/**
+ * (C4) A use of the camera that waits for its permission; [call] is the connection a video call goes to, [callId] the
+ * live call an answer, add or accept is for (a prompt answered after that call has gone does nothing to the next).
+ */
+data class CameraRequest(val use: CameraUse, val call: String? = null, val callId: String? = null)
 
 /**
  * What is known beyond one call, for the diagnostics view and the phone tests: counts, and the call ids of skipped
@@ -504,19 +507,23 @@ class CallsController(
     fun answer(withVideo: Boolean = false) {
         when {
             !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo))
-            withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER))
+            withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER, callId = liveCallId()))
             else -> machine.answer(withVideo)
         }
     }
 
     /** (C4) "Video" ([on]) or "Voice only". Adding asks for the camera first if it is needed; dropping takes effect at once. */
     fun setVideo(on: Boolean) {
-        if (on && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ADD)) else machine.setVideo(on)
+        if (on && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ADD, callId = liveCallId())) else machine.setVideo(on)
     }
 
     /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer; turning on asks for the camera first. */
     fun answerVideoOffer(accept: Boolean) {
-        if (accept && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT)) else machine.answerVideoOffer(accept)
+        if (accept && !cameraGranted()) {
+            cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT, callId = liveCallId()))
+        } else {
+            machine.answerVideoOffer(accept)
+        }
     }
 
     /** (C4) "Camera": the member's own camera on or off, with no update (black frames while off). */
@@ -533,14 +540,23 @@ class CallsController(
      */
     fun cameraAnswered(request: CameraRequest, granted: Boolean) {
         val camera = granted && cameraGranted()
+        val live = machine.state.value as? CallState.Live
+        // A request for a live call that has gone (or been replaced) does nothing; a call to place needs calls open.
+        val stillThere = when (request.use) {
+            CameraUse.CALL -> request.call != null && availabilityFlow.value == CallAvailability.READY
+            else -> live != null && live.callId != null && live.callId == request.callId
+        }
+        if (!stillThere) return
         if (!camera) noticeFlow.tryEmit(CallNotice.CAMERA_REFUSED)
         when (request.use) {
-            CameraUse.CALL -> request.call?.let { if (availabilityFlow.value == CallAvailability.READY) machine.call(it, video = camera) }
+            CameraUse.CALL -> machine.call(checkNotNull(request.call), video = camera)
             CameraUse.ANSWER -> machine.answer(withVideo = camera)
             CameraUse.ADD -> if (camera) machine.setVideo(true)
             CameraUse.ACCEPT -> machine.answerVideoOffer(camera)
         }
     }
+
+    private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId
 
 
     fun decline() = machine.decline()

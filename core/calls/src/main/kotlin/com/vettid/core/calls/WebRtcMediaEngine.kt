@@ -781,7 +781,7 @@ class WebRtcMediaEngine private constructor(
         camera.setWanted(on, active = connection?.let(::liveVideo) != null)
     }
 
-    override fun switchCamera() = onWorker { camera.switch() }
+    override fun switchCamera() = onWorker { camera.switch { front -> channel.trySend(MediaEvent.Camera(front)) } }
 
     /** Offers Opus alone: nothing else can be negotiated. */
     private fun opusOnly(t: RtpTransceiver) {

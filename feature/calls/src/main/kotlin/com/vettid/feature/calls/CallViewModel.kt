@@ -77,7 +77,8 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
         viewModelScope.launch {
             calls.state.collect { call ->
                 cameraPrompt.value?.let { r -> if (!cameraStillWanted(r, call)) cameraPrompt.value = null }
-                if (call is CallState.Idle) notice.value = null
+                // A line is about the call it came in: it goes when that call does.
+                if (call !is CallState.Live) notice.value = null
             }
         }
         // (C4) Each line is shown for a while, the newest replacing the one before.
@@ -140,6 +141,8 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
          */
         fun cameraStillWanted(request: CameraRequest, call: CallState): Boolean {
             val live = call as? CallState.Live
+            // A request for a live call holds only for that call.
+            if (request.use != CameraUse.CALL && (live == null || live.callId != request.callId)) return false
             return when (request.use) {
                 CameraUse.CALL -> true
                 CameraUse.ANSWER -> live?.phase == CallPhase.INCOMING

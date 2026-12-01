@@ -101,7 +101,8 @@ class CallScreenVideoTest {
         for (tag in listOf("call_mute", "call_camera_toggle", "call_switch_camera", "call_voice_only", "call_hang_up")) {
             rule.onNodeWithTag(tag).performClick()
         }
-        assertEquals(listOf("mute", "camera", "switch", "voice", "end"), taps)
+        // The camera is not running: Switch camera is off.
+        assertEquals(listOf("mute", "camera", "voice", "end"), taps)
         // The camera off: no self-view, and the button says so.
         assertEquals(0, rule.onAllNodesWithTagCount("call_video_self"))
         rule.onNodeWithTag("call_camera_toggle").assertContentDescription("Camera, off")
@@ -133,6 +134,22 @@ class CallScreenVideoTest {
         s = state(live(asking = true))
         rule.waitForIdle()
         rule.onNodeWithText("to turn on video…", substring = true).assertExists()
+    }
+
+    /** (The review) The self-view and Switch camera only while the camera runs. */
+    @Test
+    fun theSelfViewAndTheSwitchFollowTheRunningCamera() {
+        var s by mutableStateOf(state(live(video = true).copy(cameraRunning = false)))
+        var switched = 0
+        rule.setContent { CallScreen(s, CallActions({}, {}, {}, {}, {}, {}, onSwitchCamera = { switched++ }), now = { t0 }) }
+        assertEquals(0, rule.onAllNodesWithTagCount("call_video_self"))
+        rule.onNodeWithTag("call_switch_camera").performClick()
+        assertEquals(0, switched)
+        s = state(live(video = true).copy(cameraRunning = true))
+        rule.waitForIdle()
+        assertEquals(1, rule.onAllNodesWithTagCount("call_video_self"))
+        rule.onNodeWithTag("call_switch_camera").performClick()
+        assertEquals(1, switched)
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagCount(tag: String) =

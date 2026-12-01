@@ -2090,5 +2090,28 @@ class CallsControllerTest {
         assertTrue(asked.isEmpty())
         assertTrue((videoEngines.created.single() as FakeEngine).videoCalls.none { it == "answer(accept)" })
     }
+
+    /** (The review) An answer's camera prompt answered after its call has gone does nothing, and says nothing. */
+    @Test
+    fun aCameraAnswerForACallThatHasGoneDoesNothing() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.ANSWER, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = false)
+        c.cameraAnswered(CameraRequest(CameraUse.ACCEPT, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = true)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        assertEquals(CallState.Idle, c.state.value)
+        // A call to place while calls are closed: nothing placed, nothing said.
+        vault.unlocked.value = false
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-1"), granted = false)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        assertTrue(videoEngines.created.isEmpty())
+    }
 }
 

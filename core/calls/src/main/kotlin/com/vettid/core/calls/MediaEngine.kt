@@ -45,6 +45,9 @@ sealed interface MediaEvent {
 
     /** The engine cannot go on ([what] is for diagnostics; never key material, never an address). */
     data class Failed(val what: String) : MediaEvent
+
+    /** (C4) The camera in use after a switch: the front one or not. */
+    data class Camera(val front: Boolean) : MediaEvent
 }
 
 /**

@@ -205,4 +205,15 @@ class CallTextsTest {
         assertTrue(ok(use.getValue(com.vettid.core.calls.CameraUse.ACCEPT), live(CallPhase.ACTIVE, asked = true)))
         assertFalse("the offer timed out", ok(use.getValue(com.vettid.core.calls.CameraUse.ACCEPT), live(CallPhase.ACTIVE)))
     }
+
+    /** (C4, the review) A camera prompt holds only for the call it was for, never for the next one. */
+    @Test
+    fun aCameraPromptIsForItsOwnCall() {
+        val a = CallState.Live("c1", CallDirection.INCOMING, CallPhase.INCOMING, callId = "A")
+        val b = CallState.Live("c1", CallDirection.INCOMING, CallPhase.INCOMING, callId = "B")
+        val answerA = com.vettid.core.calls.CameraRequest(com.vettid.core.calls.CameraUse.ANSWER, callId = "A")
+        assertTrue(CallViewModel.cameraStillWanted(answerA, a))
+        assertFalse("another call rings now", CallViewModel.cameraStillWanted(answerA, b))
+    }
 }
+

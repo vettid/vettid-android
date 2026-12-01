@@ -111,8 +111,19 @@ internal class CallMachine(
     /** (C4) The app is in the background: a camera turned on meanwhile waits for its return. */
     private var inBackground = false
 
-    /** (C4) The camera runs: the member's choice, and the app not in the background. */
-    private fun cameraWanted(s: Session) = s.cameraChoice && !inBackground
+    /**
+     * (C4, review of part 4) The camera as it should be now, decided here alone: on only while the call has video, the
+     * member's choice is on, the decrypt hold is over and the app is in front. Told to the engine only when it changes;
+     * the engine's camera is off until then (so an add's offer, the wait for the answer, a hold or the background
+     * never capture).
+     */
+    private fun applyCamera(s: Session) {
+        val engine = s.engine ?: return
+        val on = s.videoOn && s.cameraChoice && !s.heldForDecrypt && !inBackground
+        if (s.cameraApplied == on) return
+        s.cameraApplied = on
+        engine.setCameraOn(on)
+    }
     private var session: Session? = null
 
     /** The current session's seq ([NO_SEQ] without one), readable off the loop: a start asks whether its call is still wanted. */
@@ -359,8 +370,11 @@ internal class CallMachine(
         /** (C4) The member's own camera choice while video is on ("Camera"); a new add or accept turns it on. */
         var cameraChoice = true
 
-        /** (C4) The camera in use is the front one (the first). */
+        /** (C4) The camera in use is the front one (the first), as the engine last said. */
         var frontCamera = true
+
+        /** (C4) What the engine was last told of the camera ([applyCamera]); null: nothing yet. */
+        var cameraApplied: Boolean? = null
 
         /** The member wants video (an update offers it unless a drop is pending). */
         var videoWanted = false
@@ -513,19 +527,16 @@ internal class CallMachine(
             is Msg.AnswerVideo -> if (s != null) memberAnswersVideo(s, m.accept)
             is Msg.Camera -> if (s != null && s.videoOn) {
                 s.cameraChoice = m.on
-                if (!s.heldForDecrypt) s.engine?.setCameraOn(cameraWanted(s))
                 publish(s)
             }
-            is Msg.SwitchCamera -> if (s != null && s.videoOn) {
-                s.engine?.switchCamera()
-                s.frontCamera = !s.frontCamera
-                publish(s)
-            }
+            // The camera in use is told back by the engine (MediaEvent.Camera): a switch can fail (one camera, the
+            // camera not running).
+            is Msg.SwitchCamera -> if (s != null && s.videoOn) s.engine?.switchCamera()
             is Msg.Background -> {
                 // The camera stops in the background only (not for a system dialog or the app switcher: #21334), and comes
                 // back with the member's choice; nothing is sent.
                 inBackground = m.background
-                if (s != null && s.videoOn && !s.heldForDecrypt) s.engine?.setCameraOn(cameraWanted(s))
+                if (s != null) publish(s) // the camera with it ([applyCamera]), and the self-view
             }
             is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.packets)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
@@ -842,8 +853,8 @@ internal class CallMachine(
         s.media = offer.media
         s.videoOn = offer.media == CallWire.MEDIA_VIDEO && withVideo && engine.video
         s.videoWanted = s.videoOn
-        // (The pair on #473) The decrypt hold covers the camera too: nothing of it goes until the first frame decrypts.
-        if (s.heldForDecrypt && s.videoOn) engine.setCameraOn(false)
+        // (The pair on #473) The decrypt hold covers the camera too ([applyCamera]): nothing of it goes until the first
+        // frame decrypts; the engine's camera is off until the machine turns it on.
         timer(s, TimerKind.MAX_CALL, timings.maxCall)
         // The callee gathers no address before the member answers (CALLS-PLAN §2 step 6).
         s.lane.trySend {
@@ -1244,10 +1255,13 @@ internal class CallMachine(
                 s.heldForDecrypt = false
                 cancelTimer(s, TimerKind.DECRYPT)
                 s.engine?.setHeld(false)
-                if (s.videoOn) s.engine?.setCameraOn(cameraWanted(s))
                 publish(s) // the screen's wait ends
             }
             is MediaEvent.Failed -> finish(s, CallEnd.FAILED, CallReason.FAILED)
+            is MediaEvent.Camera -> {
+                s.frontCamera = e.front
+                publish(s)
+            }
         }
     }
 
@@ -1826,7 +1840,6 @@ internal class CallMachine(
             if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
             s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
             if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
-            s.engine?.let { if (s.dropPending) it.setCameraOn(false) }
             publish(s)
         }
         updateAnswerDone(s)
@@ -1871,6 +1884,7 @@ internal class CallMachine(
         // their change is still owed); the other side's no to it is an answer too, not a failure.
         val carried = s.ownUpdateMedia == wantedMedia(s)
         // A drop the member made meanwhile wins: its offer is owed.
+        val hadVideo = s.videoOn
         s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
         if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
             s.dropPending = false
@@ -1883,22 +1897,31 @@ internal class CallMachine(
                 s.memberChange = true
                 s.memberChangeCounted = false
                 s.updateOwed = true
+                // The camera starts when the answer has video ([applyCamera]).
                 s.cameraChoice = true
-                s.engine?.setCameraOn(cameraWanted(s))
             }
         }
         // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
-        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_AUDIO) {
-            // ("{First} kept the call voice only.") Only for the member's own ask, not an offer that merely carried video.
-            if (s.videoWanted && !s.dropPending) noticesFlow.tryEmit(CallNotice.KEPT_VOICE_ONLY)
-            s.videoWanted = false
-        }
+        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_AUDIO) videoTurnedDown(s, hadVideo, carried)
         if (carried) changeDone(s)
         publish(s)
         updateWork(s)
     }
 
     // --- (C4) video: the member's changes, the other side's offers to add video, the streams ---
+
+    /**
+     * The other side answered this device's offer with video audio. [hadVideo]: the call had video, so it dropped it
+     * ("{First} switched to a voice call."); else, only for the member's own ask that this offer [carried], "{First}
+     * kept the call voice only." (not for a restart that carried video). The wish ends either way.
+     */
+    private fun videoTurnedDown(s: Session, hadVideo: Boolean, carried: Boolean) {
+        when {
+            hadVideo -> noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
+            carried && s.memberChange && s.videoWanted && !s.dropPending -> noticesFlow.tryEmit(CallNotice.KEPT_VOICE_ONLY)
+        }
+        s.videoWanted = false
+    }
 
     private val changeFailuresFlow = MutableStateFlow(0)
 
@@ -1930,9 +1953,9 @@ internal class CallMachine(
             s.dropRetries = 0
             cancelTimer(s, TimerKind.DROP_RETRY)
             s.videoWanted = true
-            // The member's own choice: the camera on again (a drop turned it off).
+            // The member's own choice: the camera on again (a drop turned it off) once the answer has video
+            // (ANDROID-PLAN 0.1.148: "the camera starts when the answer has video"; [applyCamera]).
             s.cameraChoice = true
-            engine.setCameraOn(cameraWanted(s))
             publish(s) // "Asking {First} to turn on video…"
         } else {
             if (!s.videoOn && !s.videoWanted) return
@@ -1941,8 +1964,7 @@ internal class CallMachine(
             s.dropRetries = 0
             s.videoWanted = false
             s.videoOn = false
-            engine.setCameraOn(false)
-            publish(s)
+            publish(s) // the camera off at once ([applyCamera])
         }
         s.memberChange = true
         s.memberChangeCounted = false
@@ -2006,10 +2028,8 @@ internal class CallMachine(
         s.videoAsk = null
         cancelTimer(s, TimerKind.VIDEO_ASK)
         publish(s)
-        if (accept && !s.dropPending) {
-            s.cameraChoice = true
-            engine.setCameraOn(cameraWanted(s))
-        }
+        // The member's tap: the camera starts with the call's video, once this answer is applied ([applyCamera]).
+        if (accept && !s.dropPending) s.cameraChoice = true
         answerUpdate(s, engine, u, at, acceptVideo = accept)
         updateWork(s)
     }
@@ -2033,6 +2053,7 @@ internal class CallMachine(
     }
 
     private fun publish(s: Session) {
+        applyCamera(s)
         stateFlow.value = CallState.Live(
             s.connectionId, s.direction, s.phase, s.callId, s.muted, s.activeSince, s.reconnecting, s.keysSet, s.formTwo,
             s.heldForDecrypt, video = s.videoOn, videoAsked = s.videoAsk != null,
@@ -2041,6 +2062,7 @@ internal class CallMachine(
             askingVideo = s.videoWanted && !s.videoOn && !s.dropPending && s.phase == CallPhase.ACTIVE,
             cameraOn = s.cameraChoice,
             frontCamera = s.frontCamera,
+            cameraRunning = s.cameraApplied == true,
         )
     }
 

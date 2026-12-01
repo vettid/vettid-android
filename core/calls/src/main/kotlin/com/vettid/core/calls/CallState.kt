@@ -128,6 +128,11 @@ sealed interface CallState {
         val cameraOn: Boolean = true,
         /** (C4) The front camera is in use (the self-view mirrors it). */
         val frontCamera: Boolean = true,
+        /**
+         * (C4) The camera runs now (the call's video, the member's choice, no decrypt hold, the app in front): the
+         * self-view is shown, and Switch camera offered, only then.
+         */
+        val cameraRunning: Boolean = false,
     ) : CallState
 
     /** The last call, until it is dismissed or another begins. */

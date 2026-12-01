@@ -362,10 +362,18 @@ private fun ColumnScope.EndedCall(call: CallState.Ended, name: String, onDismiss
 }
 
 @Composable
-private fun RoundAction(icon: ImageVector, label: String, onClick: () -> Unit, tag: String, destructive: Boolean = false) {
+private fun RoundAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tag: String,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         FilledIconButton(
             onClick = onClick,
+            enabled = enabled,
             modifier = Modifier.size(ACTION_DP.dp).testTag(tag),
             colors = if (destructive) {
                 IconButtonDefaults.filledIconButtonColors(
@@ -546,6 +554,13 @@ private fun VideoCall(
                             call.muted,
                             actions.onMute,
                             tag = "call_mute",
+                            // (C2) As the voice layout: the answering phone's microphone held until the encryption is confirmed.
+                            waiting = if (call.microphoneHeld && !call.muted) stringResource(R.string.calls_microphone_waiting) else null,
+                            reserve = if (call.direction == CallDirection.INCOMING && call.formTwo) {
+                                stringResource(R.string.calls_microphone_waiting)
+                            } else {
+                                null
+                            },
                         )
                         Toggle(
                             Icons.Outlined.Videocam,
@@ -559,6 +574,8 @@ private fun VideoCall(
                         RoundAction(
                             Icons.Outlined.Cameraswitch, stringResource(R.string.calls_switch_camera), actions.onSwitchCamera,
                             tag = "call_switch_camera",
+                            // Only a running camera can be switched.
+                            enabled = call.cameraRunning,
                         )
                     }
                     Spacer(Modifier.height(Spacing.m))
@@ -581,7 +598,8 @@ private fun VideoCall(
                 }
             }
         }
-        if (call.cameraOn) {
+        // The self-view only while the camera runs (not during the decrypt hold, nor when the member turned it off).
+        if (call.cameraRunning) {
             CallPicture(
                 CallVideo.Picture.SELF,
                 mirror = call.frontCamera,
