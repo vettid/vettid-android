@@ -312,5 +312,26 @@ class CallMediaTest {
             assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(c.first, CallWire.MEDIA_AUDIO, videoExisted = c.second) }
         }
     }
+
+    /** (C4, GC #21537) A rejected video section is trimmed to the allowed codecs before it is sent. */
+    @Test
+    fun aRejectedVideoSectionIsTrimmedToTheAllowedCodecs() {
+        val listed = "m=video 0 UDP/TLS/RTP/SAVPF 96 45 98\r\na=mid:1\r\na=inactive\r\n" +
+            "a=rtpmap:96 VP8/90000\r\na=rtcp-fb:96 nack\r\na=rtpmap:45 AV1/90000\r\na=fmtp:45 level-idx=5\r\n" +
+            "a=rtcp-fb:45 nack\r\na=rtpmap:98 VP9/90000\r\n"
+        val trimmed = CallMedia.trimRejectedVideo(audio + listed)
+        assertEquals(audio + "m=video 0 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=inactive\r\na=rtpmap:96 VP8/90000\r\na=rtcp-fb:96 nack\r\n", trimmed)
+        CallMedia.requireSections(trimmed, CallWire.MEDIA_AUDIO, videoExisted = true)
+        // One disallowed codec alone: the format becomes 0, as the stack writes a rejected section.
+        val one = CallMedia.trimRejectedVideo(audio + "m=video 0 UDP/TLS/RTP/SAVPF 98\r\na=mid:1\r\na=rtpmap:98 VP9/90000\r\n")
+        assertEquals(audio + "m=video 0 UDP/TLS/RTP/SAVPF 0\r\na=mid:1\r\n", one)
+        CallMedia.requireSections(one, CallWire.MEDIA_AUDIO, videoExisted = true)
+        // Unchanged: an open section, a rejected one with nothing to drop, no video, and LF endings kept.
+        assertEquals(audio + video, CallMedia.trimRejectedVideo(audio + video))
+        assertEquals(audio + rejected, CallMedia.trimRejectedVideo(audio + rejected))
+        assertEquals(audio, CallMedia.trimRejectedVideo(audio))
+        val lf = (audio + "m=video 0 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 VP9/90000\r\n").replace("\r\n", "\n")
+        assertEquals((audio + "m=video 0 UDP/TLS/RTP/SAVPF 0\r\n").replace("\r\n", "\n"), CallMedia.trimRejectedVideo(lf))
+    }
 }
 

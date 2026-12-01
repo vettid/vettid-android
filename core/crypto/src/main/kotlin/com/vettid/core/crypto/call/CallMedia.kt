@@ -198,6 +198,33 @@ object CallMedia {
         if (!rejected && m.drop(M_LINE_MIN - 1).any { it !in maps }) throw CryptoException.Protocol("sdp: a video format without a codec")
     }
 
+    /**
+     * (C4, the lead's note GC #21537) This device's own SDP before it is sent: a rejected video section (`port 0`) keeps
+     * only the payload types of [VIDEO_CODECS] (with their `a=rtpmap`, `a=fmtp` and `a=rtcp-fb` lines), so that what the
+     * stack lists for a section it rejected never makes the other side refuse the SDP. A payload type with no `a=rtpmap`
+     * stays (the stack's own rejected section has none). With nothing left, the format is `0`, as the stack writes it.
+     * Line endings are kept; anything else is unchanged.
+     */
+    fun trimRejectedVideo(sdp: String): String {
+        val crlf = sdp.contains("\r\n")
+        val all = lines(sdp)
+        val start = all.indexOfFirst { it.startsWith("m=video ") }
+        if (start < 0) return sdp
+        val m = all[start].removePrefix("m=").split(' ')
+        if (m.size < M_LINE_MIN || m[1] != "0") return sdp
+        val end = (start + 1 until all.size).firstOrNull { all[it].startsWith("m=") } ?: all.size
+        val section = all.subList(start, end)
+        val maps = rtpmaps(section)
+        val dropped = maps.filterValues { it !in VIDEO_CODECS }.keys
+        if (dropped.isEmpty()) return sdp
+        val kept = m.drop(M_LINE_MIN - 1).filter { it !in dropped }.ifEmpty { listOf("0") }
+        val head = (m.take(M_LINE_MIN - 1) + kept).joinToString(" ", prefix = "m=")
+        val body = section.drop(1).filterNot { l ->
+            listOf("a=rtpmap:", "a=fmtp:", "a=rtcp-fb:").any { p -> l.startsWith(p) && l.removePrefix(p).substringBefore(' ') in dropped }
+        }
+        return (all.subList(0, start) + head + body + all.subList(end, all.size)).joinToString(if (crlf) "\r\n" else "\n")
+    }
+
     /** The section's payload types: all Opus. */
     private fun requireOpusSection(section: List<String>) {
         val parts = section[0].removePrefix("m=").split(' ')
