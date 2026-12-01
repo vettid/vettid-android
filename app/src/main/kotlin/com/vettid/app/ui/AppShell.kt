@@ -305,14 +305,10 @@ fun AppShell(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val covered = cover.covered
-    // (GC #21550, 2) The shell's first composition (after the app lock, the vault's unlock or the app's start) and the
-    // daily check's end are a cover lifting: a request screen open then settles again.
-    LaunchedEffect(Unit) { ApprovalsDeciding.coverLifted() }
-    var wasCovered by remember { mutableStateOf(false) }
     LaunchedEffect(covered) {
-        if (wasCovered && !covered) ApprovalsDeciding.coverLifted()
-        wasCovered = covered
         if (covered) {
+            // (GC #21550, 2) The daily check comes up: a request screen under it settles once it lifts.
+            ApprovalsDeciding.coverUp()
             focus.clearFocus(force = true)
             keyboard?.hide()
         }
@@ -611,21 +607,20 @@ fun AppShell(
             if (tap != null) tapWait.covered()
             return@LaunchedEffect
         }
-        val waited = tapWait.take()
         val t = tap ?: return@LaunchedEffect
-        shell.tapTaken()
-        when (t) {
-            NotificationOpenInbox.Open.Settings -> navController.navigate(NotificationSettingsRoute) { launchSingleTop = true }
-            // A connection that is gone closes its own page back to where the member was.
-            is NotificationOpenInbox.Open.Connection ->
-                navController.navigate(ConnectionDetailRoute(t.connectionId)) { launchSingleTop = true }
-            is NotificationOpenInbox.Open.Item -> {
-                val target = shell.openItem(t.itemId)?.let { shell.tapTarget(it) }
-                if (target == null || target == FeedTarget.Sheet) {
-                    navController.navigate(NotificationsRoute()) { launchSingleTop = true }
-                } else {
-                    navController.openFeedTarget(target, badges.walletShown, approvalOpener, settle = waited)
-                }
+        val waited = tapWait.take(t)
+        takeTap(t, resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } }, consume = shell::tapTaken) { target ->
+            when (t) {
+                NotificationOpenInbox.Open.Settings -> navController.navigate(NotificationSettingsRoute) { launchSingleTop = true }
+                // A connection that is gone closes its own page back to where the member was.
+                is NotificationOpenInbox.Open.Connection ->
+                    navController.navigate(ConnectionDetailRoute(t.connectionId)) { launchSingleTop = true }
+                is NotificationOpenInbox.Open.Item ->
+                    if (target == null || target == FeedTarget.Sheet) {
+                        navController.navigate(NotificationsRoute()) { launchSingleTop = true }
+                    } else {
+                        navController.openFeedTarget(target, badges.walletShown, approvalOpener, settle = waited)
+                    }
             }
         }
     }
@@ -819,26 +814,6 @@ internal class ApprovalOpener(
             // opening settles first.
             if (stillOpen(key)) open(key, swapped || holding != null || coveredAtTap) else openList()
         }
-    }
-}
-
-/**
- * (GC #21519) Whether a notification tap waited for the app lock: the shell is not composed under the lock, so a tap already
- * waiting the first time its taps are taken (after an unlock, or the app's start) did; one that comes later did not.
- */
-internal class TapWait {
-    private var live = false
-    private var waited = false
-
-    /** A tap is waiting behind a cover the shell can see (the release gate). */
-    fun covered() {
-        waited = true
-    }
-
-    /** True for the first take, and for a take after a cover was seen; each time only once. */
-    fun take(): Boolean = (!live || waited).also {
-        live = true
-        waited = false
     }
 }
 
