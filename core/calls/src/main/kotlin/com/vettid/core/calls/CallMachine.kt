@@ -1223,7 +1223,7 @@ internal class CallMachine(
             is MediaEvent.Connection -> onConnection(s, e.state)
             is MediaEvent.Cryptor -> if (cryptorFailed(s, e)) {
                 finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
-            } else if (e.direction == MediaDirection.RECEIVE && !e.video && e.state == CryptorState.OK && s.heldForDecrypt) {
+            } else if (audioDecrypted(e) && s.heldForDecrypt) {
                 // Audio's first decrypted frame (GC #21779): a video frame does not lift the hold.
                 // The first frame decrypted: the caller holds the same keys. The member's own mute still applies.
                 s.heldForDecrypt = false
@@ -1908,46 +1908,60 @@ internal class CallMachine(
     private fun memberSetsVideo(s: Session, on: Boolean) {
         val engine = s.engine ?: return
         if (!updatable(s) || on && !engine.video) return
-        if (on) {
-            if (s.videoOn && !s.dropPending) return
-            // (GC #21795 nit) Video already asked for and on its way: a second tap sends nothing more.
-            if (s.videoWanted && !s.dropPending && !s.reAddAfterDrop) return
-            if (s.dropPending) {
-                // (The lead's ruling on #474) With the drop's audio offer still out, the add goes once it is applied;
-                // with no drop in flight (it failed and waits for its retry), it is refused as an ordinary failure,
-                // counted once, the drop pending as before. A re-add before the drop is negotiated would make a third
-                // section.
-                if (s.ownUpdate != null && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
-                    s.reAddAfterDrop = true
-                } else {
-                    changeFailuresFlow.update { it + 1 }
-                }
-                return
-            }
-            s.dropPending = false
-            s.dropRetries = 0
-            cancelTimer(s, TimerKind.DROP_RETRY)
-            s.videoWanted = true
-            // The member's own choice: the camera on again (a drop turned it off).
-            s.cameraChoice = true // the camera starts once the answer has video ([applyCamera])
-        } else {
-            // (GC #21795 item 4) A drop again while the drop's offer is out: the re-add asked for meanwhile is cancelled.
-            if (s.reAddAfterDrop) {
-                s.reAddAfterDrop = false
-                return
-            }
-            if (!s.videoOn && !s.videoWanted) return
-            // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
-            s.dropPending = true
-            s.dropRetries = 0
-            s.videoWanted = false
-            s.videoOn = false
-            publish(s)
-        }
+        val changed = if (on) memberAddsVideo(s) else memberDropsVideo(s)
+        if (!changed) return
         s.memberChange = true
         s.memberChangeCounted = false
         s.updateOwed = true
         updateWork(s)
+    }
+
+    /** Audio's receiver decrypted a frame (a video frame is not one, GC #21779). */
+    private fun audioDecrypted(e: MediaEvent.Cryptor): Boolean =
+        e.direction == MediaDirection.RECEIVE && !e.video && e.state == CryptorState.OK
+
+    /** "Video": whether a change is owed now. */
+    @Suppress("ReturnCount") // already on, already asked, and the pending drop's two cases
+    private fun memberAddsVideo(s: Session): Boolean {
+        if (s.videoOn && !s.dropPending) return false
+        // (GC #21795 nit) Video already asked for and on its way: a second tap sends nothing more.
+        if (s.videoWanted && !s.dropPending && !s.reAddAfterDrop) return false
+        if (s.dropPending) {
+            // (The lead's ruling on #474) With the drop's audio offer still out, the add goes once it is applied;
+            // with no drop in flight (it failed and waits for its retry), it is refused as an ordinary failure,
+            // counted once, the drop pending as before. A re-add before the drop is negotiated would make a third
+            // section.
+            if (s.ownUpdate != null && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
+                s.reAddAfterDrop = true
+            } else {
+                changeFailuresFlow.update { it + 1 }
+            }
+            return false
+        }
+        s.dropRetries = 0
+        cancelTimer(s, TimerKind.DROP_RETRY)
+        s.videoWanted = true
+        // The member's own choice: the camera on again (a drop turned it off).
+        s.cameraChoice = true // the camera starts once the answer has video ([applyCamera])
+        return true
+    }
+
+    /** "Voice only": whether a change is owed now. It takes effect here at once (GC #21315). */
+    @Suppress("ReturnCount") // a waiting re-add cancelled, or nothing to drop
+    private fun memberDropsVideo(s: Session): Boolean {
+        // (GC #21795 item 4) A drop again while the drop's offer is out: the re-add asked for meanwhile is cancelled.
+        if (s.reAddAfterDrop) {
+            s.reAddAfterDrop = false
+            return false
+        }
+        if (!s.videoOn && !s.videoWanted) return false
+        // The camera off; the section stops with the offer.
+        s.dropPending = true
+        s.dropRetries = 0
+        s.videoWanted = false
+        s.videoOn = false
+        publish(s)
+        return true
     }
 
     /**

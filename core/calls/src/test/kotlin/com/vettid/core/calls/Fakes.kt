@@ -277,7 +277,7 @@ open class FakeSignalling : CallSignalling {
     /** (C2) As if the vault were C2. */
     var c2 = false
     override val formTwo: Boolean get() = c2
-    var answerResult: () -> MediaKeys = { MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 7 }, ByteArray(32) { 8 }) }
+    var answerResult: () -> MediaKeys = { fourKeys(MediaSuite.AES_128_GCM, 1, 2) }
 
     fun deliver(e: SignalEvent) {
         channel.trySend(e)
@@ -486,3 +486,7 @@ class Exchange {
         }
     }
 }
+
+/** (C4) A call's four keys for a test: audio's [send] and [receive] fills, video's 7 and 8. */
+fun fourKeys(suite: MediaSuite, send: Int, receive: Int) =
+    MediaKeys(suite, ByteArray(32) { send.toByte() }, ByteArray(32) { receive.toByte() }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
