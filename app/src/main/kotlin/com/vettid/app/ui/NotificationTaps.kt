@@ -18,12 +18,22 @@ internal class TapWait {
         waited = true
     }
 
+    /** The shell took a run with no tap and no gate: it is live, and a tap that comes later waited for nothing. */
+    fun seenLive() {
+        live = true
+    }
+
     /**
      * True for the first take, and for a take after a cover was seen; each only once. The same [tap] taken again (its
      * effect restarted before it was consumed) gets the same answer.
      */
     fun take(tap: Any): Boolean {
-        if (tap === last) return lastWaited
+        // The same tap again (its effect restarted): what it waited for still counts, and a gate seen since too.
+        if (tap === last) {
+            lastWaited = lastWaited || waited
+            waited = false
+            return lastWaited
+        }
         lastWaited = !live || waited
         last = tap
         live = true

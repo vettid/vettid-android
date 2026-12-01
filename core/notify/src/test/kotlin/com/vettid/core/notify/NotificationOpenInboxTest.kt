@@ -45,4 +45,19 @@ class NotificationOpenInboxTest {
             assertFalse(it.toString(), NotificationOpenInbox.plausibleId(it))
         }
     }
+
+    /** (#472 round) Taking a tap clears it only if it is still the one waiting: a newer tap stays. */
+    @Test
+    fun takingATapLeavesANewerOne() {
+        val inbox = NotificationOpenInbox()
+        val first = NotificationOpenInbox.Open.Item("i1")
+        val second = NotificationOpenInbox.Open.Item("i2")
+        inbox.offer(first)
+        inbox.offer(second)
+        inbox.consume(first)
+        org.junit.Assert.assertEquals(second, inbox.pending.value)
+        inbox.consume(second)
+        org.junit.Assert.assertNull(inbox.pending.value)
+    }
 }
+

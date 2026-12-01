@@ -607,9 +607,13 @@ fun AppShell(
             if (tap != null) tapWait.covered()
             return@LaunchedEffect
         }
-        val t = tap ?: return@LaunchedEffect
+        // An ungated run with no tap: the shell is live, so a tap that comes later waited for nothing (#472 round).
+        val t = tap ?: run {
+            tapWait.seenLive()
+            return@LaunchedEffect
+        }
         val waited = tapWait.take(t)
-        takeTap(t, resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } }, consume = shell::tapTaken) { target ->
+        takeTap(t, resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } }, consume = { shell.tapTaken(t) }) { target ->
             when (t) {
                 NotificationOpenInbox.Open.Settings -> navController.navigate(NotificationSettingsRoute) { launchSingleTop = true }
                 // A connection that is gone closes its own page back to where the member was.
