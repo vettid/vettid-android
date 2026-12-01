@@ -307,6 +307,9 @@ internal class CallMachine(
         /** Whether [ownUpdate] has been accepted by its vault (open), not only sent. */
         var ownUpdateOpen = false
 
+        /** Whether the other side's answer to [ownUpdate] has come (its vault's own response no longer matters). */
+        var ownUpdateAnswered = false
+
         /** The `seq` of an own offer rolled back: an answer to it that still comes asks for a restoring offer. */
         var rolledBackUpdate: Int? = null
 
@@ -1164,7 +1167,9 @@ internal class CallMachine(
             TimerKind.CONNECT -> if (s.phase == CallPhase.CONNECTING) finish(s, CallEnd.COULD_NOT_CONNECT, CallReason.FAILED)
             TimerKind.DECRYPT -> if (s.heldForDecrypt) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
             TimerKind.ICE_FLUSH -> flush(s)
-            TimerKind.NET_SETTLE, TimerKind.UPDATE_RETRY -> startUpdate(s)
+            TimerKind.NET_SETTLE -> startUpdate(s)
+            // The change refused busy goes again, unless it went meanwhile.
+            TimerKind.UPDATE_RETRY -> if (s.updateOwed) startUpdate(s)
             TimerKind.UPDATE_ROLLBACK -> ownUpdateUnanswered(s)
             TimerKind.UPDATE_ANSWER_WINDOW -> updateAnswerUnanswered(s)
         }
@@ -1240,7 +1245,8 @@ internal class CallMachine(
     @Suppress("ReturnCount") // each reason not to send is its own return
     private fun startUpdate(s: Session) {
         if (!updatable(s)) return
-        if (s.ownUpdate != null || s.answeringUpdate != null) {
+        // Also while a `busy` retry is pending: the change waits for its 30 s.
+        if (s.ownUpdate != null || s.answeringUpdate != null || s.timers[TimerKind.UPDATE_RETRY]?.isActive == true) {
             s.updateOwed = true
             return
         }
@@ -1250,6 +1256,7 @@ internal class CallMachine(
         if (seq > CallWire.MAX_UPDATE_SEQ) return
         s.ownUpdate = seq
         s.ownUpdateOpen = false
+        s.ownUpdateAnswered = false
         s.lane.trySend {
             val made = try {
                 Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(iceRestart = true))
@@ -1284,7 +1291,8 @@ internal class CallMachine(
 
     @Suppress("CyclomaticComplexMethod") // the vault's answers, one branch each
     private fun onUpdateSent(s: Session, m: Msg.UpdateSent) {
-        if (s.ownUpdate != m.update) return
+        // Answered already: the other side has the offer, so its vault accepted it; a late window or error changes nothing.
+        if (s.ownUpdate != m.update || s.ownUpdateAnswered) return
         val window = m.window
         if (window != null) {
             // Open: the offerer rolls back only exp - now + 5 s after receipt (the vault's clock), so a late answer is
@@ -1298,17 +1306,19 @@ internal class CallMachine(
         s.setAsideUpdate = null
         val e = m.error
         val busy = e is VaultOpException && e.code == "busy"
-        // On busy the other side's offer is answered before this device offers anything again.
-        rollBackOwn(s, thenOwed = !busy)
+        val raises = e is VaultOpException && (e.highestSeq() ?: 0) > s.updateHighest
+        // On busy the other side's offer is answered before this device offers anything again; on a stale seq the
+        // count is caught up first.
+        rollBackOwn(s, thenOwed = !busy && !raises)
         when {
             busy -> {
                 // The other side's offer is open at the vault: answered first (glare: the one set aside), then this
                 // device's own change again after 30 s.
-                if (setAside != null && s.answeringUpdate == null) s.engine?.let { answerUpdate(s, it, setAside.first, setAside.second) }
+                s.updateOwed = true
                 timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
-                if (s.updateOwed && s.answeringUpdate == null && s.ownUpdate == null) startUpdate(s)
+                if (setAside != null && s.answeringUpdate == null) s.engine?.let { answerUpdate(s, it, setAside.first, setAside.second) }
             }
-            e is VaultOpException && (e.highestSeq() ?: 0) > s.updateHighest -> {
+            raises -> {
                 // A stale seq: caught up and tried once more at once (only while `highest` raises the count, so this
                 // cannot loop).
                 s.updateHighest = e.highestSeq() ?: 0
@@ -1343,6 +1353,7 @@ internal class CallMachine(
         if (!s.ownUpdateOpen) s.pendingLocal.clear()
         s.ownUpdate = null
         s.ownUpdateOpen = false
+        s.ownUpdateAnswered = false
         s.rolledBackUpdate = seq
         cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
         val engine = s.engine
@@ -1389,7 +1400,14 @@ internal class CallMachine(
                     rollBackOwn(s)
                     return
                 }
+                // The other side has it: its vault accepted it, whatever this device's vault says later. Its
+                // candidates go.
                 cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
+                s.ownUpdateAnswered = true
+                if (!s.ownUpdateOpen) {
+                    s.ownUpdateOpen = true
+                    ownOfferAccepted(s, u.seq)
+                }
                 s.lane.trySend {
                     val ok = try {
                         engine.acceptUpdateAnswer(u.sdp)
@@ -1484,7 +1502,8 @@ internal class CallMachine(
                 val engine = s.engine
                 if (m.ok && engine != null) {
                     // Set only after the vault's {}. If setting it fails, the other side has applied an answer this
-                    // device has not: a restoring offer follows.
+                    // device has not: a restoring offer follows. The window no longer counts.
+                    cancelTimer(s, TimerKind.UPDATE_ANSWER_WINDOW)
                     s.iceMessages = 0 // an accepted offer starts the call's 256 count again
                     s.lane.trySend {
                         val set = runCatching { engine.commitUpdateAnswer() }.isSuccess
@@ -1527,11 +1546,11 @@ internal class CallMachine(
             rollBackOwn(s)
             return
         }
-        // Answered (perhaps before its vault's window was read here): accepted, and its candidates go.
+        // Answered and applied (counted as accepted when the answer came: onUpdateAnswer).
         s.ownUpdate = null
         s.ownUpdateOpen = false
+        s.ownUpdateAnswered = false
         s.setAsideUpdate = null
-        ownOfferAccepted(s, m.update)
         if (s.updateOwed && s.answeringUpdate == null) startUpdate(s)
     }
 

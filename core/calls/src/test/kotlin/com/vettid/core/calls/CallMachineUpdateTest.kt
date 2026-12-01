@@ -286,6 +286,74 @@ class CallMachineUpdateTest {
     }
 
     @Test
+    fun anAcceptanceJustBeforeTheWindowsEndIsStillSetOrRestored() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val answerGate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        val commitGate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateAnswerGate = answerGate
+        engine.commitGate = commitGate
+        engine.onCommitUpdateAnswer = { throw IllegalStateException("setLocalDescription") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        advanceTimeBy(29_000)
+        answerGate.trySend(Unit) // the vault's {} just before the window's end
+        runCurrent()
+        advanceTimeBy(2_000) // the window passes while the answer is being set
+        commitGate.trySend(Unit) // and setting it fails
+        runCurrent()
+        // The other side applied an answer this device could not set: a fresh offer restores the call.
+        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun anAnswerBeforeTheVaultsResponseKeepsTheOfferWhateverTheVaultSaysAfter() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateGate = gate
+        signalling.updateOfferResult = { throw java.io.IOException("no response") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.ice.clear()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(9)))
+        advanceTimeBy(1_000)
+        gate.trySend(Unit) // this device's vault never answered it
+        advanceTimeBy(1_000)
+        assertFalse("not rolled back", engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf(listOf(candidate(9))), signalling.ice)
+        signalling.updateGate = null
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals("updateOffer(2, audio)", updatesSent().last())
+    }
+
+    @Test
+    fun afterBusyAChangeWaitsTheThirtySeconds() = runTest {
+        val m = machine()
+        callerActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateGate = gate
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "busy") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        m.networkChanged() // owed while the first is out
+        advanceTimeBy(2_001)
+        gate.trySend(Unit)
+        runCurrent()
+        signalling.updateGate = null
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals("nothing before the 30 s", listOf("updateOffer(1, audio)"), updatesSent())
+        advanceTimeBy(30_000)
+        assertEquals("one change after them", listOf("updateOffer(1, audio)", "updateOffer(1, audio)"), updatesSent())
+    }
+
+    @Test
     fun aHighestThatRaisesNothingIsNotTriedAgain() = runTest {
         val m = machine()
         callerActive(m)
@@ -340,7 +408,12 @@ class CallMachineUpdateTest {
         val rollback = engine.calls.indexOf("rollbackUpdate")
         assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
         assertTrue(engine.calls.contains("commitUpdateAnswer"))
-        // Then the owed change, above both.
+        // Then the owed change, above both, once the 30 s after busy are over.
+        signalling.updateGate = null
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        advanceTimeBy(29_999)
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)"), updatesSent())
+        advanceTimeBy(2)
         assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 

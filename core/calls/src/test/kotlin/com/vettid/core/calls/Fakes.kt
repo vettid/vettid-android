@@ -143,8 +143,14 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         return "v=0\r\ns=update-answer\r\nm=audio 9 X 111\r\n"
     }
 
+    /** When set, committing an answer waits until the test lets it; [onCommitUpdateAnswer] then runs (throw: it fails). */
+    var commitGate: Channel<Unit>? = null
+    var onCommitUpdateAnswer: () -> Unit = {}
+
     override suspend fun commitUpdateAnswer() {
+        commitGate?.receive()
         calls += "commitUpdateAnswer"
+        onCommitUpdateAnswer()
     }
 
     override suspend fun rollbackUpdate() {

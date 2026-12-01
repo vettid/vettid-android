@@ -305,7 +305,11 @@ class WebRtcMediaEngine private constructor(
         val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
         when (state) {
             PeerConnection.SignalingState.HAVE_LOCAL_OFFER -> setLocal(pc, rollback)
-            PeerConnection.SignalingState.HAVE_REMOTE_OFFER -> setRemote(pc, rollback)
+            PeerConnection.SignalingState.HAVE_REMOTE_OFFER -> {
+                setRemote(pc, rollback)
+                // Candidates of the generation restored, kept while the offer was pending, go now.
+                on { addHeldRemote(pc) }
+            }
             else -> Unit // already stable: nothing to undo
         }
     }
