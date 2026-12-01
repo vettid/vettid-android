@@ -1253,7 +1253,7 @@ internal class CallMachine(
     private fun startUpdate(s: Session) {
         if (!updatable(s)) return
         dropExpiredPeerOffer(s)
-        if (s.ownUpdate != null || s.answeringUpdate != null || s.peerOffer != null || TimerKind.UPDATE_RETRY in s.timers) {
+        if (updateInHand(s)) {
             s.updateOwed = true
             return
         }
@@ -1275,6 +1275,10 @@ internal class CallMachine(
             post(made)
         }
     }
+
+    /** An offer of this device's own, an answer, the other side's offer waiting, or a `busy` retry pending. */
+    private fun updateInHand(s: Session): Boolean =
+        s.ownUpdate != null || s.answeringUpdate != null || s.peerOffer != null || TimerKind.UPDATE_RETRY in s.timers
 
     /**
      * After every step of an update: the other side's pending offer is served first ([servePeerOffer]), then a change
@@ -1408,6 +1412,7 @@ internal class CallMachine(
     }
 
     /** A checked `call.update` from the other device (the signalling has verified it against the call). */
+    @Suppress("ReturnCount") // not updatable, no engine, an answer, an offer already seen
     private fun onUpdate(s: Session, u: ReceivedUpdate) {
         if (!updatable(s)) return
         val engine = s.engine ?: return

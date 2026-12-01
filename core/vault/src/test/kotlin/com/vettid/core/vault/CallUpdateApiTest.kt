@@ -95,9 +95,6 @@ class CallUpdateApiTest {
             "seq absent" to update { it.remove("seq") },
             "an unknown role" to update { it["role"] = JsonPrimitive("restart") },
             "an unknown media" to update { it["media"] = JsonPrimitive("screen") },
-            "a share's ek" to update { it["ek"] = JsonPrimitive("AAAA") },
-            "a suite" to update { it["suite"] = JsonPrimitive(1) },
-            "a confirm" to update { it["confirm"] = JsonPrimitive("AAAA") },
             "an offer without exp" to update { it.remove("exp") },
             "an offer whose now is not before exp" to update { it["now"] = JsonPrimitive(Timestamps.formatMillis(exp)) },
             "another device" to update(device = otherDevice),
@@ -110,7 +107,12 @@ class CallUpdateApiTest {
             },
         )
         for ((why, body) in bad) {
-            assertThrows(why, Exception::class.java) { parseCallUpdate(body, u, pinned) }
+            assertThrows(why, CallMessageException::class.java) { parseCallUpdate(body, u, pinned) }
+        }
+        // None of a share's nine members: an update changes no key.
+        for (member in listOf("ek", "enc", "ek_sig", "enc_sig", "ek_sig2", "suites", "suite", "offered", "confirm")) {
+            val body = update { it[member] = JsonPrimitive("AAAA") }
+            assertThrows(member, CallMessageException::class.java) { parseCallUpdate(body, u, pinned) }
         }
     }
 
@@ -118,7 +120,7 @@ class CallUpdateApiTest {
     fun anUpdateFromTheOtherMemberIsRefusedEvenWithItsOwnKeysPinned() {
         // The member's own vault key, pinned: still not the call's other member.
         val ownPinned = IkFingerprint.format(ownVault.publicKey)
-        assertThrows(Exception::class.java) { parseCallUpdate(update(vault = ownVault), u, ownPinned) }
+        assertThrows(CallMessageException::class.java) { parseCallUpdate(update(vault = ownVault), u, ownPinned) }
     }
 
     @Test

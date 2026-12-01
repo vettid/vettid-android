@@ -820,4 +820,28 @@ class VaultCallSignallingTest {
         runCurrent()
         assertTrue(gateway.asked.isEmpty())
     }
+
+    /** (C4) The caller's call, its answer accepted in form 2, can be updated: the callee's updates pass after their checks. */
+    @Test
+    fun theCallersCallStaysUpdatableAfterItsAnswerIsAccepted() = runTest {
+        val s = signalling(c2 = true, keys = mapOf("conn-1" to ByteArray(32) { 2 }))
+        val parties = CallWire.Parties(ByteArray(32) { 1 }, ByteArray(32) { 2 })
+        val u = com.vettid.core.vault.CallUpdates(CALL_ID, parties, ByteArray(32) { 3 }, caller = true)
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", keys(), u) }
+        gateway.updateIn = { com.vettid.core.vault.ReceivedUpdate(CALL_ID, 1, "answer", "audio", "v=0\r\n", null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        assertTrue(out.toString(), out.any { it is SignalEvent.Answer })
+        out.clear()
+        gateway.asked.clear()
+        gateway.channel.send(CallEvent.Update(message("call.update", """{"call_id":"$CALL_ID"}""")))
+        runCurrent()
+        assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
+        assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+    }
 }
+
