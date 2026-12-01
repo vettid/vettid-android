@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -127,6 +128,17 @@ object ApprovalsDeciding {
 
     /** A screen of [key] begins ([on]) or stops showing its answer's outcome. */
     fun outcomeShown(key: String, on: Boolean) = shown.update { it.bump(key, if (on) +1 else -1) }
+
+    private val liftsFlow = MutableStateFlow(0)
+
+    /**
+     * (owner decision GC #21550, 2) How many times a cover has lifted off the shell: the app lock, the vault's unlock, or
+     * the daily check. A request screen open when one lifts settles again before its decisions go live.
+     */
+    val lifts: StateFlow<Int> = liftsFlow.asStateFlow()
+
+    /** A cover lifted (the shell calls it: its first composition after the lock or the unlock, and the check's end). */
+    fun coverLifted() = liftsFlow.update { it + 1 }
 
     private fun Map<String, Int>.bump(key: String, by: Int): Map<String, Int> {
         val n = (this[key] ?: 0) + by
@@ -1408,7 +1420,11 @@ const val DECISION_SETTLE_MS = 1_000L
  */
 @androidx.compose.runtime.Composable
 internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.runtime.State<Boolean> {
-    if (!swapped) return androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    // (GC #21550, 2) A cover that lifts while this screen is open (the app lock, the vault's unlock, the daily check) arms
+    // the second too, swapped or not; a screen opened since the last lift, not swapped, is live at once.
+    val lifts by ApprovalsDeciding.lifts.collectAsState()
+    val liftsAtOpen = androidx.compose.runtime.remember { ApprovalsDeciding.lifts.value }
+    val armed = swapped || lifts != liftsAtOpen
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()
@@ -1417,7 +1433,8 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
     val front = androidx.compose.runtime.rememberUpdatedState(inFront)
-    androidx.compose.runtime.LaunchedEffect(inFront) {
+    val armedNow = androidx.compose.runtime.rememberUpdatedState(armed)
+    androidx.compose.runtime.LaunchedEffect(inFront, lifts) {
         settled.value = false
         if (inFront) {
             kotlinx.coroutines.delay(DECISION_SETTLE_MS)
@@ -1425,7 +1442,9 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         }
     }
     // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
-    return androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { settled.value && front.value } }
+    return androidx.compose.runtime.remember {
+        androidx.compose.runtime.derivedStateOf { !armedNow.value || settled.value && front.value }
+    }
 }
 
 /**

@@ -305,7 +305,13 @@ fun AppShell(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val covered = cover.covered
+    // (GC #21550, 2) The shell's first composition (after the app lock, the vault's unlock or the app's start) and the
+    // daily check's end are a cover lifting: a request screen open then settles again.
+    LaunchedEffect(Unit) { ApprovalsDeciding.coverLifted() }
+    var wasCovered by remember { mutableStateOf(false) }
     LaunchedEffect(covered) {
+        if (wasCovered && !covered) ApprovalsDeciding.coverLifted()
+        wasCovered = covered
         if (covered) {
             focus.clearFocus(force = true)
             keyboard?.hide()
@@ -595,12 +601,16 @@ fun AppShell(
     // A notification's tap (ANDROID-PLAN 0.1.23): the item, read, then its target (or the list when it has none);
     // the on-phone service's own notification opens Settings → Notifications.
     val tap by shell.tap.collectAsStateWithLifecycle()
-    // (GC #21519) The shell is not composed under the app lock: a tap already waiting when its taps are first taken waited
-    // for the lock to lift (or the vault's unlock, or the app's start: the same cover under the finger), so a request it
-    // opens settles. Taken after the release gate's return: a wait for that gate alone stays live.
+    // (GC #21550, 1) Any tap that had to wait for a screen to go away settles its request. The shell is not composed under
+    // the app lock or the vault's unlock: a tap already waiting at its first take waited for one of them (or the app's
+    // start); a tap that waited for the release gate is marked while the gate is up.
     val tapWait = remember { TapWait() }
     LaunchedEffect(tap, gated) {
-        if (gated) return@LaunchedEffect
+        if (gated) {
+            // (GC #21550, 1) A tap that waits for the release gate settles too, whenever the gate came up.
+            if (tap != null) tapWait.covered()
+            return@LaunchedEffect
+        }
         val waited = tapWait.take()
         val t = tap ?: return@LaunchedEffect
         shell.tapTaken()
@@ -743,9 +753,9 @@ internal class ApprovalOpener(
     private val pending: MutableState<String?> = mutableStateOf(null),
     /** Whether the request is still waiting (listed); a tap that waited opens the Approvals list instead when not. */
     private val stillOpen: (String) -> Boolean = { true },
-    /** (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles. */
+    /** (GC #21519, #21550) Whether the daily check covers the shell or is about to: an opening then settles. */
     private val covered: () -> Boolean = { false },
-    /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there). */
+    /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there); then it settles (GC #21550). */
     private val gated: () -> Boolean = { false },
 ) {
     private var waiting: Job? = null
@@ -785,11 +795,10 @@ internal class ApprovalOpener(
         pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
-        // The daily check only: a wait for the release gate alone stays live (GC #20745; the owner's #21519 names the app lock
-        // and the daily check).
-        val coveredAtTap = covered()
+        // (GC #21550, 1) A wait for the daily check or the release gate settles the request it opens.
+        val coveredAtTap = covered() || gated()
         if (scope == null || (holding == null && !gated())) {
-            nav.openApprovalNow(key, swapped || covered())
+            nav.openApprovalNow(key, swapped || coveredAtTap)
             return
         }
         pending.value = key
@@ -819,9 +828,18 @@ internal class ApprovalOpener(
  */
 internal class TapWait {
     private var live = false
+    private var waited = false
 
-    /** True for the first take only. */
-    fun take(): Boolean = (!live).also { live = true }
+    /** A tap is waiting behind a cover the shell can see (the release gate). */
+    fun covered() {
+        waited = true
+    }
+
+    /** True for the first take, and for a take after a cover was seen; each time only once. */
+    fun take(): Boolean = (!live || waited).also {
+        live = true
+        waited = false
+    }
 }
 
 /** A request's screen in front: its back stack entry and the request it shows. */
@@ -836,10 +854,15 @@ internal fun NavHostController.openApprovalNow(key: String, swapped: Boolean = f
     val front = approvalEntryInFront()
     when {
         front == null -> navigate(ApprovalDetailRoute(key, swapped))
-        // The same request, kept; but one that must settle (its tap waited for a cover, GC #21519) replaces a live one.
-        front.key == key -> if (swapped && !front.swapped) {
-            val replaced = currentBackStackEntry?.destination?.id ?: return
-            navigate(ApprovalDetailRoute(key, true)) { popUpTo(replaced) { inclusive = true } }
+        // The same request, kept; but one that must settle (its tap waited for a cover, GC #21519) replaces a live one,
+        // never one whose answer is on its way, and goes over one that shows its outcome (as for another request).
+        front.key == key -> when {
+            !swapped || front.swapped || ApprovalsDeciding.isHeld(key) -> Unit
+            ApprovalsDeciding.showsOutcome(key) -> navigate(ApprovalDetailRoute(key, true))
+            else -> {
+                val replaced = currentBackStackEntry?.destination?.id ?: return
+                navigate(ApprovalDetailRoute(key, true)) { popUpTo(replaced) { inclusive = true } }
+            }
         }
         // A screen that shows what its answer came to (a failure, a result) stays under the new one: Back shows it.
         ApprovalsDeciding.showsOutcome(front.key) -> navigate(ApprovalDetailRoute(key, swapped))
@@ -850,8 +873,10 @@ internal fun NavHostController.openApprovalNow(key: String, swapped: Boolean = f
     }
 }
 
-/** The screen a notification opens (ANDROID-PLAN 0.1.23, 4); the sheet is the Notifications screen's own. */
-/** [settle]: a request it opens settles first (its tap waited for the app lock to lift: GC #21519). */
+/**
+ * The screen a notification opens (ANDROID-PLAN 0.1.23, 4); the sheet is the Notifications screen's own. [settle]: a
+ * request it opens settles first (its tap waited for a screen to go away, GC #21550).
+ */
 internal fun NavHostController.openFeedTarget(
     t: FeedTarget,
     walletShown: Boolean = false,

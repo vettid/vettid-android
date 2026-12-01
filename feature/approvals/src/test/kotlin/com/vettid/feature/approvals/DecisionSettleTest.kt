@@ -288,4 +288,25 @@ class DecisionSettleTest {
         org.junit.Assert.assertTrue(src.any { it.startsWith("onOpen = { navigate(ApprovalDetailRoute(it, swapped = false)) },") })
         org.junit.Assert.assertEquals("the route is made in one place in the list", 1, src.count { "ApprovalDetailRoute(it" in it })
     }
+
+    /**
+     * (owner decision GC #21550, 2) A request open when a cover lifts (the app lock, the vault's unlock, the daily check)
+     * settles before its decisions go live, opened from the list or not; one opened since, without a swap, is live.
+     */
+    @Test
+    fun aLiveScreenSettlesAgainWhenACoverLifts() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        ApprovalsDeciding.coverLifted()
+        rule.mainClock.advanceTimeBy(100)
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS)
+        rule.onNodeWithText("settled").assertExists()
+    }
 }
+
