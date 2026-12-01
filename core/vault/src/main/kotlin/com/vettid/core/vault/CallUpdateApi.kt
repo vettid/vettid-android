@@ -91,7 +91,7 @@ private suspend fun VaultApi.sendUpdate(
 ): JsonObject {
     checkSeq(seq)
     checkMedia(media)
-    checkUpdateSdp(sdp)
+    checkUpdateSdp(sdp, media)
     val mu = checked("update transcript") { CallWire.updateMessage(signedRole(role), u.callId, seq.toLong(), media, u.parties) }
     return device.opOnceRetried(
         "call.update",
@@ -184,7 +184,7 @@ internal fun parseCallUpdate(o: JsonObject, u: CallUpdates, pinnedFingerprint: S
     val media = o.need("media")
     checkMedia(media)
     if (UPDATE_FORBIDDEN.any { o.containsKey(it) }) throw CallMessageException("an update carries a share")
-    val sdp = updateSdpOf(o)
+    val sdp = updateSdpOf(o, media)
     checked("update signature") {
         val peerIk = peerIkOf(o, pinnedFingerprint)
         if (!Bytes.constantTimeEquals(peerIk, u.peerIk)) throw CallMessageException("update from another member")
