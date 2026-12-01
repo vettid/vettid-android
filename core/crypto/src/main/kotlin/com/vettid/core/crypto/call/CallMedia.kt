@@ -155,6 +155,73 @@ object CallMedia {
         if (payloads.any { it !in opus }) throw CryptoException.Protocol("sdp: a codec other than Opus")
     }
 
+    /**
+     * (C4, VAULT-MESSAGING 0.98.0 "Sections") Checks an offer's or answer's sections against the signed [media]
+     * (`audio` or `video`), so that no media the frame encryption is not prepared for reaches the stack:
+     * - an audio section first, every payload type on it Opus;
+     * - at most one video section, second, every payload type on it VP8, H.264, or the stack's `rtx`, `red`, `ulpfec`
+     *   (`flexfec-03` is never set: the lead's ruling, GC #21242). A rejected one (`port 0`) may list payload types
+     *   with no `a=rtpmap`, as the stack writes it; any `a=rtpmap` it has must still be one of those (GC #21286);
+     * - with `media: "audio"` a video section is `port 0`; with `media: "video"` it is there and open;
+     * - [videoExisted]: once a call has had a video section it is in every later SDP (true), never before (false), or
+     *   either (null: the caller does not know the call's history; the engine checks it with the history);
+     * - no simulcast (`a=simulcast`, `a=rid`), and no one-way media (no one-way video in C4, owner decision GC #21162):
+     *   `sendonly`, `recvonly` and `inactive` are refused at session level and in an open video section, matched as the
+     *   stack reads an attribute (`a=<dir>` then the end of the line, `:` or a space; GC #21409).
+     * Anything else (a second audio or video section, any other section, a data channel) is refused.
+     */
+    fun requireSections(sdp: String, media: String, videoExisted: Boolean? = false) {
+        require(media == CallWire.MEDIA_AUDIO || media == CallWire.MEDIA_VIDEO) { "media" }
+        val all = lines(sdp)
+        val starts = all.indices.filter { all[it].startsWith("m=") }
+        if (starts.isEmpty() || starts.size > 2) throw CryptoException.Protocol("sdp: ${starts.size} media sections")
+        val session = all.subList(0, starts[0])
+        if (session.any(::oneWay)) throw CryptoException.Protocol("sdp: one-way media")
+        if (all.any { it.startsWith("a=simulcast") || it.startsWith("a=rid") }) throw CryptoException.Protocol("sdp: simulcast")
+        val sections = starts.mapIndexed { i, from -> all.subList(from, starts.getOrElse(i + 1) { all.size }) }
+        requireOpusSection(sections[0])
+        val video = sections.getOrNull(1)
+        if (video == null) {
+            if (media == CallWire.MEDIA_VIDEO) throw CryptoException.Protocol("sdp: video without a video section")
+            if (videoExisted == true) throw CryptoException.Protocol("sdp: the call's video section is missing")
+            return
+        }
+        if (videoExisted == false && media == CallWire.MEDIA_AUDIO) throw CryptoException.Protocol("sdp: a video section in an audio call")
+        val m = video[0].removePrefix("m=").split(' ')
+        if (m.size < M_LINE_MIN || m[0] != "video") throw CryptoException.Protocol("sdp: the second section is not video")
+        val rejected = m[1] == "0"
+        if (media == CallWire.MEDIA_AUDIO && !rejected) throw CryptoException.Protocol("sdp: open video with media audio")
+        if (media == CallWire.MEDIA_VIDEO && rejected) throw CryptoException.Protocol("sdp: video rejected with media video")
+        if (!rejected && video.any(::oneWay)) throw CryptoException.Protocol("sdp: one-way video")
+        val maps = rtpmaps(video)
+        if (maps.values.any { it !in VIDEO_CODECS }) throw CryptoException.Protocol("sdp: a video codec not allowed")
+        if (!rejected && m.drop(M_LINE_MIN - 1).any { it !in maps }) throw CryptoException.Protocol("sdp: a video format without a codec")
+    }
+
+    /** The section's payload types: all Opus. */
+    private fun requireOpusSection(section: List<String>) {
+        val parts = section[0].removePrefix("m=").split(' ')
+        if (parts.size < M_LINE_MIN || parts[0] != "audio") throw CryptoException.Protocol("sdp: not an audio section first")
+        val maps = rtpmaps(section)
+        if (parts.drop(M_LINE_MIN - 1).any { maps[it] != "opus" }) throw CryptoException.Protocol("sdp: a codec other than Opus")
+    }
+
+    /** A section's `a=rtpmap:<pt> <codec>/...` lines: payload type to codec name, lower case. */
+    private fun rtpmaps(section: List<String>): Map<String, String> = section.filter { it.startsWith(RTPMAP) }.associate { l ->
+        val (pt, codec) = l.removePrefix(RTPMAP).split(' ', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        pt to codec.substringBefore('/').lowercase()
+    }
+
+    /** `a=sendonly`, `a=recvonly` or `a=inactive`, as the stack matches an attribute (its name, then the end, `:` or a space). */
+    private fun oneWay(line: String): Boolean = ONE_WAY.any { d ->
+        line.startsWith(d) && (line.length == d.length || line[d.length] == ':' || line[d.length] == ' ')
+    }
+
+    private val ONE_WAY = listOf("a=sendonly", "a=recvonly", "a=inactive")
+
+    /** The video codecs of CALLS-PLAN §4 and the stack's repair and redundancy formats; never `flexfec-03`. */
+    private val VIDEO_CODECS = setOf("vp8", "h264", "rtx", "red", "ulpfec")
+
     private const val RTPMAP = "a=rtpmap:"
 
     /** `m=<media> <port> <proto> <fmt>`: at least one format. */

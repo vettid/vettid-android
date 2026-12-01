@@ -2,6 +2,7 @@ package com.vettid.core.crypto
 
 import com.vettid.core.crypto.call.CallFrames
 import com.vettid.core.crypto.call.CallMedia
+import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -249,4 +250,67 @@ class CallMediaTest {
             assertNull(CallFrames.open(key, ByteArray(1), 1))
         }
     }
+
+    // --- (C4) "Sections": one audio section and at most one video section (VAULT-MESSAGING 0.98.0) ---
+
+    private val audio = offer + opus
+    private val video = "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99\r\na=mid:1\r\na=sendrecv\r\n" +
+        "a=rtpmap:96 VP8/90000\r\na=rtpmap:97 rtx/90000\r\na=rtpmap:98 H264/90000\r\na=rtpmap:99 ulpfec/90000\r\n"
+
+    /** The video section as the stack writes it when rejected: `port 0`, `a=inactive`, no `a=rtpmap` (GC #21286). */
+    private val rejected = "m=video 0 UDP/TLS/RTP/SAVPF 0\r\na=mid:1\r\na=inactive\r\n"
+
+    @Test
+    fun aVideoCallHasOneOpenVideoSectionSecond() {
+        CallMedia.requireSections(audio + video, CallWire.MEDIA_VIDEO)
+        CallMedia.requireSections(audio + video, CallWire.MEDIA_VIDEO, videoExisted = true)
+        CallMedia.requireSections((audio + video).replace("\r\n", "\n"), CallWire.MEDIA_VIDEO, videoExisted = null)
+        CallMedia.requireSections(audio + video.replace("H264", "red"), CallWire.MEDIA_VIDEO)
+        val bad = mapOf(
+            "no video section" to audio,
+            "video rejected" to audio + rejected,
+            "video first" to video + audio,
+            "two video sections" to audio + video + video.replace("mid:1", "mid:2"),
+            "a third section" to audio + video + "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+            "VP9" to audio + video.replace("VP8", "VP9"),
+            "AV1" to audio + video.replace("VP8", "AV1"),
+            "flexfec" to audio + video.replace("ulpfec", "flexfec-03"),
+            "a format with no codec" to audio + video.replace(" 99\r\n", " 99 100\r\n"),
+            "simulcast" to audio + video + "a=simulcast:send 1;2\r\n",
+            "rid" to audio + video + "a=rid:1 send\r\n",
+            "sendonly" to audio + video.replace("a=sendrecv", "a=sendonly"),
+            "recvonly" to audio + video.replace("a=sendrecv", "a=recvonly"),
+            "inactive" to audio + video.replace("a=sendrecv", "a=inactive"),
+            "sendonly with a trailing space" to audio + video.replace("a=sendrecv", "a=sendonly "),
+            "sendonly with a value" to audio + video.replace("a=sendrecv", "a=sendonly:x"),
+            "sendonly at session level" to audio.replace("t=0 0\r\n", "t=0 0\r\na=sendonly\r\n") + video,
+            "inactive at session level" to audio.replace("t=0 0\r\n", "t=0 0\r\na=inactive\r\n") + video,
+            "a codec other than Opus" to offer + "a=rtpmap:111 PCMU/8000\r\n" + video,
+        )
+        for ((why, sdp) in bad) assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_VIDEO) }
+        // An attribute that only starts like a direction is not one.
+        CallMedia.requireSections(audio + video + "a=sendonlyx\r\n", CallWire.MEDIA_VIDEO)
+    }
+
+    @Test
+    fun anAudioCallHasNoOpenVideo() {
+        CallMedia.requireSections(audio, CallWire.MEDIA_AUDIO)
+        // Once video has existed in the call, its section stays, rejected (port 0), as the stack writes it.
+        CallMedia.requireSections(audio + rejected, CallWire.MEDIA_AUDIO, videoExisted = true)
+        CallMedia.requireSections(audio + rejected, CallWire.MEDIA_AUDIO, videoExisted = null)
+        CallMedia.requireSections(audio, CallWire.MEDIA_AUDIO, videoExisted = null)
+        // A rejected section may keep its codecs, if they are allowed ones.
+        CallMedia.requireSections(audio + video.replace("m=video 9", "m=video 0"), CallWire.MEDIA_AUDIO, videoExisted = true)
+        val bad = mapOf(
+            "open video with media audio" to (audio + video to true),
+            "a video section before video existed" to (audio + rejected to false),
+            "the video section gone once it existed" to (audio to true),
+            "a rejected section with a codec not allowed" to (audio + rejected + "a=rtpmap:0 VP9/90000\r\n" to true),
+            "one-way at session level" to (audio.replace("t=0 0\r\n", "t=0 0\r\na=recvonly\r\n") to false),
+        )
+        for ((why, c) in bad) {
+            assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(c.first, CallWire.MEDIA_AUDIO, videoExisted = c.second) }
+        }
+    }
 }
+
