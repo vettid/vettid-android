@@ -596,7 +596,8 @@ fun AppShell(
     // the on-phone service's own notification opens Settings → Notifications.
     val tap by shell.tap.collectAsStateWithLifecycle()
     // (GC #21519) The shell is not composed under the app lock: a tap already waiting when its taps are first taken waited
-    // for the lock (or the app's start) to lift, so a request it opens settles.
+    // for the lock to lift (or the vault's unlock, or the app's start: the same cover under the finger), so a request it
+    // opens settles. Taken after the release gate's return: a wait for that gate alone stays live.
     val tapWait = remember { TapWait() }
     LaunchedEffect(tap, gated) {
         if (gated) return@LaunchedEffect
@@ -744,7 +745,7 @@ internal class ApprovalOpener(
     private val stillOpen: (String) -> Boolean = { true },
     /** (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles. */
     private val covered: () -> Boolean = { false },
-    /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there); an opening after it settles. */
+    /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there). */
     private val gated: () -> Boolean = { false },
 ) {
     private var waiting: Job? = null
@@ -784,7 +785,9 @@ internal class ApprovalOpener(
         pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
-        val coveredAtTap = gated() || covered()
+        // The daily check only: a wait for the release gate alone stays live (GC #20745; the owner's #21519 names the app lock
+        // and the daily check).
+        val coveredAtTap = covered()
         if (scope == null || (holding == null && !gated())) {
             nav.openApprovalNow(key, swapped || covered())
             return
@@ -822,18 +825,22 @@ internal class TapWait {
 }
 
 /** A request's screen in front: its back stack entry and the request it shows. */
-private data class ApprovalInFront(val entryId: String, val key: String)
+private data class ApprovalInFront(val entryId: String, val key: String, val swapped: Boolean = false)
 
 /** The request screen in front, or null when the screen in front is not a request's. */
 private fun NavHostController.approvalEntryInFront(): ApprovalInFront? =
     currentBackStackEntry?.takeIf { it.destination.hasRoute(ApprovalDetailRoute::class) }
-        ?.let { ApprovalInFront(it.id, it.toRoute<ApprovalDetailRoute>().key) }
+        ?.let { e -> e.toRoute<ApprovalDetailRoute>().let { ApprovalInFront(e.id, it.key, it.swapped) } }
 
 internal fun NavHostController.openApprovalNow(key: String, swapped: Boolean = false) {
     val front = approvalEntryInFront()
     when {
         front == null -> navigate(ApprovalDetailRoute(key, swapped))
-        front.key == key -> Unit
+        // The same request, kept; but one that must settle (its tap waited for a cover, GC #21519) replaces a live one.
+        front.key == key -> if (swapped && !front.swapped) {
+            val replaced = currentBackStackEntry?.destination?.id ?: return
+            navigate(ApprovalDetailRoute(key, true)) { popUpTo(replaced) { inclusive = true } }
+        }
         // A screen that shows what its answer came to (a failure, a result) stays under the new one: Back shows it.
         ApprovalsDeciding.showsOutcome(front.key) -> navigate(ApprovalDetailRoute(key, swapped))
         else -> {
