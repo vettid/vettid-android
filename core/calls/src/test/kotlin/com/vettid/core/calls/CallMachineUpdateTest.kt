@@ -397,7 +397,10 @@ class CallMachineUpdateTest {
         val engine = callerActive(m)
         val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
         signalling.updateGate = gate
-        signalling.updateOfferResult = { throw VaultOpException("call.update", "busy") }
+        signalling.updateOfferResult = { seq ->
+            if (seq == 1) throw VaultOpException("call.update", "busy")
+            UpdateWindow(T0.plusSeconds(30), T0)
+        }
         m.networkChanged()
         advanceTimeBy(2_001)
         // The callee's offer comes while the caller's own is out: set aside.
@@ -410,17 +413,14 @@ class CallMachineUpdateTest {
         // The caller's own is refused busy (the callee's was first at the vault): the callee's is answered before
         // anything new is offered, and the rollback runs before the answer is made.
         gate.trySend(Unit)
+        signalling.updateGate = null
         runCurrent()
         assertEquals("updateAnswer(1, audio)", updatesSent()[1])
         val rollback = engine.calls.indexOf("rollbackUpdate")
         assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
         assertTrue(engine.calls.contains("commitUpdateAnswer"))
-        // Then the owed change, above both, once the 30 s after busy are over.
-        signalling.updateGate = null
-        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
-        advanceTimeBy(29_999)
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)"), updatesSent())
-        advanceTimeBy(2)
+        // Then the owed change, above both: at once, since the other side's offer has been handled (GC #21468), not at the
+        // end of the 30 s.
         assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
@@ -708,6 +708,42 @@ class CallMachineUpdateTest {
         runCurrent()
         m.networkChanged()
         advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** (GC #21468) An offer that comes while the call first connects is held and answered once it is active. */
+    @Test
+    fun anOfferWhileTheCallFirstConnectsIsAnsweredOnceActive() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertEquals("not while connecting", emptyList<String>(), updatesSent())
+        advanceTimeBy(5_000)
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        assertEquals("its window counted from receipt", Duration.ofSeconds(25), signalling.answerWindows.single())
+    }
+
+    /** (GC #21468) One whose window ended before the call was active is not answered. */
+    @Test
+    fun anEarlyOfferPastItsWindowIsNotAnswered() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, lasts = 5))
+        runCurrent()
+        advanceTimeBy(6_000)
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
         assertEquals(emptyList<String>(), updatesSent())
     }
 }

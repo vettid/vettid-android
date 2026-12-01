@@ -1131,6 +1131,8 @@ internal class CallMachine(
         s.phase = CallPhase.ACTIVE
         s.reconnecting = false
         publish(s)
+        // (GC #21468) An offer held while the call first connected is answered now, if its window is still open.
+        if (s.peerOffer != null) updateWork(s)
     }
 
     /**
@@ -1301,8 +1303,23 @@ internal class CallMachine(
     /** The other side's pending offer whose window is over is let go: it can no longer be answered. */
     private fun dropExpiredPeerOffer(s: Session) {
         val (u, at) = s.peerOffer ?: return
-        if (elapsedMs() - at >= (u.window?.lasts?.toMillis() ?: 0L)) s.peerOffer = null
+        if (elapsedMs() - at >= (u.window?.lasts?.toMillis() ?: 0L)) {
+            s.peerOffer = null
+            peerOfferHandled(s)
+        }
     }
+
+    /**
+     * (GC #21468) The other side's offer was handled (answered, or let go at its window's end): a change of this device's
+     * own that waited after `busy` goes now rather than at the end of the 30 s.
+     */
+    private fun peerOfferHandled(s: Session) {
+        cancelTimer(s, TimerKind.UPDATE_RETRY)
+    }
+
+    /** A form 2 call answered and finding its first path: an offer then waits for it to be active. */
+    private fun connectingFirst(s: Session): Boolean =
+        s.callId != null && s.formTwo && s.phase == CallPhase.CONNECTING && s.activeSince == null
 
     /**
      * The other side's offer is answered as soon as nothing in hand stands in its way, and never dropped while its
@@ -1423,7 +1440,16 @@ internal class CallMachine(
     /** A checked `call.update` from the other device (the signalling has verified it against the call). */
     @Suppress("ReturnCount") // not updatable, no engine, an answer, an offer already seen
     private fun onUpdate(s: Session, u: ReceivedUpdate) {
-        if (!updatable(s)) return
+        if (!updatable(s)) {
+            // (GC #21468) An offer that comes while the call first connects is held, and answered once the call is
+            // active if its window is still open; anything else before that is not taken up.
+            if (connectingFirst(s) && u.role == ReceivedUpdate.ROLE_OFFER && u.seq > s.peerUpdateHighest) {
+                s.peerUpdateHighest = u.seq
+                s.updateHighest = maxOf(s.updateHighest, u.seq)
+                s.peerOffer = u to elapsedMs()
+            }
+            return
+        }
         val engine = s.engine ?: return
         if (u.role == ReceivedUpdate.ROLE_ANSWER) {
             onUpdateAnswer(s, engine, u)
@@ -1587,6 +1613,7 @@ internal class CallMachine(
     private fun updateAnswerDone(s: Session) {
         s.answeringUpdate = null
         cancelTimer(s, TimerKind.UPDATE_ANSWER_WINDOW)
+        peerOfferHandled(s)
         updateWork(s)
     }
 
