@@ -207,6 +207,7 @@ object CallsModule {
         testBuild = TEST_BUILD,
         // Call-test builds only: the taps and the route and mute changes (states only), for a phone run's logcat.
         testLog = { line -> if (TEST_BUILD) Log.i(TEST_LOG_TAG, line) },
+        cameraGranted = { ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED },
     ).also { controller ->
         CallService.host = controller
         // The member's lock waits (two seconds at most) for a live call's hang-up to reach the vault.

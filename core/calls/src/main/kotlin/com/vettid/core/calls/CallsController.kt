@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -136,7 +137,29 @@ interface CallVault {
 }
 
 /** What was held back for the microphone permission: a call to [call], or (null) the answer to the ringing call. */
-data class MicrophoneRequest(val call: String?)
+data class MicrophoneRequest(
+    val call: String?,
+    /** (C4) The call or answer that waits is a video one: the camera is asked for next. */
+    val video: Boolean = false,
+)
+
+/** (C4) What waits for the camera permission ([CallsController.cameraNeeded]). */
+enum class CameraUse {
+    /** Placing a video call ("Video call"). */
+    CALL,
+
+    /** Answering with video ("Answer with video"). */
+    ANSWER,
+
+    /** Adding video to the call ("Video"). */
+    ADD,
+
+    /** Accepting the other side's offer of video ("Turn on video"). */
+    ACCEPT,
+}
+
+/** (C4) A use of the camera that waits for its permission; [call] is the connection a video call goes to. */
+data class CameraRequest(val use: CameraUse, val call: String? = null)
 
 /**
  * What is known beyond one call, for the diagnostics view and the phone tests: counts, and the call ids of skipped
@@ -210,6 +233,8 @@ class CallsController(
      * no name, id or address. Ignored unless [testBuild].
      */
     private val testLog: (String) -> Unit = {},
+    /** (C4) Whether the camera permission is granted: asked only when video is first used (ANDROID-PLAN 0.1.148). */
+    private val cameraGranted: () -> Boolean = { false },
 ) : CallAccess, CallServiceHost {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
@@ -319,6 +344,20 @@ class CallsController(
     private val diagnosticsFlow = MutableStateFlow(CallsDiagnostics())
     val diagnostics: StateFlow<CallsDiagnostics> = diagnosticsFlow.asStateFlow()
 
+    private val cameraFlow = MutableSharedFlow<CameraRequest>(extraBufferCapacity = 1)
+
+    /** (C4) A use of the camera waits for its permission: ask for it (the rationale, then the system), then [cameraAnswered]. */
+    val cameraNeeded: SharedFlow<CameraRequest> = cameraFlow.asSharedFlow()
+
+    private val noticeFlow = MutableSharedFlow<CallNotice>(extraBufferCapacity = 4)
+
+    /**
+     * (C4) The call screen's one-time lines: what the other side did with video ([CallMachine.notices]), a change of the
+     * member's own that failed ("Couldn't change the call. It's still going.", once per failed change), and a refused
+     * camera.
+     */
+    val notices: SharedFlow<CallNotice> = noticeFlow.asSharedFlow()
+
     private val microphoneFlow = MutableSharedFlow<MicrophoneRequest>(extraBufferCapacity = 1)
 
     /** A call or an answer was held back for the microphone permission: ask for it, then call [call] or [answer] again. */
@@ -398,6 +437,9 @@ class CallsController(
             }
         }
         scope.launch { machine.state.collect { around(it) } }
+        scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
+        // Each failed change of the member's own is counted once by the machine: one line each.
+        scope.launch { machine.changeFailures.drop(1).collect { noticeFlow.emit(CallNotice.CHANGE_FAILED) } }
         // The calls known to have ended are kept across a lock of the vault, never into another vault.
         scope.launch { vault.vaultLeft.collect { machine.vaultChanged() } }
         scope.launch { signalling.refused.collect { n -> diagnosticsFlow.update { it.copy(refused = n) } } }
@@ -442,9 +484,64 @@ class CallsController(
         if (microphoneGranted()) machine.call(connectionId) else microphoneFlow.tryEmit(MicrophoneRequest(connectionId))
     }
 
-    fun answer() {
-        if (microphoneGranted()) machine.answer() else microphoneFlow.tryEmit(MicrophoneRequest(null))
+    /**
+     * (C4) A video call to [connectionId]: the microphone, then the camera, are asked for if they are needed. Without the
+     * camera it goes out as a voice call ([cameraAnswered]).
+     */
+    override fun callVideo(connectionId: String) {
+        if (availabilityFlow.value != CallAvailability.READY) return
+        when {
+            !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(connectionId, video = true))
+            !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.CALL, connectionId))
+            else -> machine.call(connectionId, video = true)
+        }
     }
+
+    /**
+     * Answers the ringing call; (C4) [withVideo] by the member's "Answer with video" only. The call notification's answer
+     * has no room for the choice: voice only (ANDROID-PLAN 0.1.148), so the camera never starts from a notification.
+     */
+    fun answer(withVideo: Boolean = false) {
+        when {
+            !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo))
+            withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER))
+            else -> machine.answer(withVideo)
+        }
+    }
+
+    /** (C4) "Video" ([on]) or "Voice only". Adding asks for the camera first if it is needed; dropping takes effect at once. */
+    fun setVideo(on: Boolean) {
+        if (on && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ADD)) else machine.setVideo(on)
+    }
+
+    /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer; turning on asks for the camera first. */
+    fun answerVideoOffer(accept: Boolean) {
+        if (accept && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT)) else machine.answerVideoOffer(accept)
+    }
+
+    /** (C4) "Camera": the member's own camera on or off, with no update (black frames while off). */
+    fun setCameraOn(on: Boolean) = machine.setCameraOn(on)
+
+    /** (C4) "Switch camera". */
+    fun switchCamera() = machine.switchCamera()
+
+    /**
+     * (C4) The member answered the camera prompt and the system's. With the permission, what waited goes on with video;
+     * without it (a refusal, "Not now"), a voice call: a call placed goes out as voice, an answer goes voice only, an
+     * offer of video is answered audio, and an add sends nothing; the member sees "The camera isn't allowed. This is a
+     * voice call." The permission is read again here, whatever the screen said.
+     */
+    fun cameraAnswered(request: CameraRequest, granted: Boolean) {
+        val camera = granted && cameraGranted()
+        if (!camera) noticeFlow.tryEmit(CallNotice.CAMERA_REFUSED)
+        when (request.use) {
+            CameraUse.CALL -> request.call?.let { if (availabilityFlow.value == CallAvailability.READY) machine.call(it, video = camera) }
+            CameraUse.ANSWER -> machine.answer(withVideo = camera)
+            CameraUse.ADD -> if (camera) machine.setVideo(true)
+            CameraUse.ACCEPT -> machine.answerVideoOffer(camera)
+        }
+    }
+
 
     fun decline() = machine.decline()
 

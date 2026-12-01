@@ -15,11 +15,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- (C4, ANDROID-PLAN 0.1.148) Video calls: the service also of type camera, so that Android lets the app open the
+         camera from the foreground. CAMERA itself is :core:ui's (asked only when video is first used). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
 
     <application>
         <service
             android:name=".CallService"
             android:exported="false"
-            android:foregroundServiceType="phoneCall|microphone" />
+            android:foregroundServiceType="phoneCall|microphone|camera" />
     </application>
 </manifest>

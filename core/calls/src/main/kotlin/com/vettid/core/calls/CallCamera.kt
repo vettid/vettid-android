@@ -53,6 +53,8 @@ internal class CallCamera(
         }
         return factory.createVideoTrack(TRACK_ID, s).also {
             it.setEnabled(true)
+            // The member's own picture, to the call screen's self-view (shown only while the camera is on).
+            if (camera) it.addSink(CallVideo.self)
             videoTrack = it
             if (camera) apply()
         }

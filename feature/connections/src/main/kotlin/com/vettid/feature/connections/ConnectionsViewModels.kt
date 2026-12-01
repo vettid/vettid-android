@@ -1011,6 +1011,11 @@ class ConnectionDetailViewModel @Inject constructor(
         if (uiState.value.canCall && uiState.value.connection?.state == ConnectionState.ACTIVE) calls.call(id)
     }
 
+    /** (C4) The pill's "Video call", on the same terms as Call. */
+    fun callVideo() {
+        if (uiState.value.canCall && uiState.value.connection?.state == ConnectionState.ACTIVE) calls.callVideo(id)
+    }
+
     /**
      * Whether the page is shown ([setVisible]). Declared above `init`: `viewModelScope` runs on `Main.immediate`, so the
      * presence query can start inside the constructor when the connection is already cached, before a field below `init`

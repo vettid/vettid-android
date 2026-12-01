@@ -79,6 +79,9 @@ interface CallAccess {
     /** Calls [connectionId]; the call screen follows from the call's state. Nothing happens unless [CallAvailability.READY]. */
     fun call(connectionId: String)
 
+    /** (C4) A video call to [connectionId] ("Video call", shown on the same terms as Call). */
+    fun callVideo(connectionId: String)
+
     /** The calls with [connectionId], newest first; empty when there are none or they cannot be read. */
     suspend fun history(connectionId: String): CallHistory
 
@@ -97,6 +100,8 @@ object NoCallAccess : CallAccess {
     override val availability: StateFlow<CallAvailability> = MutableStateFlow(CallAvailability.NOT_IN_BUILD)
 
     override fun call(connectionId: String) = Unit
+
+    override fun callVideo(connectionId: String) = Unit
 
     override suspend fun history(connectionId: String): CallHistory = CallHistory()
 

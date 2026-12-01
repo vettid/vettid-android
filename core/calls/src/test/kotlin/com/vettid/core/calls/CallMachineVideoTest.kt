@@ -6,6 +6,7 @@ import com.vettid.core.vault.ReceivedUpdate
 import com.vettid.core.vault.UpdateWindow
 import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -587,5 +588,114 @@ class CallMachineVideoTest {
         advanceTimeBy(2_001)
         assertEquals(listOf("updateOffer(1, video)", "updateOffer(2, audio)"), updatesSent())
         assertFalse(live(m).video)
+    }
+
+    // --- (C4 part 4) what the call screen shows and does ---
+
+    /** "Camera" turns the camera off and on with no update; the choice holds through the background. */
+    @Test
+    fun theCameraButtonTurnsTheCameraOffAndOnWithNoUpdate() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        m.setCameraOn(false)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        assertFalse(live(m).cameraOn)
+        m.appInBackground(true)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals("the member's choice holds", false, engine.cameraOn)
+        m.setCameraOn(true)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+        assertTrue(live(m).cameraOn)
+        assertEquals("no update for the camera", emptyList<String>(), updatesSent())
+    }
+
+    /** "Switch camera" changes the camera with no update; the self-view knows which one. */
+    @Test
+    fun switchCameraChangesTheCameraWithNoUpdate() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        assertTrue(live(m).frontCamera)
+        m.switchCamera()
+        runCurrent()
+        assertEquals(1, engine.switches)
+        assertFalse(live(m).frontCamera)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** A camera tap in a voice call does nothing. */
+    @Test
+    fun theCameraButtonsDoNothingInAVoiceCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setCameraOn(false)
+        m.switchCamera()
+        runCurrent()
+        assertEquals(0, engine.switches)
+        assertEquals(null, engine.cameraOn)
+    }
+
+    /** The incoming screen knows a video call; answered voice only, it is a voice call. */
+    @Test
+    fun theRingingScreenKnowsAVideoCall() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        assertTrue(live(m).videoCall)
+        m.answer(withVideo = false)
+        runCurrent()
+        assertFalse("answered voice only: a voice call", live(m).video)
+    }
+
+    @Test
+    fun theVoiceCallShowsTheWaitForTheOtherSidesAnswer() = runTest {
+        val m2 = machine()
+        callerActive(m2)
+        assertFalse(live(m2).videoCall)
+        m2.setVideo(true)
+        runCurrent()
+        assertTrue("asking", live(m2).askingVideo)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse(live(m2).askingVideo)
+    }
+
+    /** The other side's no to the member's ask: "{First} kept the call voice only.", once. */
+    @Test
+    fun theOtherSidesNoIsTold() = runTest {
+        val m = machine()
+        callerActive(m)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf(CallNotice.KEPT_VOICE_ONLY), told)
+    }
+
+    /** The other side dropped video: "{First} switched to a voice call."; a restart of a voice call says nothing. */
+    @Test
+    fun theOtherSidesDropIsTold() = runTest {
+        val m = machine()
+        calleeActive(m, CallWire.MEDIA_VIDEO, withVideo = true)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse(live(m).video)
+        assertEquals(listOf(CallNotice.SWITCHED_TO_VOICE), told)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals("a voice call's restart: nothing more", listOf(CallNotice.SWITCHED_TO_VOICE), told)
     }
 }

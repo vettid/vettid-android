@@ -1977,4 +1977,118 @@ class CallsControllerTest {
         other!!.join(5_000)
         assertEquals(emptyList<String>(), c.diagnostics.value.listSkippedIds)
     }
+
+    // --- (C4 part 4) the camera permission and the screen's lines ---
+
+    private var camera = false
+    private val videoEngines = FakeEngines(make = { FakeEngine().also { it.videoCapable = true } })
+
+    private fun TestScope.videoController() = CallsController(
+        vault, videoEngines, backgroundScope, audio, audio, { microphone }, { services++ },
+        now = { T0.plusMillis(testScheduler.currentTime) },
+        cameraGranted = { camera },
+    )
+
+    /** A video call waits for the camera's answer; with it, video; without it, a voice call and the line that says so. */
+    @Test
+    fun aVideoCallAsksForTheCameraAndARefusalPlacesAVoiceCall() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        backgroundScope.launch { c.notices.collect { told += it } }
+        runCurrent()
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf(CameraRequest(CameraUse.CALL, "conn-1")), asked)
+        assertTrue("nothing placed before the answer", videoEngines.created.isEmpty())
+        c.cameraAnswered(asked.single(), granted = false)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_REFUSED), told)
+        val engine = videoEngines.created.single() as FakeEngine
+        assertTrue("a voice call", engine.videoCalls.isEmpty())
+    }
+
+    @Test
+    fun withTheCameraAVideoCallGoesOutWithVideo() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        camera = true
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf("offer"), (videoEngines.created.single() as FakeEngine).videoCalls)
+    }
+
+    /** The screen's word is not taken alone: the permission is read again. */
+    @Test
+    fun aGrantTheSystemDidNotGiveIsARefusal() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-1"), granted = true)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_REFUSED), told)
+        assertTrue((videoEngines.created.single() as FakeEngine).videoCalls.isEmpty())
+    }
+
+    /** The microphone first, then the camera: a video call without either asks for the microphone, marked video. */
+    @Test
+    fun theMicrophoneIsAskedFirstForAVideoCall() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val mic = mutableListOf<MicrophoneRequest>()
+        backgroundScope.launch { c.microphoneNeeded.collect { mic += it } }
+        runCurrent()
+        microphone = false
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf(MicrophoneRequest("conn-1", video = true)), mic)
+    }
+
+    /** Adding video without the camera asks; a refusal sends nothing. Accepting asks; a refusal answers audio. */
+    @Test
+    fun addingAndAcceptingAskForTheCamera() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        runCurrent()
+        c.setVideo(true)
+        runCurrent()
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertEquals(listOf(CameraUse.ADD, CameraUse.ACCEPT), asked.map { it.use })
+        // Dropping and saying no never ask.
+        c.setVideo(false)
+        c.answerVideoOffer(false)
+        runCurrent()
+        assertEquals(2, asked.size)
+    }
+
+    /** The notification's answer is voice only: the camera is never asked for and never starts from it. */
+    @Test
+    fun theNotificationsAnswerIsVoiceOnly() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        vault.gateway.incoming = true
+        val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T62", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+        c.answer()
+        runCurrent()
+        assertTrue(asked.isEmpty())
+        assertTrue((videoEngines.created.single() as FakeEngine).videoCalls.none { it == "answer(accept)" })
+    }
 }
+

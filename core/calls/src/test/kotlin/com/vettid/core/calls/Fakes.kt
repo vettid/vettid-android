@@ -190,6 +190,13 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         return prepareUpdateAnswer(sdp)
     }
 
+    /** (C4) How many times the camera was switched. */
+    var switches = 0
+
+    override fun switchCamera() {
+        switches++
+    }
+
     override fun setCameraOn(on: Boolean) {
         cameraOn = on
     }

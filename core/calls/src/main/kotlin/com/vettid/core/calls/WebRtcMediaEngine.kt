@@ -98,6 +98,10 @@ internal object SharedStack {
 
     private var stack: Stack? = null
 
+    /** (C4) The stack if a call has made it, for the call screen's views; null before any call. */
+    @Synchronized
+    fun existing(): Stack? = stack
+
     @Synchronized
     fun get(app: Context): Stack = stack ?: run {
         val audioDevice = JavaAudioDeviceModule.builder(app).createAudioDeviceModule()
@@ -677,6 +681,8 @@ class WebRtcMediaEngine private constructor(
     }
 
     private fun prepareVideo(t: RtpTransceiver) {
+        // The other side's picture, once its frames decrypt, to the call screen (the receiver's track exists from now).
+        (t.receiver.track() as? VideoTrack)?.addSink(CallVideo.remote)
         videoCodecs(t)
         limitVideo(t)
         encryptVideo(t)

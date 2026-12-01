@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import com.vettid.core.calls.CallDiagnostics
 import com.vettid.core.calls.CallDirection
 import com.vettid.core.calls.CallEnd
+import com.vettid.core.calls.CallNotice
 import com.vettid.core.calls.CallPhase
 import com.vettid.core.calls.CallState
 import com.vettid.core.calls.CallsDiagnostics
@@ -28,6 +29,7 @@ import com.vettid.feature.calls.CallTest
 import com.vettid.feature.calls.CallTestContent
 import com.vettid.feature.calls.CallTestUiState
 import com.vettid.feature.calls.CallUiState
+import com.vettid.feature.calls.CameraPrompt
 import com.vettid.feature.calls.MicrophonePrompt
 import com.vettid.feature.connections.ConnectionDetailScreen
 import com.vettid.feature.connections.ConnectionDetailUiState
@@ -54,6 +56,10 @@ internal object CallsCatalog {
     @Composable
     private fun Call(call: CallState, speaker: Boolean = false, name: String? = NAME) =
         CallScreen(CallUiState(call, name, firstName = "Ada", speaker = speaker, canSpeaker = true), actions, now = { t0.plusSeconds(252) })
+
+    @Composable
+    private fun Notice(n: CallNotice) =
+        CallScreen(CallUiState(live(CallPhase.ACTIVE), NAME, firstName = "Ada", notice = n), actions, now = { t0.plusSeconds(252) })
 
     @Composable
     private fun Ended(reason: CallEnd, direction: CallDirection = CallDirection.OUTGOING) =
@@ -94,6 +100,22 @@ internal object CallsCatalog {
         "calls.in_call" to { Call(live(CallPhase.ACTIVE)) },
         "calls.in_call_muted_speaker" to { Call(live(CallPhase.ACTIVE, muted = true), speaker = true) },
         "calls.in_call_reconnecting" to { Call(live(CallPhase.ACTIVE, reconnecting = true)) },
+        // (C4) Video in calls. The pictures are blank here (no media stack in the catalog).
+        "calls.video_incoming" to { Call(live(CallPhase.INCOMING, CallDirection.INCOMING).copy(videoCall = true)) },
+        "calls.video_in_call" to { Call(live(CallPhase.ACTIVE).copy(video = true, videoCall = true)) },
+        "calls.video_camera_off" to { Call(live(CallPhase.ACTIVE).copy(video = true, videoCall = true, cameraOn = false)) },
+        "calls.video_asking" to { Call(live(CallPhase.ACTIVE).copy(askingVideo = true)) },
+        "calls.video_asked" to { Call(live(CallPhase.ACTIVE).copy(videoAsked = true)) },
+        "calls.video_kept_voice" to { Notice(CallNotice.KEPT_VOICE_ONLY) },
+        "calls.video_switched_voice" to { Notice(CallNotice.SWITCHED_TO_VOICE) },
+        "calls.video_change_failed" to { Notice(CallNotice.CHANGE_FAILED) },
+        "calls.video_camera_refused" to { Notice(CallNotice.CAMERA_REFUSED) },
+        "calls.camera" to {
+            Box {
+                Call(live(CallPhase.ACTIVE))
+                CameraPrompt {}
+            }
+        },
         "calls.ended_hung_up" to { Ended(CallEnd.HUNG_UP) },
         "calls.ended_peer_hung_up" to { Ended(CallEnd.PEER_HUNG_UP) },
         "calls.ended_declined" to { Ended(CallEnd.DECLINED) },

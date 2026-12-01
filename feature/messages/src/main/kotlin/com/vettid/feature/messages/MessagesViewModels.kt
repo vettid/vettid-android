@@ -429,6 +429,12 @@ class ConversationViewModel @Inject constructor(
         if (s.callShown && s.callEnabled) calls.call(connectionId)
     }
 
+    /** (C4) The video call button, on the same terms as the call button. */
+    fun callVideo() {
+        val s = uiState.value
+        if (s.callShown && s.callEnabled) calls.callVideo(connectionId)
+    }
+
     // --- photos (ANDROID-PLAN 0.1.39) ---
     // Every vault the app talks to has photos (Rule 3), so the composer always offers the button. While the vault is
     // closed (not open, the owner check due or held, the release gate checking or pausing) the shell covers the screen,

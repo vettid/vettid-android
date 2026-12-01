@@ -161,4 +161,48 @@ class CallTextsTest {
         assertFalse(CallViewModel.stillWanted(answer, CallState.Idle))
         assertTrue("a call to place does not depend on another call", CallViewModel.stillWanted(place, CallState.Idle))
     }
+
+    /** (C4) The video texts as the owner approved them with the spec (GC #21174; ANDROID-PLAN 0.1.148), word for word. */
+    @Test
+    fun theVideoTextsAreTheApprovedOnes() {
+        fun t(id: Int, vararg a: Any) = context.getString(id, *a)
+        assertEquals("Ada Lovelace is video calling", t(R.string.calls_video_incoming, "Ada Lovelace"))
+        assertEquals("Answer with video", t(R.string.calls_answer_video))
+        assertEquals("Voice only", t(R.string.calls_voice_only))
+        assertEquals("Video", t(R.string.calls_video))
+        assertEquals("Camera", t(R.string.calls_camera))
+        assertEquals("Switch camera", t(R.string.calls_switch_camera))
+        assertEquals("Asking Ada to turn on video\u2026", t(R.string.calls_video_asking, "Ada"))
+        assertEquals("Ada wants to turn on video.", t(R.string.calls_video_asked, "Ada"))
+        assertEquals("Turn on video", t(R.string.calls_video_turn_on))
+        assertEquals("Not now", t(R.string.calls_video_not_now))
+        assertEquals("Ada kept the call voice only.", t(R.string.calls_video_kept_voice, "Ada"))
+        assertEquals("Ada switched to a voice call.", t(R.string.calls_video_switched_voice, "Ada"))
+        assertEquals("Couldn't change the call. It's still going.", t(R.string.calls_change_failed))
+        assertEquals("The camera isn't allowed. This is a voice call.", t(R.string.calls_camera_refused))
+        assertEquals("Camera, on", t(R.string.calls_cd_camera_on))
+        assertEquals("Camera, off", t(R.string.calls_cd_camera_off))
+        assertEquals("Video, off", t(R.string.calls_cd_video_off))
+        // ANDROID-PLAN 0.1.42's rationale, kept (the lead's ruling #21467).
+        assertEquals(
+            "To show your face in a call, VettID needs the camera. It's used only while you're in a video call.",
+            t(R.string.calls_camera_body),
+        )
+    }
+
+    /** (C4) A camera prompt goes with what it was for. */
+    @Test
+    fun aCameraPromptEndsWithWhatItWasFor() {
+        fun live(phase: CallPhase, video: Boolean = false, asked: Boolean = false) =
+            CallState.Live("c1", CallDirection.INCOMING, phase, video = video, videoAsked = asked)
+        val use = com.vettid.core.calls.CameraUse.entries.associateWith { com.vettid.core.calls.CameraRequest(it, "c1") }
+        val ok = CallViewModel::cameraStillWanted
+        assertTrue(ok(use.getValue(com.vettid.core.calls.CameraUse.CALL), CallState.Idle))
+        assertTrue(ok(use.getValue(com.vettid.core.calls.CameraUse.ANSWER), live(CallPhase.INCOMING)))
+        assertFalse(ok(use.getValue(com.vettid.core.calls.CameraUse.ANSWER), live(CallPhase.CONNECTING)))
+        assertTrue(ok(use.getValue(com.vettid.core.calls.CameraUse.ADD), live(CallPhase.ACTIVE)))
+        assertFalse("video came on meanwhile", ok(use.getValue(com.vettid.core.calls.CameraUse.ADD), live(CallPhase.ACTIVE, video = true)))
+        assertTrue(ok(use.getValue(com.vettid.core.calls.CameraUse.ACCEPT), live(CallPhase.ACTIVE, asked = true)))
+        assertFalse("the offer timed out", ok(use.getValue(com.vettid.core.calls.CameraUse.ACCEPT), live(CallPhase.ACTIVE)))
+    }
 }
