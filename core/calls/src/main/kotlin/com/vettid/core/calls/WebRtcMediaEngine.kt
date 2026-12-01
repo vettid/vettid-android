@@ -737,6 +737,8 @@ class WebRtcMediaEngine private constructor(
     /** At most [MAX_VIDEO_BPS] (VAULT-MESSAGING 0.98.0 "Bandwidth"), on a relayed and a direct path alike. */
     private fun limitVideo(t: RtpTransceiver) {
         val p = t.sender.parameters
+        // One encoding: no simulcast layer the limit (or the SSRC check) would miss.
+        check(p.encodings.size == 1) { "video encodings: ${p.encodings.size}" }
         p.encodings.forEach { it.maxBitrateBps = MAX_VIDEO_BPS }
         check(t.sender.setParameters(p)) { "the video bitrate was refused" }
     }
