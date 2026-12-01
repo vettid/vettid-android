@@ -229,7 +229,7 @@ class WebRtcMediaEngine private constructor(
         try {
             CallMedia.requireSections(sdp, media, videoExisted)
         } catch (e: com.vettid.core.crypto.CryptoException) {
-            throw MediaNotEncryptedException("sections: ${e.message}").apply { initCause(e) }
+            throw MediaNotEncryptedException("sections").apply { initCause(e) }
         }
     }
 
