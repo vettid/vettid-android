@@ -660,7 +660,8 @@ internal class CallMachine(
         // (C4) A video call only from an engine that has video; its camera is the member's own choice (this call).
         val withVideo = video && engine.video
         s.media = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
-        s.videoOn = withVideo
+        // (GC #21845 item 3) As with an add, the caller's camera starts only once the answer has video: until then
+        // this is the wish, and videoOn comes with the answer.
         s.videoWanted = withVideo
         s.lane.trySend {
             val sdp = engine.createOffer(offered.first(), withVideo)

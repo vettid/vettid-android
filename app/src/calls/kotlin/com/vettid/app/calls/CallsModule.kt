@@ -1,5 +1,8 @@
 package com.vettid.app.calls
 
+import com.vettid.core.data.lock.coversApp
+import com.vettid.core.data.lock.AppLockState
+import com.vettid.core.data.lock.AppLock
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -109,6 +112,13 @@ internal fun ownerCheckGatings(view: Flow<OwnerCheckView?>, now: () -> Instant):
 }.distinctUntilChanged()
 
 /**
+ * (C4, GC #21845 item 1) Whether the call screen can be seen, for the camera's "in front": an activity of the app
+ * started, with neither the app lock's cover ([coversApp]) nor the daily owner check over it.
+ */
+internal fun callScreenSeen(front: Flow<Boolean>, lock: Flow<AppLockState>, ownerCheckGated: Flow<Boolean>): Flow<Boolean> =
+    combine(front, lock, ownerCheckGated) { f, l, g -> f && !l.coversApp() && !g }.distinctUntilChanged()
+
+/**
  * Calls in every build, release included (owner decision 2026-11-14): the one [CallsController] of the process on the
  * app's vault. Calls show while the vault is open on this phone and no release update is required ([callsOpen]).
  */
@@ -191,6 +201,7 @@ object CallsModule {
         @ApplicationContext context: Context,
         manager: VaultManager,
         prefs: PreferencesRepository,
+        appLock: AppLock,
         @AppScope scope: CoroutineScope,
     ): CallsController = CallsController(
         vault = ManagerVault(manager, prefs, scope),
@@ -214,8 +225,15 @@ object CallsModule {
         // (C4) A change of the default network restarts a live call's ICE (the machine ignores it with no call).
         DefaultNetworkWatch.register(context) { controller.networkChanged() }
         // (C4, GC #21334) The camera stops when the app goes to the background (no activity of the app started: not a
-        // dialog or the app switcher), and comes back with it.
-        scope.launch { com.vettid.app.notify.AppForeground.visibleFlow.collect { controller.appInBackground(!it) } }
+        // dialog or the app switcher), and comes back with it; (GC #21845) and while the lock or the daily check
+        // covers the call screen.
+        scope.launch {
+            callScreenSeen(
+                com.vettid.app.notify.AppForeground.visibleFlow,
+                appLock.state,
+                ownerCheckGatings(manager.ownerCheck.ownerCheck, Instant::now),
+            ).collect { controller.appInBackground(!it) }
+        }
     }
 
     @Provides
