@@ -79,8 +79,6 @@ class ShellViewModel @Inject constructor(
     /** A notification's tap waiting for the shell (ANDROID-PLAN 0.1.23). */
     val tap: StateFlow<NotificationOpenInbox.Open?> = taps.pending
 
-    fun tapTaken() = taps.consume()
-
     /** [tap] was taken: a newer tap that came meanwhile stays (#472 round, Opus L). */
     fun tapTaken(tap: NotificationOpenInbox.Open) = taps.consume(tap)
 

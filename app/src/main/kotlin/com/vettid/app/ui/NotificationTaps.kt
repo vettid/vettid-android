@@ -57,3 +57,30 @@ internal suspend fun takeTap(
     consume()
     go(target)
 }
+
+/**
+ * The shell's effect for a notification's [tap] (keyed on the tap and [gated]):
+ *   - while the release gate is up nothing is opened, and a tap waiting behind it is marked, so it settles (GC #21550, 1);
+ *   - an ungated run with no tap: the shell is live, so a tap that comes later waited for nothing (#472 round);
+ *   - otherwise the tap is taken ([TapWait.take]: whether it waited), its target resolved and only then the tap consumed
+ *     ([takeTap]), and [go] opens it.
+ */
+internal suspend fun runTapEffect(
+    tap: NotificationOpenInbox.Open?,
+    gated: Boolean,
+    wait: TapWait,
+    resolve: suspend (String) -> FeedTarget?,
+    consume: (NotificationOpenInbox.Open) -> Unit,
+    go: (NotificationOpenInbox.Open, FeedTarget?, Boolean) -> Unit,
+) {
+    if (gated) {
+        if (tap != null) wait.covered()
+        return
+    }
+    val t = tap ?: run {
+        wait.seenLive()
+        return
+    }
+    val waited = wait.take(t)
+    takeTap(t, resolve, consume = { consume(t) }) { target -> go(t, target, waited) }
+}

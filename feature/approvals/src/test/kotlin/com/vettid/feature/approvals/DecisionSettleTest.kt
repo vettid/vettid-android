@@ -366,4 +366,25 @@ class DecisionSettleTest {
         }
         rule.onNodeWithText("settled").assertExists()
     }
+
+    /**
+     * (GC #21550, 2) A live screen, still in front, settles again when a cover comes up (its epoch changes), then goes live
+     * after the second.
+     */
+    @Test
+    fun aLiveScreenSettlesAgainWhenACoverComesUp() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+        ApprovalsDeciding.coverUp()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(100) // the new epoch, then the effect's reset: a few frames, well under the second
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
 }

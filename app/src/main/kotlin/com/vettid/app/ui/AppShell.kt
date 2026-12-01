@@ -602,18 +602,11 @@ fun AppShell(
     // start); a tap that waited for the release gate is marked while the gate is up.
     val tapWait = remember { TapWait() }
     LaunchedEffect(tap, gated) {
-        if (gated) {
-            // (GC #21550, 1) A tap that waits for the release gate settles too, whenever the gate came up.
-            if (tap != null) tapWait.covered()
-            return@LaunchedEffect
-        }
-        // An ungated run with no tap: the shell is live, so a tap that comes later waited for nothing (#472 round).
-        val t = tap ?: run {
-            tapWait.seenLive()
-            return@LaunchedEffect
-        }
-        val waited = tapWait.take(t)
-        takeTap(t, resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } }, consume = { shell.tapTaken(t) }) { target ->
+        runTapEffect(
+            tap, gated, tapWait,
+            resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } },
+            consume = { shell.tapTaken(it) },
+        ) { t, target, waited ->
             when (t) {
                 NotificationOpenInbox.Open.Settings -> navController.navigate(NotificationSettingsRoute) { launchSingleTop = true }
                 // A connection that is gone closes its own page back to where the member was.
