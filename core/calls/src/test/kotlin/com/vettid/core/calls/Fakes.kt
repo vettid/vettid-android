@@ -132,7 +132,11 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
     }
 
+    /** When set, applying an update answer waits until the test lets it. */
+    var acceptGate: Channel<Unit>? = null
+
     override suspend fun acceptUpdateAnswer(sdp: String) {
+        acceptGate?.receive()
         calls += "updateAnswer"
         onUpdateAnswer()
     }

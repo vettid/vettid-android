@@ -316,11 +316,15 @@ class CallMachineUpdateTest {
         m.networkChanged()
         advanceTimeBy(2_001)
         signalling.ice.clear()
+        val accept = kotlinx.coroutines.channels.Channel<Unit>(1)
+        engine.acceptGate = accept // the answer is being applied when the vault's error comes
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
         runCurrent()
-        engine.emit(MediaEvent.LocalCandidate(candidate(9)))
-        advanceTimeBy(1_000)
         gate.trySend(Unit) // this device's vault never answered it
+        runCurrent()
+        accept.trySend(Unit)
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(9)))
         advanceTimeBy(1_000)
         assertFalse("not rolled back", engine.calls.contains("rollbackUpdate"))
         assertEquals(listOf(listOf(candidate(9))), signalling.ice)
