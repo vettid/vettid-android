@@ -436,14 +436,17 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
                     ) {
                         Icon(Icons.Outlined.Call, contentDescription = stringResource(R.string.messages_call))
                     }
-                    IconButton(
-                        onClick = actions.onVideoCall,
-                        enabled = state.callEnabled,
-                        modifier = Modifier
-                            .testTag("conversation_video_call")
-                            .semantics { off?.let { stateDescription = it } },
-                    ) {
-                        Icon(Icons.Outlined.Videocam, contentDescription = stringResource(R.string.messages_video_call))
+                    // (GC #21845 item 4) Only on a phone with a usable camera.
+                    if (state.videoCalls) {
+                        IconButton(
+                            onClick = actions.onVideoCall,
+                            enabled = state.callEnabled,
+                            modifier = Modifier
+                                .testTag("conversation_video_call")
+                                .semantics { off?.let { stateDescription = it } },
+                        ) {
+                            Icon(Icons.Outlined.Videocam, contentDescription = stringResource(R.string.messages_video_call))
+                        }
                     }
                 }
                 IconButton(onClick = actions.onDetails) {

@@ -73,6 +73,8 @@
     <string name="calls_video_switched_voice">%1$s switched to a voice call.</string>
     <string name="calls_change_failed">Couldn\'t change the call. It\'s still going.</string>
     <string name="calls_camera_refused">The camera isn\'t allowed. This is a voice call.</string>
+    <!-- (C4) Owner decision a, GC #21846: the camera stopped on its own mid-call. -->
+    <string name="calls_camera_stopped">Your camera stopped. The call is still going.</string>
     <string name="calls_cd_camera_on">Camera, on</string>
     <string name="calls_cd_camera_off">Camera, off</string>
     <string name="calls_cd_video_off">Video, off</string>

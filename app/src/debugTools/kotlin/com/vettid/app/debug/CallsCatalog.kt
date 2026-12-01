@@ -55,11 +55,15 @@ internal object CallsCatalog {
 
     @Composable
     private fun Call(call: CallState, speaker: Boolean = false, name: String? = NAME) =
-        CallScreen(CallUiState(call, name, firstName = "Ada", speaker = speaker, canSpeaker = true), actions, now = { t0.plusSeconds(252) })
+        CallScreen(
+            CallUiState(call, name, firstName = "Ada", speaker = speaker, canSpeaker = true, videoCalls = true),
+            actions,
+            now = { t0.plusSeconds(252) },
+        )
 
     @Composable
     private fun Notice(n: CallNotice) =
-        CallScreen(CallUiState(live(CallPhase.ACTIVE), NAME, firstName = "Ada", notice = n), actions, now = { t0.plusSeconds(252) })
+        CallScreen(CallUiState(live(CallPhase.ACTIVE), NAME, firstName = "Ada", notice = n, videoCalls = true), actions, now = { t0.plusSeconds(252) })
 
     @Composable
     private fun Ended(reason: CallEnd, direction: CallDirection = CallDirection.OUTGOING) =
@@ -102,7 +106,7 @@ internal object CallsCatalog {
         "calls.in_call_reconnecting" to { Call(live(CallPhase.ACTIVE, reconnecting = true)) },
         // (C4) Video in calls. The pictures are blank here (no media stack in the catalog).
         "calls.video_incoming" to { Call(live(CallPhase.INCOMING, CallDirection.INCOMING).copy(videoCall = true)) },
-        "calls.video_in_call" to { Call(live(CallPhase.ACTIVE).copy(video = true, videoCall = true)) },
+        "calls.video_in_call" to { Call(live(CallPhase.ACTIVE).copy(video = true, videoCall = true, cameraRunning = true, canSwitchCamera = true)) },
         "calls.video_camera_off" to { Call(live(CallPhase.ACTIVE).copy(video = true, videoCall = true, cameraOn = false)) },
         "calls.video_asking" to { Call(live(CallPhase.ACTIVE).copy(askingVideo = true)) },
         "calls.video_asked" to { Call(live(CallPhase.ACTIVE).copy(videoAsked = true)) },
@@ -110,10 +114,11 @@ internal object CallsCatalog {
         "calls.video_switched_voice" to { Notice(CallNotice.SWITCHED_TO_VOICE) },
         "calls.video_change_failed" to { Notice(CallNotice.CHANGE_FAILED) },
         "calls.video_camera_refused" to { Notice(CallNotice.CAMERA_REFUSED) },
+        "calls.video_camera_stopped" to { Notice(CallNotice.CAMERA_STOPPED) },
         "calls.camera" to {
             Box {
                 Call(live(CallPhase.ACTIVE))
-                CameraPrompt {}
+                CameraPrompt(onAnswered = {})
             }
         },
         "calls.ended_hung_up" to { Ended(CallEnd.HUNG_UP) },

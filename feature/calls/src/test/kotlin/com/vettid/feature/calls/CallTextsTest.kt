@@ -10,6 +10,7 @@ import com.vettid.core.calls.CallPhase
 import com.vettid.core.calls.CallState
 import com.vettid.core.calls.CallsDiagnostics
 import com.vettid.core.calls.CallDirection
+import com.vettid.core.calls.CallNotice
 import com.vettid.core.calls.MediaConfig
 import com.vettid.core.calls.MediaDiagnostics
 import org.junit.Assert.assertEquals
@@ -180,6 +181,8 @@ class CallTextsTest {
         assertEquals("Ada switched to a voice call.", t(R.string.calls_video_switched_voice, "Ada"))
         assertEquals("Couldn't change the call. It's still going.", t(R.string.calls_change_failed))
         assertEquals("The camera isn't allowed. This is a voice call.", t(R.string.calls_camera_refused))
+        // Owner decision a, GC #21846.
+        assertEquals("Your camera stopped. The call is still going.", t(R.string.calls_camera_stopped))
         assertEquals("Camera, on", t(R.string.calls_cd_camera_on))
         assertEquals("Camera, off", t(R.string.calls_cd_camera_off))
         assertEquals("Video, off", t(R.string.calls_cd_video_off))
@@ -214,6 +217,36 @@ class CallTextsTest {
         val answerA = com.vettid.core.calls.CameraRequest(com.vettid.core.calls.CameraUse.ANSWER, callId = "A")
         assertTrue(CallViewModel.cameraStillWanted(answerA, a))
         assertFalse("another call rings now", CallViewModel.cameraStillWanted(answerA, b))
+    }
+
+    /** (GC #21845 item 5) A call's camera prompt goes once a call is live: that call wins. */
+    @Test
+    fun aCallsCameraPromptGoesOnceACallIsLive() {
+        val place = com.vettid.core.calls.CameraRequest(com.vettid.core.calls.CameraUse.CALL, "c2")
+        assertTrue(CallViewModel.cameraStillWanted(place, CallState.Idle))
+        assertFalse(CallViewModel.cameraStillWanted(place, CallState.Live("c1", CallDirection.INCOMING, CallPhase.INCOMING, callId = "A")))
+    }
+
+    /** (GC #21845 item 5) The microphone's prompt for an answer holds only for the call it was for. */
+    @Test
+    fun aMicrophonePromptForAnAnswerIsForItsOwnCall() {
+        val a = CallState.Live("c1", CallDirection.INCOMING, CallPhase.INCOMING, callId = "A")
+        val b = CallState.Live("c1", CallDirection.INCOMING, CallPhase.INCOMING, callId = "B")
+        val answerA = com.vettid.core.calls.MicrophoneRequest(null, callId = "A")
+        assertTrue(CallViewModel.stillWanted(answerA, a))
+        assertFalse("another call rings now", CallViewModel.stillWanted(answerA, b))
+    }
+
+    /** (GC #21845 item 6; F2/F6) A line shows only with its own call, and not once that call has ended. */
+    @Test
+    fun aLineShowsOnlyWithItsCall() {
+        val a = CallState.Live("c1", CallDirection.OUTGOING, CallPhase.ACTIVE, callId = "A")
+        val b = CallState.Live("c1", CallDirection.OUTGOING, CallPhase.ACTIVE, callId = "B")
+        val line = com.vettid.core.calls.CallLine(CallNotice.CHANGE_FAILED, "A")
+        assertEquals(CallNotice.CHANGE_FAILED, CallViewModel.shownNotice(line, a))
+        assertEquals(null, CallViewModel.shownNotice(line, b))
+        assertEquals(null, CallViewModel.shownNotice(line, CallState.Ended("c1", CallDirection.OUTGOING, CallEnd.HUNG_UP, "A")))
+        assertEquals("a line with no call", null, CallViewModel.shownNotice(com.vettid.core.calls.CallLine(CallNotice.CHANGE_FAILED, null), a))
     }
 }
 

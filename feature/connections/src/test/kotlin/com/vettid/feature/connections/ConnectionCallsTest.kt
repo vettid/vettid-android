@@ -184,4 +184,28 @@ class ConnectionCallsTest {
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         rule.onNodeWithTag("pill_hint").assertDoesNotExist()
     }
+
+    /** (C4, GC #21845 item 8) "Video call" goes on Call's terms, and only on a phone with a usable camera. */
+    @Test
+    fun theVideoCallGoesOnCallsTermsWithACamera() = runTest {
+        social.seed(listOf(FakeSocial.connection("c1", "Ada Lovelace")))
+        val vm = vm()
+        read()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canCall && vm.uiState.value.videoCalls)
+        vm.callVideo()
+        assertEquals(listOf("c1"), calls.calledVideo)
+        read("c1" to ConnectionCalls(allowed = false))
+        advanceUntilIdle()
+        vm.callVideo()
+        assertEquals("calls off: none", listOf("c1"), calls.calledVideo)
+        read()
+        calls.videoCalls = false
+        val noCamera = vm()
+        advanceUntilIdle()
+        assertFalse(noCamera.uiState.value.videoCalls)
+        noCamera.callVideo()
+        assertEquals("no camera: none", listOf("c1"), calls.calledVideo)
+    }
 }
+

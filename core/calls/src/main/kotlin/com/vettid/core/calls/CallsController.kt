@@ -141,6 +141,8 @@ data class MicrophoneRequest(
     val call: String?,
     /** (C4) The call or answer that waits is a video one: the camera is asked for next. */
     val video: Boolean = false,
+    /** (GC #21845 item 5) The ringing call an answer is for: a prompt answered after it has gone does nothing to the next. */
+    val callId: String? = null,
 )
 
 /** (C4) What waits for the camera permission ([CallsController.cameraNeeded]). */
@@ -214,7 +216,7 @@ data class CallsDiagnostics(
 @Suppress("LongParameterList", "TooManyFunctions")
 class CallsController(
     private val vault: CallVault,
-    engines: MediaEngineFactory,
+    private val engines: MediaEngineFactory,
     private val scope: CoroutineScope,
     private val audio: CallAudio,
     private val tones: CallTones,
@@ -352,14 +354,17 @@ class CallsController(
     /** (C4) A use of the camera waits for its permission: ask for it (the rationale, then the system), then [cameraAnswered]. */
     val cameraNeeded: SharedFlow<CameraRequest> = cameraFlow.asSharedFlow()
 
-    private val noticeFlow = MutableSharedFlow<CallNotice>(extraBufferCapacity = 4)
+    private val noticeFlow = MutableSharedFlow<CallLine>(extraBufferCapacity = 4)
 
     /**
      * (C4) The call screen's one-time lines: what the other side did with video ([CallMachine.notices]), a change of the
      * member's own that failed ("Couldn't change the call. It's still going.", once per failed change), and a refused
      * camera.
      */
-    val notices: SharedFlow<CallNotice> = noticeFlow.asSharedFlow()
+    val notices: SharedFlow<CallLine> = noticeFlow.asSharedFlow()
+
+    /** (C4, GC #21845 item 4) Whether this phone can make video calls (a usable camera): the video buttons show only then. */
+    override val videoCalls: Boolean get() = engines.video
 
     private val microphoneFlow = MutableSharedFlow<MicrophoneRequest>(extraBufferCapacity = 1)
 
@@ -440,9 +445,8 @@ class CallsController(
             }
         }
         scope.launch { machine.state.collect { around(it) } }
+        // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
         scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
-        // Each failed change of the member's own is counted once by the machine: one line each.
-        scope.launch { machine.changeFailures.drop(1).collect { noticeFlow.emit(CallNotice.CHANGE_FAILED) } }
         // The calls known to have ended are kept across a lock of the vault, never into another vault.
         scope.launch { vault.vaultLeft.collect { machine.vaultChanged() } }
         scope.launch { signalling.refused.collect { n -> diagnosticsFlow.update { it.copy(refused = n) } } }
@@ -494,6 +498,8 @@ class CallsController(
     override fun callVideo(connectionId: String) {
         if (availabilityFlow.value != CallAvailability.READY) return
         when {
+            // No usable camera here (the button is hidden then): a voice call, the camera never asked for.
+            !engines.video -> call(connectionId)
             !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(connectionId, video = true))
             !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.CALL, connectionId))
             else -> machine.call(connectionId, video = true)
@@ -506,7 +512,9 @@ class CallsController(
      */
     fun answer(withVideo: Boolean = false) {
         when {
-            !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo))
+            !microphoneGranted() ->
+                microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo && engines.video, callId = liveCallId()))
+            withVideo && !engines.video -> machine.answer(withVideo = false)
             withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER, callId = liveCallId()))
             else -> machine.answer(withVideo)
         }
@@ -514,15 +522,19 @@ class CallsController(
 
     /** (C4) "Video" ([on]) or "Voice only". Adding asks for the camera first if it is needed; dropping takes effect at once. */
     fun setVideo(on: Boolean) {
-        if (on && !cameraGranted()) cameraFlow.tryEmit(CameraRequest(CameraUse.ADD, callId = liveCallId())) else machine.setVideo(on)
+        when {
+            on && !engines.video -> Unit // no usable camera: the button is hidden
+            on && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ADD, callId = liveCallId()))
+            else -> machine.setVideo(on)
+        }
     }
 
     /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer; turning on asks for the camera first. */
     fun answerVideoOffer(accept: Boolean) {
-        if (accept && !cameraGranted()) {
-            cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT, callId = liveCallId()))
-        } else {
-            machine.answerVideoOffer(accept)
+        when {
+            accept && !engines.video -> machine.answerVideoOffer(false) // no usable camera: answered audio
+            accept && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT, callId = liveCallId()))
+            else -> machine.answerVideoOffer(accept)
         }
     }
 
@@ -542,18 +554,25 @@ class CallsController(
         val camera = granted && cameraGranted()
         val live = machine.state.value as? CallState.Live
         // A request for a live call that has gone (or been replaced) does nothing; a call to place needs calls open.
-        val stillThere = when (request.use) {
-            CameraUse.CALL -> request.call != null && availabilityFlow.value == CallAvailability.READY
-            else -> live != null && live.callId != null && live.callId == request.callId
-        }
-        if (!stillThere) return
-        if (!camera) noticeFlow.tryEmit(CallNotice.CAMERA_REFUSED)
+        if (!stillThere(request, live)) return
+        // The line belongs to its call: a call placed as voice says it once placed (the machine), the others now.
+        if (!camera && request.use != CameraUse.CALL) noticeFlow.tryEmit(CallLine(CallNotice.CAMERA_REFUSED, request.callId))
         when (request.use) {
-            CameraUse.CALL -> machine.call(checkNotNull(request.call), video = camera)
+            CameraUse.CALL -> {
+                val to = checkNotNull(request.call)
+                if (camera) machine.call(to, video = true) else machine.callWithoutCamera(to)
+            }
             CameraUse.ANSWER -> machine.answer(withVideo = camera)
             CameraUse.ADD -> if (camera) machine.setVideo(true)
             CameraUse.ACCEPT -> machine.answerVideoOffer(camera)
         }
+    }
+
+    /** Whether what [request] waited for is still there: a call to place, or the live call it was for. */
+    private fun stillThere(request: CameraRequest, live: CallState.Live?): Boolean = when (request.use) {
+        // (GC #21845 item 5) A call to place only while no call is live: a call that came meanwhile wins.
+        CameraUse.CALL -> request.call != null && availabilityFlow.value == CallAvailability.READY && live == null
+        else -> live != null && live.callId != null && live.callId == request.callId
     }
 
     private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId

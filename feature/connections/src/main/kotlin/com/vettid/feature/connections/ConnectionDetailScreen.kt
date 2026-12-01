@@ -164,7 +164,7 @@ fun ConnectionDetailScreen(state: ConnectionDetailUiState, actions: DetailAction
                             actions.onVideoCall,
                             enabled = state.canCall,
                             stateDescription = callHint,
-                        ).takeIf { callShown },
+                        ).takeIf { videoCallShown(callShown, state) },
                         PillAction(
                             if (c.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
                             stringResource(
@@ -526,3 +526,6 @@ internal val ConnectionDetailUiState.callHintShown: Boolean
 
 /** The connection's first name for a sentence of the location texts (the card, the ask dialog), else [fallback] (isolated). */
 internal fun firstOf(c: ConnectionInfo, fallback: String): String = sharingName(c)?.let { AccountNames.isolate(it) } ?: fallback
+
+/** (C4, GC #21845 item 4) "Video call" on Call's terms, on a phone with a usable camera only. */
+private fun videoCallShown(callShown: Boolean, state: ConnectionDetailUiState): Boolean = callShown && state.videoCalls

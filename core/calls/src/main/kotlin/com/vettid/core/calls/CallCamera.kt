@@ -27,6 +27,10 @@ internal class CallCamera(
     private val context: Context?,
     private val egl: EglBase?,
     private val post: (() -> Unit) -> Unit,
+    /** (GC #21845 item 4) The camera opened faces the member ([Boolean] true) or away: told at each open and switch. */
+    private val onFacing: (Boolean) -> Unit = {},
+    /** (GC #21845 item 4) The camera stopped on its own (an error, taken by another app, frozen): it is off now. */
+    private val onFailed: () -> Unit = {},
 ) {
     private var source: VideoSource? = null
     private var videoTrack: VideoTrack? = null
@@ -65,9 +69,10 @@ internal class CallCamera(
     }
 
     /** Whether the phone has a camera this call can use: without one the engine offers and takes no video. */
-    val available: Boolean by lazy {
-        context?.let { runCatching { Camera2Enumerator(it).deviceNames.isNotEmpty() }.getOrDefault(false) } ?: false
-    }
+    val available: Boolean by lazy { context?.let { facings(it).isNotEmpty() } ?: false }
+
+    /** (GC #21845 item 4) Whether the phone has a camera facing each way: Switch camera is offered only then. */
+    val canSwitch: Boolean by lazy { context?.let { facings(it).size == 2 } ?: false }
 
     /**
      * (The pair on #473) The answering device's hold until its first decrypted frame covers the camera too: the track is
@@ -135,7 +140,22 @@ internal class CallCamera(
     private fun open(ctx: Context): CameraVideoCapturer? {
         val cameras = Camera2Enumerator(ctx)
         val name = cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) == front } ?: cameras.deviceNames.firstOrNull()
-        return name?.let { cameras.createCapturer(it, null) }
+            ?: return null
+        // The facing of the camera actually opened (a phone with a rear camera only is never mirrored).
+        front = cameras.isFrontFacing(name)
+        onFacing(front)
+        var made: CameraVideoCapturer? = null
+        made = cameras.createCapturer(name, events { post { if (capturer === made) failed() } })
+        return made
+    }
+
+    /** The camera stopped on its own: off (black frames, still encrypted) until the member turns it on again. */
+    private fun failed() {
+        if (capturing) runCatching { capturer?.stopCapture() }
+        capturing = false
+        wanted = false
+        startBlack()
+        onFailed()
     }
 
     private fun apply() {
@@ -183,16 +203,40 @@ internal class CallCamera(
         while (d.hasRemaining()) d.put(value)
     }
 
-    private companion object {
-        const val TRACK_ID = "vettid-video"
-        const val WIDTH = 1280
-        const val HEIGHT = 720
-        const val FPS = 30
+    companion object {
+        /** Whether the phone has a usable camera at all (the call buttons are hidden without one). */
+        fun hasCamera(ctx: Context): Boolean = facings(ctx).isNotEmpty()
+
+        /** The facings of the phone's cameras (front true, back false); empty without a usable camera. */
+        private fun facings(ctx: Context): Set<Boolean> = runCatching {
+            val cameras = Camera2Enumerator(ctx)
+            cameras.deviceNames.map { cameras.isFrontFacing(it) }.toSet()
+        }.getOrDefault(emptySet())
+
+        /** The stack's camera events: an error, a disconnect (another app took it) or a freeze is [stopped]. */
+        private fun events(stopped: () -> Unit) = object : CameraVideoCapturer.CameraEventsHandler {
+            override fun onCameraError(errorDescription: String?) = stopped()
+
+            override fun onCameraDisconnected() = stopped()
+
+            override fun onCameraFreezed(errorDescription: String?) = stopped()
+
+            override fun onCameraOpening(cameraName: String?) = Unit
+
+            override fun onFirstFrameAvailable() = Unit
+
+            override fun onCameraClosed() = Unit
+        }
+
+        private const val TRACK_ID = "vettid-video"
+        private const val WIDTH = 1280
+        private const val HEIGHT = 720
+        private const val FPS = 30
 
         /** Black frames while the camera is off: small, 15 a second (chosen). */
-        const val BLACK_WIDTH = 320
-        const val BLACK_HEIGHT = 240
-        const val BLACK_FRAME_MS = 66L
+        private const val BLACK_WIDTH = 320
+        private const val BLACK_HEIGHT = 240
+        private const val BLACK_FRAME_MS = 66L
         const val BLACK_LUMA: Byte = 16
         const val NEUTRAL_CHROMA: Byte = -128
     }

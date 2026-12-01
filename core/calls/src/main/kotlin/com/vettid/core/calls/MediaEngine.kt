@@ -48,6 +48,9 @@ sealed interface MediaEvent {
 
     /** (C4) The camera in use after a switch: the front one or not. */
     data class Camera(val front: Boolean) : MediaEvent
+
+    /** (C4, GC #21845 item 4) The camera stopped on its own (an error, another app took it): it is off now. */
+    data object CameraStopped : MediaEvent
 }
 
 /**
@@ -208,6 +211,9 @@ interface MediaEngine {
     /** The other camera (front or back). */
     fun switchCamera() {}
 
+    /** (C4, GC #21845 item 4) Whether the phone has a camera facing each way: Switch camera is offered only then. */
+    val canSwitchCamera: Boolean get() = false
+
     /** A reading of the stack's statistics, or null while there are none. */
     suspend fun diagnostics(): MediaDiagnostics?
 
@@ -264,4 +270,7 @@ interface MediaEngineFactory {
 
     /** A new engine for one call. May load the media stack's native library (first call in the process). */
     fun create(config: MediaConfig): MediaEngine
+
+    /** (C4, GC #21845 item 4) Whether this phone can make video calls (a usable camera): the video buttons show only then. */
+    val video: Boolean get() = false
 }

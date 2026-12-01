@@ -665,6 +665,8 @@ data class ConnectionDetailUiState(
      * (owner decision 2026-11-12).
      */
     val callsOff: Boolean = false,
+    /** (C4, GC #21845 item 4) This phone can make video calls (a usable camera): "Video call" shows only then. */
+    val videoCalls: Boolean = false,
     /**
      * (C2, VAULT-MESSAGING §10.10 "Permission and limits") The "Calls with <First>" switch: only for a person who is
      * connected, on a vault with the permission once it has been read; null otherwise.
@@ -860,6 +862,7 @@ class ConnectionDetailViewModel @Inject constructor(
                 connection = c,
                 auth = auth[id],
                 canCall = call == CallAvailability.READY && perms.of(id).allowed,
+                videoCalls = calls.videoCalls,
                 callsOff = call == CallAvailability.READY && perms.supported && perms.known && !perms.of(id).allowed,
                 calls = perms.takeIf {
                     it.supported && it.known && c?.state == ConnectionState.ACTIVE && !c.service &&
@@ -1013,7 +1016,8 @@ class ConnectionDetailViewModel @Inject constructor(
 
     /** (C4) The pill's "Video call", on the same terms as Call. */
     fun callVideo() {
-        if (uiState.value.canCall && uiState.value.connection?.state == ConnectionState.ACTIVE) calls.callVideo(id)
+        val s = uiState.value
+        if (s.canCall && s.videoCalls && s.connection?.state == ConnectionState.ACTIVE) calls.callVideo(id)
     }
 
     /**

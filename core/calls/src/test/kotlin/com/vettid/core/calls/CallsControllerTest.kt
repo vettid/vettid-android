@@ -76,6 +76,9 @@ class CallsControllerTest {
 
         var incoming = false
 
+        /** (C4) The media of the incoming offer. */
+        var incomingMedia = "audio"
+
         /** (C2) The members of a form 2 offer; null: the offer is form 1. */
         var incomingParties: CallWire.Parties? = null
         var endGate: Channel<Unit>? = null
@@ -85,7 +88,7 @@ class CallsControllerTest {
             val ice = CallWire.IceConfig(CALL_ID, T0.plusSeconds(600), emptyList())
             val n = com.vettid.core.crypto.call.CallMedia.Negotiated(MediaSuite.AES_128_GCM, listOf(1))
             return IncomingCall(
-                CALL_ID, "conn-1", "audio", "v=0", T0.plusSeconds(45), Duration.ofSeconds(45), ice, n, ByteArray(1216), incomingParties,
+                CALL_ID, "conn-1", incomingMedia, "v=0", T0.plusSeconds(45), Duration.ofSeconds(45), ice, n, ByteArray(1216), incomingParties,
             )
         }
 
@@ -1998,7 +2001,7 @@ class CallsControllerTest {
         val asked = mutableListOf<CameraRequest>()
         val told = mutableListOf<CallNotice>()
         backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
-        backgroundScope.launch { c.notices.collect { told += it } }
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
         runCurrent()
         c.callVideo("conn-1")
         runCurrent()
@@ -2029,7 +2032,7 @@ class CallsControllerTest {
         vault.unlocked.value = true
         runCurrent()
         val told = mutableListOf<CallNotice>()
-        backgroundScope.launch { c.notices.collect { told += it } }
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
         runCurrent()
         c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-1"), granted = true)
         runCurrent()
@@ -2082,13 +2085,14 @@ class CallsControllerTest {
         val asked = mutableListOf<CameraRequest>()
         backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
         vault.gateway.incoming = true
+        vault.gateway.incomingMedia = "video" // (GC #21845 item 8) a video call, answered from the notification
         val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T62", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
         vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
         runCurrent()
         c.answer()
         runCurrent()
         assertTrue(asked.isEmpty())
-        assertTrue((videoEngines.created.single() as FakeEngine).videoCalls.none { it == "answer(accept)" })
+        assertEquals(listOf("answer(decline)"), (videoEngines.created.single() as FakeEngine).videoCalls)
     }
 
     /** (The review) An answer's camera prompt answered after its call has gone does nothing, and says nothing. */
@@ -2098,7 +2102,7 @@ class CallsControllerTest {
         vault.unlocked.value = true
         runCurrent()
         val told = mutableListOf<CallNotice>()
-        backgroundScope.launch { c.notices.collect { told += it } }
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
         runCurrent()
         c.cameraAnswered(CameraRequest(CameraUse.ANSWER, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = false)
         c.cameraAnswered(CameraRequest(CameraUse.ACCEPT, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = true)
@@ -2112,6 +2116,109 @@ class CallsControllerTest {
         runCurrent()
         assertTrue(told.isEmpty())
         assertTrue(videoEngines.created.isEmpty())
+    }
+
+    // --- (GC #21845) ---
+
+    /** A video call ringing here (or, with [active], answered and active), through the controller. */
+    private suspend fun TestScope.liveVideoCall(c: CallsController, active: Boolean): FakeEngine {
+        vault.unlocked.value = true
+        runCurrent()
+        vault.gateway.incoming = true
+        vault.gateway.incomingMedia = "video"
+        vault.gateway.incomingParties = CallWire.Parties(ByteArray(32) { 1 }, ByteArray(32) { 2 }) // form 2: updates
+        val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T62", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+        if (active) {
+            c.answer()
+            runCurrent()
+            val e = videoEngines.created.last() as FakeEngine
+            e.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+            e.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+            runCurrent()
+            assertEquals(CallPhase.ACTIVE, (c.state.value as CallState.Live).phase)
+        }
+        return videoEngines.created.lastOrNull() as? FakeEngine ?: FakeEngine()
+    }
+
+    /** (C3/C4/C5/C7, F1) The camera's answer for a live call ([use]), [granted] or refused. */
+    private fun cameraAnswerForALiveCall(use: CameraUse, granted: Boolean) = runTest {
+        val c = videoController()
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        liveVideoCall(c, active = use != CameraUse.ANSWER)
+        camera = granted
+        c.cameraAnswered(CameraRequest(use, callId = CALL_ID), granted = granted)
+        runCurrent()
+        val engine = videoEngines.created.last() as FakeEngine
+        val what = "$use granted=$granted: ${engine.videoCalls} $told"
+        if (use == CameraUse.ANSWER) assertTrue(what, (if (granted) "answer(accept)" else "answer(decline)") in engine.videoCalls)
+        if (use == CameraUse.ADD) assertEquals(what, granted, "update(video)" in engine.videoCalls)
+        assertEquals(what, if (granted) emptyList() else listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), told)
+    }
+
+    @Test fun anAnswersCameraGranted() = cameraAnswerForALiveCall(CameraUse.ANSWER, true)
+
+    @Test fun anAnswersCameraRefused() = cameraAnswerForALiveCall(CameraUse.ANSWER, false)
+
+    @Test fun anAddsCameraGranted() = cameraAnswerForALiveCall(CameraUse.ADD, true)
+
+    @Test fun anAddsCameraRefused() = cameraAnswerForALiveCall(CameraUse.ADD, false)
+
+    @Test fun anAcceptsCameraGranted() = cameraAnswerForALiveCall(CameraUse.ACCEPT, true)
+
+    @Test fun anAcceptsCameraRefused() = cameraAnswerForALiveCall(CameraUse.ACCEPT, false)
+
+    /** (GC #21845 item 5) A call to place waits for no live call: once one is live, its camera answer does nothing. */
+    @Test
+    fun aCallsCameraAnswerOnceACallIsLiveDoesNothing() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        val made = videoEngines.created.size
+        camera = true
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-2"), granted = true)
+        runCurrent()
+        assertEquals(made, videoEngines.created.size)
+        assertEquals(CALL_ID, (c.state.value as CallState.Live).callId)
+    }
+
+    /** (GC #21845 item 5) The microphone's request for an answer names the call it is for. */
+    @Test
+    fun theMicrophoneRequestNamesItsCall() = runTest {
+        val c = videoController()
+        val mic = mutableListOf<MicrophoneRequest>()
+        backgroundScope.launch { c.microphoneNeeded.collect { mic += it } }
+        liveVideoCall(c, active = false)
+        microphone = false
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(listOf(MicrophoneRequest(null, video = true, callId = CALL_ID)), mic)
+    }
+
+    /** (GC #21845 item 4) A phone with no usable camera: a voice call, an answer voice only, nothing asked. */
+    @Test
+    fun withoutACameraNothingAsksForIt() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        vault.unlocked.value = true
+        runCurrent()
+        assertFalse(c.videoCalls)
+        c.callVideo("conn-1")
+        runCurrent()
+        assertTrue("a voice call", (videoEngines.created.single() as FakeEngine).videoCalls.isEmpty())
+        c.hangUp()
+        runCurrent()
+        liveVideoCall(c, active = false)
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(listOf("answer(decline)"), (videoEngines.created.last() as FakeEngine).videoCalls)
+        c.setVideo(true)
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertTrue(asked.isEmpty())
     }
 }
 

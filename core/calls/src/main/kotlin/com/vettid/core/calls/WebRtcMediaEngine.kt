@@ -152,6 +152,8 @@ class WebRtcMediaEngine private constructor(
     override val events: Flow<MediaEvent> = channel.receiveAsFlow()
     override val video: Boolean get() = appContext != null && egl != null && camera.available
 
+    override val canSwitchCamera: Boolean get() = video && camera.canSwitch
+
     private var connection: PeerConnection? = null
     private var source: AudioSource? = null
     private var track: AudioTrack? = null
@@ -161,7 +163,12 @@ class WebRtcMediaEngine private constructor(
     private var receiverCryptor: FrameCryptor? = null
 
     // (C4) Video, on the worker. The video transceiver is found by its sender's id, as the audio one is.
-    private val camera = CallCamera(factory, appContext, egl) { onWorker(it) }
+    private val camera = CallCamera(
+        factory, appContext, egl,
+        post = { onWorker(it) },
+        onFacing = { channel.trySend(MediaEvent.Camera(it)) },
+        onFailed = { channel.trySend(MediaEvent.CameraStopped) },
+    )
     private var videoSenderId: String? = null
     private var videoSenderCryptor: FrameCryptor? = null
     private var videoReceiverCryptor: FrameCryptor? = null
@@ -994,6 +1001,9 @@ class WebRtcMediaEngine private constructor(
         /** A factory of engines for [context]'s process. Creating an engine loads the native library if needed. */
         fun factory(context: Context, testBuild: Boolean = false): MediaEngineFactory = object : MediaEngineFactory {
             override val suites: List<MediaSuite> = SUITES
+
+            // (GC #21845 item 4) Video only on a phone with a usable camera: known before any engine, for the buttons.
+            override val video: Boolean by lazy { CallCamera.hasCamera(context.applicationContext) }
 
             override fun create(config: MediaConfig): MediaEngine {
                 // The check next to the dangerous code: whatever asked, a build that was not made for the phone

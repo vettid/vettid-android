@@ -133,6 +133,8 @@ sealed interface CallState {
          * self-view is shown, and Switch camera offered, only then.
          */
         val cameraRunning: Boolean = false,
+        /** (C4, GC #21845 item 4) The phone has a camera facing each way: Switch camera is offered only then. */
+        val canSwitchCamera: Boolean = false,
     ) : CallState
 
     /** The last call, until it is dismissed or another begins. */
@@ -226,4 +228,13 @@ enum class CallNotice {
 
     /** The camera permission was refused: "The camera isn't allowed. This is a voice call." */
     CAMERA_REFUSED,
+
+    /** (Owner decision a, GC #21846) The camera stopped on its own mid-call: "Your camera stopped. The call is still going." */
+    CAMERA_STOPPED,
 }
+
+/**
+ * (C4, GC #21845 item 6) A one-time line and the call it belongs to ([callId]): the screen shows it only for that call,
+ * so a line never reaches the next one.
+ */
+data class CallLine(val notice: CallNotice, val callId: String?)

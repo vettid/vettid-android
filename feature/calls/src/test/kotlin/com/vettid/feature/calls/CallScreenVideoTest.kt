@@ -39,13 +39,15 @@ class CallScreenVideoTest {
         asked: Boolean = false,
         asking: Boolean = false,
         cameraOn: Boolean = true,
+        canSwitch: Boolean = true,
     ) = CallState.Live(
         "c1", CallDirection.INCOMING, phase, "01JB2Z6V9K3M4N5P6Q7R8S9T50", activeSince = t0,
         video = video, videoCall = videoCall, videoAsked = asked, askingVideo = asking, cameraOn = cameraOn,
+        canSwitchCamera = canSwitch,
     )
 
     private fun state(call: CallState, notice: CallNotice? = null) =
-        CallUiState(call = call, name = "Ada Lovelace", firstName = "Ada", notice = notice)
+        CallUiState(call = call, name = "Ada Lovelace", firstName = "Ada", notice = notice, videoCalls = true)
 
     /** (Owner decision a, #21358) The hold is taken when video starts and released when video is dropped. */
     @Test
@@ -150,6 +152,47 @@ class CallScreenVideoTest {
         assertEquals(1, rule.onAllNodesWithTagCount("call_video_self"))
         rule.onNodeWithTag("call_switch_camera").performClick()
         assertEquals(1, switched)
+    }
+
+    /** (GC #21845 item 4) Switch camera only on a phone with a camera facing each way. */
+    @Test
+    fun noSwitchWithOneCamera() {
+        val s = state(live(video = true, canSwitch = false).copy(cameraRunning = true))
+        rule.setContent { CallScreen(s, CallActions({}, {}, {}, {}, {}, {}), now = { t0 }) }
+        assertEquals(0, rule.onAllNodesWithTagCount("call_switch_camera"))
+        rule.onNodeWithTag("call_camera_toggle").assertExists()
+    }
+
+    /** (GC #21845 item 4) Without a usable camera: no Video in a voice call, and a video call is answered as voice. */
+    @Test
+    fun noVideoButtonsWithoutACamera() {
+        var s by mutableStateOf(state(live()).copy(videoCalls = false))
+        rule.setContent { CallScreen(s, CallActions({}, {}, {}, {}, {}, {}), now = { t0 }) }
+        assertEquals(0, rule.onAllNodesWithTagCount("call_video"))
+        s = state(live(phase = CallPhase.INCOMING, videoCall = true)).copy(videoCalls = false)
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTagCount("call_answer_video"))
+        rule.onNodeWithTag("call_answer").assertExists()
+    }
+
+    /** (Owner decision a, GC #21846) The camera stopping shows its line. */
+    @Test
+    fun theCameraStoppedLine() {
+        val s = state(live(video = true), CallNotice.CAMERA_STOPPED)
+        rule.setContent { CallScreen(s, CallActions({}, {}, {}, {}, {}, {}), now = { t0 }) }
+        rule.onNodeWithText("Your camera stopped. The call is still going.").assertExists()
+    }
+
+    /** (GC #21845 item 5) Dismissing the camera prompt only closes it: no answer, granted or refused. */
+    @Test
+    fun dismissingTheCameraPromptOnlyClosesIt() {
+        val answered = mutableListOf<Boolean>()
+        var dismissed = 0
+        rule.setContent { CameraPrompt(onAnswered = { answered += it }, onDismiss = { dismissed++ }) }
+        androidx.test.espresso.Espresso.pressBack()
+        rule.waitForIdle()
+        assertEquals(1, dismissed)
+        assertTrue("never an answer", answered.isEmpty())
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagCount(tag: String) =

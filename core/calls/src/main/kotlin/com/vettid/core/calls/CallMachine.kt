@@ -159,7 +159,7 @@ internal class CallMachine(
     private val endedOtherEnds = HashMap<String, SignalEvent.End>()
 
     private sealed interface Msg {
-        data class Call(val connectionId: String, val video: Boolean = false) : Msg
+        data class Call(val connectionId: String, val video: Boolean = false, val cameraRefused: Boolean = false) : Msg
         data class Answer(val video: Boolean = false) : Msg
 
         /** (C4) How many video streams the stack receives now. */
@@ -384,6 +384,9 @@ internal class CallMachine(
         /** (C4) The camera in use is the front one (the first), as the engine last said. */
         var frontCamera = true
 
+        /** (GC #21845 item 6) Placed as voice for want of the camera: its line shows once the call has its id. */
+        var cameraRefused = false
+
         /** (C4) What the engine was last told of the camera ([applyCamera]); null: nothing yet. */
         var cameraApplied: Boolean? = null
 
@@ -472,6 +475,12 @@ internal class CallMachine(
     /** Calls [connectionId]. Ignored while a call is live, and while the vault is locking or locked ([closed]). */
     fun call(connectionId: String, video: Boolean = false) = post(Msg.Call(connectionId, video))
 
+    /**
+     * (GC #21845 item 6) A video call placed as voice because the camera was refused: "The camera isn't allowed" shows
+     * once the call is placed, tied to it.
+     */
+    fun callWithoutCamera(connectionId: String) = post(Msg.Call(connectionId, video = false, cameraRefused = true))
+
     /** Answers the ringing call. */
     fun answer(withVideo: Boolean = false) = post(Msg.Answer(withVideo))
 
@@ -493,10 +502,10 @@ internal class CallMachine(
     /** (C4, "Switch camera") The other camera (front or back), with no update. */
     fun switchCamera() = post(Msg.SwitchCamera)
 
-    private val noticesFlow = MutableSharedFlow<CallNotice>(extraBufferCapacity = NOTICES_BUFFER)
+    private val noticesFlow = MutableSharedFlow<CallLine>(extraBufferCapacity = NOTICES_BUFFER)
 
     /** (C4) What the other side did with video, for the call screen's one-time line. */
-    val notices: SharedFlow<CallNotice> = noticesFlow.asSharedFlow()
+    val notices: SharedFlow<CallLine> = noticesFlow.asSharedFlow()
 
     /** Declines the ringing call. */
     fun decline() = post(Msg.Decline)
@@ -540,7 +549,7 @@ internal class CallMachine(
     private fun handle(m: Msg) {
         val s = session
         when (m) {
-            is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId, m.video)
+            is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId, m.video, m.cameraRefused)
             // Not answered while the vault is not open: the lock's hang-up behind this (the hook's, or the one the
             // controller posts at every close, a lock an unlock overtook included) declines the call.
             is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed) answerIncoming(s, m.video)
@@ -692,8 +701,9 @@ internal class CallMachine(
     }
 
     @Suppress("ReturnCount")
-    private fun startOutgoing(connectionId: String, video: Boolean = false) {
+    private fun startOutgoing(connectionId: String, video: Boolean = false, cameraRefused: Boolean = false) {
         val s = newSession(connectionId, CallDirection.OUTGOING)
+        s.cameraRefused = cameraRefused
         publish(s)
         if (!openEngine(s)) return
         val engine = s.engine ?: return
@@ -781,6 +791,10 @@ internal class CallMachine(
         val early = s.early.toList()
         s.early.clear()
         s.callId = m.call.callId
+        if (s.cameraRefused) {
+            s.cameraRefused = false
+            line(s, CallNotice.CAMERA_REFUSED)
+        }
         // An offer held before the call had its id, that turns out to carry this very id, is no other call.
         if (s.glareOffer?.callId == m.call.callId) s.glareOffer = null
         forgetEndedGlareOffer(s, early)
@@ -1285,6 +1299,13 @@ internal class CallMachine(
                 s.frontCamera = e.front
                 publish(s)
             }
+            // (GC #21845 item 4; owner decision a, GC #21846) The camera stopped on its own: off (the Camera toggle shows
+            // off, the self-view goes), the call goes on with audio and the other side's video, and one line says why.
+            MediaEvent.CameraStopped -> if (s.cameraApplied == true) {
+                s.cameraChoice = false
+                publish(s)
+                line(s, CallNotice.CAMERA_STOPPED)
+            }
         }
     }
 
@@ -1673,7 +1694,7 @@ internal class CallMachine(
         if (s.reAddAfterDrop) {
             // The re-add waited for a drop that did not go through: refused as an ordinary failure.
             s.reAddAfterDrop = false
-            changeFailuresFlow.update { it + 1 }
+            changeFailedLine(s)
         }
         // (The lead's ruling GC #21795 item 3) Tried again while it is pending: 30 s, doubling, at most DROP_RETRY_MAX
         // between tries, with no count (the vault's cap of offers bounds them).
@@ -1920,7 +1941,7 @@ internal class CallMachine(
             // an audio ICE restart of an audio call leaves the member's own add as it is.
             val endsVideo = s.videoOn || s.answeringOfferMedia == CallWire.MEDIA_VIDEO
             // ("{First} switched to a voice call.") The other side dropped the video the call had.
-            if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
+            if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) line(s, CallNotice.SWITCHED_TO_VOICE)
             s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
             if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
             if (s.answeringOfferMedia == CallWire.MEDIA_AUDIO && s.answerMedia == CallWire.MEDIA_AUDIO) {
@@ -1997,8 +2018,8 @@ internal class CallMachine(
      */
     private fun videoTurnedDown(s: Session, hadVideo: Boolean, carried: Boolean) {
         when {
-            hadVideo -> noticesFlow.tryEmit(CallNotice.SWITCHED_TO_VOICE)
-            carried && s.videoWanted && !s.dropPending -> noticesFlow.tryEmit(CallNotice.KEPT_VOICE_ONLY)
+            hadVideo -> line(s, CallNotice.SWITCHED_TO_VOICE)
+            carried && s.videoWanted && !s.dropPending -> line(s, CallNotice.KEPT_VOICE_ONLY)
         }
         s.videoWanted = false
     }
@@ -2046,7 +2067,7 @@ internal class CallMachine(
             if (s.ownUpdate != null && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
                 s.reAddAfterDrop = true
             } else {
-                changeFailuresFlow.update { it + 1 }
+                changeFailedLine(s)
             }
             return false
         }
@@ -2130,7 +2151,7 @@ internal class CallMachine(
             changeDone(s)
             return
         }
-        if (!s.memberChangeCounted) changeFailuresFlow.update { it + 1 }
+        if (!s.memberChangeCounted) changeFailedLine(s)
         s.memberChangeCounted = true
         if (!s.dropPending) {
             s.memberChange = false
@@ -2186,6 +2207,17 @@ internal class CallMachine(
         if (elapsedMs() - since >= timings.videoStreamWindow.toMillis()) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
     }
 
+    /** A one-time line for [s]'s call (GC #21845 item 6). */
+    private fun line(s: Session, notice: CallNotice) {
+        noticesFlow.tryEmit(CallLine(notice, s.callId))
+    }
+
+    /** A change of the member's own failed: counted once, and its line ("Couldn't change the call.") for this call. */
+    private fun changeFailedLine(s: Session) {
+        changeFailuresFlow.update { it + 1 }
+        line(s, CallNotice.CHANGE_FAILED)
+    }
+
     private fun publish(s: Session) {
         applyCamera(s)
         stateFlow.value = CallState.Live(
@@ -2197,6 +2229,7 @@ internal class CallMachine(
             cameraOn = s.cameraChoice,
             frontCamera = s.frontCamera,
             cameraRunning = s.cameraApplied == true,
+            canSwitchCamera = s.engine?.canSwitchCamera == true,
         )
     }
 

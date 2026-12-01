@@ -3,19 +3,20 @@ package com.vettid.feature.calls
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vettid.core.calls.AudioRoute
+import com.vettid.core.calls.CallLine
 import com.vettid.core.calls.CallNotice
 import com.vettid.core.calls.CallPhase
-import com.vettid.core.calls.CameraRequest
-import com.vettid.core.calls.CameraUse
 import com.vettid.core.calls.CallState
 import com.vettid.core.calls.CallsController
+import com.vettid.core.calls.CameraRequest
+import com.vettid.core.calls.CameraUse
 import com.vettid.core.calls.MicrophoneRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,6 +39,8 @@ data class CallUiState(
     val camera: CameraRequest? = null,
     /** (C4) The one-time line shown now, if any ([CallNotice]). */
     val notice: CallNotice? = null,
+    /** (C4, GC #21845 item 4) This phone can make video calls: without a usable camera no video button shows. */
+    val videoCalls: Boolean = false,
 )
 
 /**
@@ -49,7 +52,7 @@ data class CallUiState(
 class CallViewModel @Inject constructor(private val calls: CallsController) : ViewModel() {
     private val prompt = MutableStateFlow<MicrophoneRequest?>(null)
     private val cameraPrompt = MutableStateFlow<CameraRequest?>(null)
-    private val notice = MutableStateFlow<CallNotice?>(null)
+    private val notice = MutableStateFlow<CallLine?>(null)
 
     val uiState: StateFlow<CallUiState> = combine(
         calls.state, calls.audioState, prompt, cameraPrompt, notice,
@@ -64,7 +67,9 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
             canSpeaker = AudioRoute.SPEAKER in audio.available,
             microphone = mic,
             camera = cam,
-            notice = line,
+            // (GC #21845 item 6) A line shows only for the call it belongs to.
+            notice = shownNotice(line, call),
+            videoCalls = calls.videoCalls,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, CallUiState())
 
@@ -123,6 +128,14 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
     /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer. */
     fun answerVideoOffer(accept: Boolean) = calls.answerVideoOffer(accept)
 
+    /**
+     * (C4, GC #21845 item 5) The camera prompt dismissed (Back, a tap outside): it only closes. Nothing is placed, answered
+     * or refused.
+     */
+    fun cameraDismissed() {
+        cameraPrompt.value = null
+    }
+
     /** (C4) The member answered the camera prompt (and the system's): what waited goes on, with video or as voice. */
     fun cameraAnswered(granted: Boolean) {
         val request = cameraPrompt.value ?: return
@@ -132,8 +145,11 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
 
     companion object {
         /** Whether a microphone prompt still has something to do: a call to place always, an answer only while it rings. */
-        fun stillWanted(request: MicrophoneRequest, call: CallState): Boolean =
-            request.call != null || (call as? CallState.Live)?.phase == CallPhase.INCOMING
+        fun stillWanted(request: MicrophoneRequest, call: CallState): Boolean {
+            val live = call as? CallState.Live
+            // (GC #21845 item 5) An answer holds only for the call it was for, while it rings.
+            return request.call != null || live?.phase == CallPhase.INCOMING && live.callId == request.callId
+        }
 
         /**
          * (C4) Whether a camera prompt still has something to do: a call to place always; an answer while the call rings;
@@ -144,12 +160,17 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
             // A request for a live call holds only for that call.
             if (request.use != CameraUse.CALL && (live == null || live.callId != request.callId)) return false
             return when (request.use) {
-                CameraUse.CALL -> true
+                // (GC #21845 item 5) A call to place goes once a call is live: that call wins.
+                CameraUse.CALL -> live == null
                 CameraUse.ANSWER -> live?.phase == CallPhase.INCOMING
                 CameraUse.ADD -> live?.phase == CallPhase.ACTIVE && !live.video
                 CameraUse.ACCEPT -> live?.videoAsked == true
             }
         }
+
+        /** (GC #21845 item 6) The line shown with [call]: only one that belongs to it, and none once it has ended. */
+        fun shownNotice(line: CallLine?, call: CallState): CallNotice? =
+            line?.takeIf { it.callId != null && it.callId == (call as? CallState.Live)?.callId }?.notice
 
         /** How long a one-time line stays. */
         const val NOTICE_MS = 6_000L
@@ -176,7 +197,7 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
     fun microphoneAnswered(granted: Boolean) {
         val request = prompt.value ?: return
         prompt.value = null
-        if (!granted) return
+        if (!granted || !stillWanted(request, calls.state.value)) return
         val connectionId = request.call
         when {
             // (C4) A video call or answer goes on to the camera's question.

@@ -38,6 +38,8 @@ object CallVideo {
     fun view(context: Context, which: Picture): View {
         val stack = SharedStack.existing() ?: return View(context)
         return SurfaceViewRenderer(context).apply {
+            // (GC #21845 item 7) The picture itself is secure, whatever the window flag's timing.
+            setSecure(true)
             init(stack.egl.eglBaseContext, null)
             setEnableHardwareScaler(true)
             if (which == Picture.SELF) {

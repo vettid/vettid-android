@@ -17,6 +17,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // The texts from string resources under Robolectric.
     testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.espresso.core) // Back on a dialog (the camera prompt's dismissal)
     // (C4) The call screen under Robolectric: the screenshot hold while video is on.
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)

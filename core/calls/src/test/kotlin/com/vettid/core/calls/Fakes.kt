@@ -159,6 +159,10 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
     /** The member's camera, as last set. */
     var cameraOn: Boolean? = null
 
+    /** (GC #21845 item 4) A camera facing each way. */
+    var canSwitch = false
+    override val canSwitchCamera: Boolean get() = canSwitch
+
     override suspend fun createOffer(suite: MediaSuite, video: Boolean): String {
         if (video) videoCalls += "offer"
         val sdp = createOffer(suite)
@@ -249,6 +253,9 @@ class FakeEngines(
     override val suites: List<MediaSuite> = listOf(MediaSuite.AES_128_GCM),
     private val make: () -> MediaEngine = { FakeEngine(suites) },
 ) : MediaEngineFactory {
+    /** (GC #21845 item 4) A phone with a usable camera unless a test says not. */
+    override var video: Boolean = true
+
     val created = mutableListOf<MediaEngine>()
     var config: MediaConfig? = null
 
