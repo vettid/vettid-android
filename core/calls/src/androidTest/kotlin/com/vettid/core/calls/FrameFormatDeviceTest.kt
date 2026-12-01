@@ -280,36 +280,6 @@ class FrameFormatDeviceTest {
         }
     }
 
-    /**
-     * (The lead's ruling GC #21779 on #21598) Video dropped, then this side's add offered and applied by the other side, then
-     * rolled back here: the restoring offer keeps the video m-line on the same line, rejected (port 0), and the other side's
-     * Sections check (video has existed) and stack both take it.
-     */
-    @Test
-    fun aRolledBackAddKeepsItsSectionRejected() {
-        val keys = VideoKeys(key(), key(), key(), key())
-        videoCall(keys) { c, _ ->
-            val (a, b) = c.engines
-            runBlocking {
-                val drop = a.createUpdateOffer(iceRestart = false, video = false)
-                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
-                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
-                val add = a.createUpdateOffer(iceRestart = false, video = true)
-                b.prepareUpdateAnswer(add, CallWire.MEDIA_VIDEO, acceptVideo = true)
-                b.commitUpdateAnswer() // the other side applied the add
-                a.rollbackUpdate() // its answer was not used here
-                val restoring = a.createUpdateOffer(iceRestart = false, video = false)
-                CallMedia.requireSections(restoring, CallWire.MEDIA_AUDIO, videoExisted = true)
-                assertTrue("the section rejected in place: $restoring", Regex("m=video 0 ").containsMatchIn(restoring))
-                val answer = b.prepareUpdateAnswer(restoring, CallWire.MEDIA_AUDIO, acceptVideo = false)
-                b.commitUpdateAnswer()
-                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
-            }
-            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
-            report("a rolled-back add: the restoring offer kept the video m-line, rejected")
-        }
-    }
-
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 

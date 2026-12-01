@@ -205,8 +205,12 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         cameraOn = on
     }
 
+    /** What making an own update offer does (throw: an offer that breaks a rule). */
+    var onCreateUpdateOffer: () -> Unit = {}
+
     override suspend fun createUpdateOffer(iceRestart: Boolean): String {
         calls += "updateOffer(restart=$iceRestart)"
+        onCreateUpdateOffer()
         return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
     }
 

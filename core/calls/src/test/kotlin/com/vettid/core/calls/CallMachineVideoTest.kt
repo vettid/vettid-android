@@ -1052,5 +1052,151 @@ class CallMachineVideoTest {
         advanceTimeBy(60_000)
         assertEquals("no duplicate after the answer either", listOf("updateOffer(1, video)"), updatesSent())
     }
+
+    // --- (GC #21826) Fable's four ---
+
+    /** (A6) An audio call's caller never has video set by an answer, whatever its SDP carries. */
+    @Test
+    fun anAudioCallsAnswerNeverSetsVideo() = runTest {
+        val m = machine()
+        callerActive(m, video = false, answeredVideo = true)
+        assertFalse(live(m).video)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.declinedAsk(byTap: Boolean): FakeEngine {
+        val m = machine()
+        val engine = callerActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        if (byTap) m.answerVideoOffer(false) else advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(live(m).video)
+        return engine
+    }
+
+    /** (A8) Declining the other side's ask never turns the camera on. */
+    @Test
+    fun aDeclinedAskNeverStartsTheCamera() = runTest {
+        assertTrue(declinedAsk(byTap = true).cameraOn != true)
+    }
+
+    /** (A8) Nor does its exp - 5 s audio answer. */
+    @Test
+    fun anAskTimedOutNeverStartsTheCamera() = runTest {
+        assertTrue(declinedAsk(byTap = false).cameraOn != true)
+    }
+
+    /** (A9) An update committed while a drop is pending does not turn video back on. */
+    @Test
+    fun aCommitDuringAPendingDropKeepsVideoOff() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO)) // a restart of the video call
+        runCurrent()
+        m.setVideo(false) // the member drops while that answer is being committed
+        runCurrent()
+        commit.trySend(Unit)
+        runCurrent()
+        assertFalse("video back on after a commit during the drop", live(m).video)
+        assertTrue(engine.cameraOn != true)
+    }
+
+    /** (F11.1) Video tapped while the other side's ask is open: that is the member's yes to it, nothing dropped or sent twice. */
+    @Test
+    fun aVideoTapDuringThePeersAskAcceptsIt() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        assertFalse(live(m).videoAsked)
+        assertTrue(live(m).video)
+        advanceTimeBy(60_000)
+        assertEquals("one answer, no pointless offer", listOf("updateAnswer(1, video)"), updatesSent())
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** (F11.3) Voice only while the accepted ask's answer is on its way: a drop once it lands. */
+    @Test
+    fun voiceOnlyWhileTheAcceptIsOutIsADrop() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.answerVideoOffer(true)
+        runCurrent()
+        m.setVideo(false)
+        runCurrent()
+        commit.trySend(Unit)
+        runCurrent()
+        assertFalse("dropped", live(m).video)
+        advanceTimeBy(5_000)
+        val audioOffer = updatesSent().any { it.startsWith("updateOffer(") && it.endsWith("audio)") }
+        assertTrue("the drop's audio offer goes: ${updatesSent()}", audioOffer)
+    }
+
+    /** (F11.2) A lost glare answered with video: the owed resend failing is not "couldn't change the call", the wish is met. */
+    @Test
+    fun aResendFailingAfterTheWishIsMetIsNotCounted() = runTest {
+        val m = machine()
+        calleeActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO)) // the caller's video wins the glare
+        runCurrent()
+        assertTrue(live(m).video)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        advanceTimeBy(120_000)
+        assertTrue(live(m).video)
+        assertEquals("no failure told for a wish already met", 0, m.changeFailures.value)
+    }
+
+    // --- (The lead's revised ruling GC #21848, 2) ---
+
+    /** This device's add rolled back at its window, then the other side's answer to it comes: the call ends, not as a security failure. */
+    @Test
+    fun aLateAnswerToAnUndoneAddEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000) // the window and its grace: rolled back
+        assertTrue("rolled back", "rollbackUpdate" in engine.calls)
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as CallState.Ended).reason)
+        assertTrue(m.diagnostics.value.endedForAnUndoneAdd)
+    }
+
+    /** With no late answer, the next audio updates go both ways and the call goes on. */
+    @Test
+    fun withNoLateAnswerAudioUpdatesStillPass() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000)
+        m.setVideo(false) // the member gives up the wish: audio from here
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        val own = updatesSent().last { it.startsWith("updateOffer(") }
+        assertTrue("an audio offer: $own", own.endsWith("audio)"))
+        val seq = own.substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, seq + 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue("the peer's audio offer answered: ${updatesSent()}", updatesSent().any { it.startsWith("updateAnswer(${seq + 1}") })
+        assertTrue(m.state.value is CallState.Live)
+        assertFalse(m.diagnostics.value.endedForAnUndoneAdd)
+        assertTrue(engine.calls.count { it == "rollbackUpdate" } >= 1)
+    }
 }
 

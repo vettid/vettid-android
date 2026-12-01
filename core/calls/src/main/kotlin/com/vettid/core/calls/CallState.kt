@@ -155,6 +155,11 @@ data class CallDiagnostics(
     /** From the answer (tapped here, or received) to the first media. */
     val answerToMediaMs: Long? = null,
     val media: MediaDiagnostics? = null,
+    /**
+     * (C4, the lead's ruling GC #21848) The call ended because the other side applied a video add this device had rolled
+     * back: the two sides' m-lines differ and no offer can reconcile them. Recorded, never shown as a security failure.
+     */
+    val endedForAnUndoneAdd: Boolean = false,
 )
 
 /**
