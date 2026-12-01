@@ -160,17 +160,16 @@ class CallMachineVideoTest {
         assertEquals(false, engine.cameraOn)
         assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
         assertEquals("counted once", 1, m.changeFailures.value)
-        // Still pending: the other side's offer to add video is answered audio without asking, and the drop goes again
-        // right after it (the other side's offer handled); its failure is not counted again.
+        // Still pending: the other side's offer to add video is answered audio without asking.
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_VIDEO))
         runCurrent()
         assertFalse(live(m).videoAsked)
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
-        assertEquals(1, m.changeFailures.value)
-        // Tried again 30 s later until it goes through; answered and applied, the drop is done.
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)"), updatesSent())
+        // Tried again 30 s after its failure; answered and applied, the drop is done. Not counted again.
         signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
         advanceTimeBy(30_001)
         assertEquals("updateOffer(3, audio)", updatesSent().last())
+        assertEquals(1, m.changeFailures.value)
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 3, CallWire.MEDIA_AUDIO))
         runCurrent()
         // A later offer to add video is asked of the member again.
@@ -369,4 +368,46 @@ class CallMachineVideoTest {
         advanceTimeBy(5_000)
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
     }
+
+    /** The drop's retry holds back no ICE restart: the restart carries the drop itself (audio) at once. */
+    @Test
+    fun aRestartDuringTheDropsWaitGoesAtOnceAndCarriesIt() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(false)
+        runCurrent()
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(1, audio)"), updatesSent())
+    }
+
+    /** The other side's no to the member's add closes the change: a later unrelated failure is not the member's. */
+    @Test
+    fun aDeclinedAddClosesTheChange() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** A failed drop is tried again at most five times. */
+    @Test
+    fun aDropIsTriedAgainAtMostFiveTimes() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(false)
+        runCurrent()
+        advanceTimeBy(30_001 * 10)
+        assertEquals("the first and five more", 6, updatesSent().size)
+    }
 }
+

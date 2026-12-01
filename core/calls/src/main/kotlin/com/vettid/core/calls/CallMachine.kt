@@ -212,7 +212,7 @@ internal class CallMachine(
 
     private enum class TimerKind {
         RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY, UPDATE_ANSWER_WINDOW,
-        MAX_CALL, VIDEO_ASK,
+        MAX_CALL, VIDEO_ASK, DROP_RETRY,
     }
 
     /** One call's working state. Touched only by the loop, except [lane], which is a queue. */
@@ -357,6 +357,9 @@ internal class CallMachine(
         /** The own offer's `media`, and its answer's. */
         var ownUpdateMedia: String = CallWire.MEDIA_AUDIO
         var ownAnswerMedia: String = CallWire.MEDIA_AUDIO
+
+        /** How many times the pending drop has been tried again after a failure. */
+        var dropRetries = 0
 
         /** The own offer lost a glare carrying video: the other side's video offer is answered with video without asking. */
         var lostVideoOffer = false
@@ -1257,6 +1260,10 @@ internal class CallMachine(
             }
             TimerKind.MAX_CALL -> hangUp(s, CallEnd.HUNG_UP)
             TimerKind.VIDEO_ASK -> videoAskOver(s)
+            TimerKind.DROP_RETRY -> if (s.dropPending) {
+                s.updateOwed = true
+                updateWork(s)
+            }
             // The change refused busy goes again, unless it went meanwhile. Its entry goes first, so that the change
             // is not held back by its own timer.
             TimerKind.UPDATE_RETRY -> {
@@ -1448,6 +1455,7 @@ internal class CallMachine(
         val callId = s.callId
         if (sdp == null || callId == null) {
             rollBackOwn(s)
+            retryDrop(s)
             updateWork(s)
             return
         }
@@ -1523,9 +1531,11 @@ internal class CallMachine(
      * after [CallTimings.updateBusyRetry] (the vault's rate cap bounds it), the camera off meanwhile.
      */
     private fun retryDrop(s: Session) {
-        if (!s.dropPending) return
-        s.updateOwed = true
-        timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
+        // At most [MAX_DROP_RETRIES] times: after that the drop stays pending, carried by the next update whatever it is.
+        if (!s.dropPending || s.dropRetries >= MAX_DROP_RETRIES) return
+        s.dropRetries++
+        // Its own timer, which holds nothing back: an ICE restart meanwhile carries the drop itself (it offers audio).
+        timer(s, TimerKind.DROP_RETRY, timings.updateBusyRetry)
     }
 
     /**
@@ -1642,7 +1652,11 @@ internal class CallMachine(
         }
         val window = u.window ?: return
         val left = window.lasts.minusMillis(elapsedMs() - receivedAtMs)
-        if (left.isNegative || left.isZero) return
+        if (left.isNegative || left.isZero) {
+            // Its window is over: handled (a `busy` wait need not run out).
+            peerOfferHandled(s)
+            return
+        }
         s.answeringUpdate = u.seq
         s.answerExpired = null
         s.answerMedia = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
@@ -1765,13 +1779,19 @@ internal class CallMachine(
         s.ownUpdateAnswered = false
         // (C4) The call now carries what both said: video only if both did. An audio offer answered and applied ends a
         // pending drop (GC #21537 item 1); the member's change, if any, is done.
-        s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO
-        if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) s.dropPending = false
-        // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
-        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && !s.videoOn) s.videoWanted = false
         // The member's change is done only when this offer carried it (an ICE restart in flight when they asked is not it:
-        // their change is still owed).
-        if (s.ownUpdateMedia == wantedMedia(s)) changeDone(s)
+        // their change is still owed); the other side's no to it is an answer too, not a failure.
+        val carried = s.ownUpdateMedia == wantedMedia(s)
+        // A drop the member made meanwhile wins: its offer is owed.
+        s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
+        if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
+            s.dropPending = false
+            s.dropRetries = 0
+            cancelTimer(s, TimerKind.DROP_RETRY)
+        }
+        // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
+        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_AUDIO) s.videoWanted = false
+        if (carried) changeDone(s)
         publish(s)
         updateWork(s)
     }
@@ -1793,6 +1813,8 @@ internal class CallMachine(
         if (on) {
             if (s.videoOn && !s.dropPending) return
             s.dropPending = false
+            s.dropRetries = 0
+            cancelTimer(s, TimerKind.DROP_RETRY)
             s.videoWanted = true
             // The member's own choice: the camera on again (a drop turned it off).
             engine.setCameraOn(true)
@@ -1800,6 +1822,7 @@ internal class CallMachine(
             if (!s.videoOn && !s.videoWanted) return
             // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
             s.dropPending = true
+            s.dropRetries = 0
             s.videoWanted = false
             s.videoOn = false
             engine.setCameraOn(false)
@@ -1867,7 +1890,7 @@ internal class CallMachine(
         s.videoAsk = null
         cancelTimer(s, TimerKind.VIDEO_ASK)
         publish(s)
-        if (accept) engine.setCameraOn(true)
+        if (accept && !s.dropPending) engine.setCameraOn(true)
         answerUpdate(s, engine, u, at, acceptVideo = accept)
         updateWork(s)
     }
@@ -2019,7 +2042,11 @@ internal class CallMachine(
         /** (C4) The update timers: honoured only while registered (a cancelled one's message is stale). */
         val UPDATE_TIMERS = setOf(
             TimerKind.UPDATE_ROLLBACK, TimerKind.UPDATE_RETRY, TimerKind.UPDATE_ANSWER_WINDOW, TimerKind.NET_SETTLE, TimerKind.VIDEO_ASK,
+            TimerKind.DROP_RETRY,
         )
+
+        /** (C4) A failed drop is tried again at most this many times (chosen; not in the spec). */
+        const val MAX_DROP_RETRIES = 5
 
         /** (C4) The offerer's grace after its window's `exp` (chosen; not in the spec), so a late answer is still usable. */
         val UPDATE_GRACE: Duration = Duration.ofSeconds(5)
