@@ -68,4 +68,79 @@ class VideoSsrcsTest {
         assertThrows(MediaNotEncryptedException::class.java) { VideoSsrcs().check(audio + "m=video 9 X 96\r\na=mid:1\r\n") }
         assertThrows(MediaNotEncryptedException::class.java) { VideoSsrcs().check(audio + "m=video 9 X 96\r\na=ssrc:5 cname:x\r\n") }
     }
+
+    // --- (GC #21848 items 7 and 8) ---
+
+    /** The mid keys the sender: an open mid "1" followed directly by mid "2" with a new SSRC is a new sender. */
+    @Test
+    fun aNewMidWithANewSsrcIsANewSender() {
+        val s = VideoSsrcs()
+        s.check(video("1", 100))
+        s.check(video("2", 200))
+        // and the old one is not current any more: its SSRC under mid "1" again is a reuse
+        assertThrows(MediaNotEncryptedException::class.java) { s.check(video("1", 100)) }
+    }
+
+    /** After audio, the next sender is a new one: (1,100), audio, (1,100) refused; (1,100), audio, (1,200) accepted. */
+    @Test
+    fun audioResetsTheCurrentSender() {
+        val a = VideoSsrcs()
+        a.check(video("1", 100))
+        a.check(audio)
+        assertThrows(MediaNotEncryptedException::class.java) { a.check(video("1", 100)) }
+        val b = VideoSsrcs()
+        b.check(video("1", 100))
+        b.check(audio)
+        b.check(video("1", 200))
+    }
+
+    @Test
+    fun aPortZeroSectionIsNotOpen() {
+        val s = VideoSsrcs()
+        s.check(video("1", 100))
+        s.check(video("1", 100, port = "0")) // rejected: no sender now
+        assertThrows(MediaNotEncryptedException::class.java) { s.check(video("1", 100)) }
+    }
+
+    /** The FID group names the primary first, wherever the RTX SSRC's own line is. */
+    @Test
+    fun theFidPrimaryWithTheRtxLineFirst() {
+        val sdp = audio + "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\na=mid:1\r\n" +
+            "a=ssrc:101 cname:x\r\na=ssrc-group:FID 100 101\r\na=ssrc:100 cname:x\r\n"
+        assertEquals(100L, VideoSsrcs.primarySsrc(VideoSsrcs.openVideo(sdp)!!))
+        val s = VideoSsrcs()
+        s.check(sdp)
+        s.check(video("1", 100, rtx = 101)) // the same sender
+    }
+
+    /**
+     * A glare where both add video under mid "1": our offer's SSRC is rolled back, and the answer to theirs takes a new
+     * SSRC under the same mid. That is not "changed its SSRC": the rolled-back description was never the current one.
+     */
+    @Test
+    fun aRolledBackDescriptionIsNotTheCurrentSender() {
+        val s = VideoSsrcs()
+        s.check(audio)
+        s.begin()
+        s.check(video("1", 100)) // our add's offer
+        s.undo() // rolled back: the glare was lost
+        s.begin()
+        s.check(video("1", 200)) // the answer to theirs
+        // the rolled-back SSRC stays used
+        s.check(audio)
+        assertThrows(MediaNotEncryptedException::class.java) { s.check(video("2", 100)) }
+    }
+
+    /** A committed update stays current after a later update's undo. */
+    @Test
+    fun anUndoRestoresTheLastCommittedSender() {
+        val s = VideoSsrcs()
+        s.begin()
+        s.check(video("1", 100))
+        s.begin() // the next update: (1,100) is what it starts from
+        s.check(audio)
+        s.undo()
+        assertThrows(MediaNotEncryptedException::class.java) { s.check(video("1", 101)) }
+    }
 }
+

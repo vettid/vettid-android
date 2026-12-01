@@ -426,6 +426,7 @@ class WebRtcMediaEngine private constructor(
     private var existedBeforeUpdate = false
 
     private fun beginUpdate(added: Boolean) {
+        ssrcs.begin()
         existedBeforeUpdate = videoExisted
         updateAdded = null
         pendingAdd = added
@@ -448,6 +449,7 @@ class WebRtcMediaEngine private constructor(
         val pc = on { checkNotNull(connection) { "no call" } }
         val state = on {
             preparedAnswer = null
+            ssrcs.undo() // the rolled-back or dropped description's sender is not the current one
             // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
             // again one that has (or has not) had video, as before the update.
             updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }?.let(::stopVideo) }
