@@ -14,6 +14,22 @@ internal class VideoSsrcs {
     private val used = mutableSetOf<Long>()
     private var current: Pair<String, Long>? = null
 
+    /** The sender as the last committed description had it ([begin]), restored by [undo]. */
+    private var committed: Pair<String, Long>? = null
+
+    /**
+     * (GC #21848 item 7) An update begins: the current sender is noted, so that a description later rolled back or never
+     * committed does not stay the current one. [used] keeps every SSRC checked, whatever comes of it.
+     */
+    fun begin() {
+        committed = current
+    }
+
+    /** The update's description was rolled back or dropped: the sender is again the one before it. */
+    fun undo() {
+        current = committed
+    }
+
     /** Checks local description [sdp]; throws [MediaNotEncryptedException] if it breaks the rule, records it otherwise. */
     fun check(sdp: String) {
         val section = openVideo(sdp)

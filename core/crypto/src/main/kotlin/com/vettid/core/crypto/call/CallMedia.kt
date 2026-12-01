@@ -232,35 +232,6 @@ object CallMedia {
         return (all.subList(0, start) + head + body + all.subList(end, all.size)).joinToString(if (crlf) "\r\n" else "\n")
     }
 
-    /**
-     * (C4, the lead's ruling GC #21779 on #21598) This device's own offer with its video section rejected in place: once an
-     * offer that added video has gone out, the call has had video, so a later offer after its rollback keeps that m-line on
-     * the same line, rejected. The section's port becomes `0`, its direction `a=inactive`, its SSRC, msid and simulcast lines
-     * go, its `mid` stays and leaves the session's BUNDLE group, and its formats are trimmed as [trimRejectedVideo] does.
-     * Line endings are kept; an SDP with no open video section is returned as it is.
-     */
-    fun rejectVideo(sdp: String): String {
-        val crlf = sdp.contains("\r\n")
-        val all = lines(sdp)
-        val start = all.indexOfFirst { it.startsWith("m=video ") }
-        if (start < 0) return sdp
-        val m = all[start].removePrefix("m=").split(' ')
-        if (m.size < M_LINE_MIN || m[1] == "0") return sdp
-        val end = (start + 1 until all.size).firstOrNull { all[it].startsWith("m=") } ?: all.size
-        val gone = listOf(
-            "a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive", "a=ssrc:", "a=ssrc-group:", "a=msid:", "a=msid-semantic", "a=rid:",
-            "a=simulcast:", "a=bundle-only",
-        )
-        val body = all.subList(start + 1, end).filterNot { l -> gone.any { l == it || l.startsWith(it) } } + "a=inactive"
-        val mid = body.firstOrNull { it.startsWith("a=mid:") }?.removePrefix("a=mid:")?.trim()
-        val head = (listOf(m[0], "0") + m.drop(2)).joinToString(" ", prefix = "m=")
-        val session = all.subList(0, start).map { l ->
-            if (mid != null && l.startsWith("a=group:BUNDLE")) l.split(' ').filter { it != mid }.joinToString(" ") else l
-        }
-        val out = (session + head + body + all.subList(end, all.size)).joinToString(if (crlf) "\r\n" else "\n")
-        return trimRejectedVideo(if (sdp.endsWith("\n") && !out.endsWith("\n")) out + if (crlf) "\r\n" else "\n" else out)
-    }
-
     /** (C4) The media an SDP carries: `video` with an open video section (port not 0), else `audio`. */
     fun mediaOf(sdp: String): String =
         lines(sdp).firstOrNull { it.startsWith("m=video ") }?.split(' ')?.getOrNull(1)?.takeIf { it != "0" }

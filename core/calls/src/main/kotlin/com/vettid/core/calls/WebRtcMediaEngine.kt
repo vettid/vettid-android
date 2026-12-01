@@ -348,21 +348,9 @@ class WebRtcMediaEngine private constructor(
 
     override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
         val pc = on { checkNotNull(connection) { "no call" } }
-        // (GC #21779 on #21598) Video added by an offer that went out and was rolled back: its transceiver (no mid since)
-        // is rejected in place by this offer. Added again first (a known limit), it is stopped and a new one made.
-        val reject = on {
-            val stale = if (rejectPending) liveVideo(pc)?.takeIf { it.mid == null } else null
-            if (stale == null || video) {
-                stale?.let(::stopVideo)
-                rejectPending = false
-                null
-            } else {
-                stale
-            }
-        }
         on {
             check(!video || this.video) { "no video here" }
-            val live = liveVideo(pc)?.takeIf { it !== reject }
+            val live = liveVideo(pc)
             beginUpdate(added = video && live == null)
             // Added (again: a new transceiver, on the same m-line position, with a new mid and SSRC, GC #21242), or
             // dropped at once: the camera off and the section stopped, whatever comes of the offer (GC #21315).
@@ -376,24 +364,10 @@ class WebRtcMediaEngine private constructor(
             pc.createOffer(describing(created), constraints)
             created
         }.await()
-        val sent = if (reject != null) {
-            SessionDescription(SessionDescription.Type.OFFER, CallMedia.rejectVideo(offer.description))
-        } else {
-            offer
-        }
-        on { ssrcs.check(sent.description) } // before it is applied or announced
-        setLocal(pc, sent)
-        if (reject != null) {
-            on {
-                runCatching { reject.stop() } // rejected now: every later offer has it stopped (port 0) by the stack
-                rejectPending = false
-            }
-        }
-        return announced(sent.description, media(video))
+        on { ssrcs.check(offer.description) } // before it is applied or announced
+        setLocal(pc, offer)
+        return announced(offer.description, media(video))
     }
-
-    /** (GC #21779 on #21598) An own video add that went out was rolled back: the next offer rejects its section in place. */
-    private var rejectPending = false
 
     override suspend fun acceptUpdateAnswer(sdp: String) = acceptUpdateAnswer(sdp, CallWire.MEDIA_AUDIO)
 
@@ -454,6 +428,7 @@ class WebRtcMediaEngine private constructor(
     private var existedBeforeUpdate = false
 
     private fun beginUpdate(added: Boolean) {
+        ssrcs.begin()
         existedBeforeUpdate = videoExisted
         updateAdded = null
         pendingAdd = added
@@ -476,23 +451,13 @@ class WebRtcMediaEngine private constructor(
         val pc = on { checkNotNull(connection) { "no call" } }
         val state = on {
             preparedAnswer = null
-            val signaling = pc.signalingState()
-            val added = updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped } }
-            if (added != null && signaling == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
-                // (The lead's ruling GC #21779 on #21598) This device's own add went out (the other side may have applied
-                // it): the call has had video, and the m-line never goes. The camera stops; the transceiver stays, so that
-                // the restoring offer rejects its section in place (createUpdateOffer).
-                camera.stop()
-                videoExisted = true
-                rejectPending = true
-            } else {
-                // Video a remote offer's answer added goes with it: its transceiver and the camera, and the call is again
-                // one that has (or has not) had video, as before the update.
-                added?.let(::stopVideo)
-                if (updateAdded != null) videoExisted = existedBeforeUpdate
-            }
+            ssrcs.undo() // the rolled-back or dropped description's sender is not the current one
+            // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
+            // again one that has (or has not) had video, as before the update.
+            updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }?.let(::stopVideo) }
+            if (updateAdded != null) videoExisted = existedBeforeUpdate
             updateAdded = null
-            signaling
+            pc.signalingState()
         }
         val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
         when (state) {

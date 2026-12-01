@@ -348,6 +348,13 @@ internal class CallMachine(
         /** The `seq` of an own offer rolled back: an answer to it that still comes asks for a restoring offer. */
         var rolledBackUpdate: Int? = null
 
+        /**
+         * (GC #21848 ruling 2) The `seq` of an update that added video here and was undone: this device's own offer rolled
+         * back, or its answer to the other side's add rolled back at the window. Evidence that the other side applied it
+         * (an answer to that offer, the vault's `{}` to that answer) ends the call ([endForAnUndoneAdd]).
+         */
+        var undoneAdd: Int? = null
+
         /** The other device's offer being answered here. */
         var answeringUpdate: Int? = null
 
@@ -1617,15 +1624,20 @@ internal class CallMachine(
     }
 
     /**
-     * This device's own offer is undone. One the other side has answered (so applied an answer to it) is restored
-     * by a fresh offer, owed from here (as for the answerer).
-     */
-    /**
-     * [retrying]: its change goes again (a glare lost, `busy`, a stale seq), so a member's change is not a failure yet; else
-     * it is counted once ([changeFailed]).
+     * This device's own offer is undone. One the other side has answered (so applied an answer to it) is restored by a
+     * fresh offer, owed from here (as for the answerer); one that added video and was answered ends the call
+     * ([endForAnUndoneAdd]). [retrying]: its change goes again (a glare lost, `busy`, a stale seq), so a member's change is
+     * not a failure yet; else it is counted once ([changeFailed]).
      */
     private fun rollBackOwn(s: Session, retrying: Boolean = false) {
         val seq = s.ownUpdate ?: return
+        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && !s.videoOn) {
+            if (s.ownUpdateAnswered) {
+                endForAnUndoneAdd(s)
+                return
+            }
+            s.undoneAdd = seq
+        }
         // Counted only when this offer carried the member's change (an ICE restart that fails is not theirs).
         if (!retrying && s.ownUpdateMedia == wantedMedia(s)) changeFailed(s)
         // Candidates gathered for an offer the other side never saw are of no use.
@@ -1638,6 +1650,16 @@ internal class CallMachine(
         cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
         val engine = s.engine
         if (engine != null) s.lane.trySend { runCatching { engine.rollbackUpdate() } }
+    }
+
+    /**
+     * (The lead's ruling GC #21848, 2) The other side applied a video add this device undid: the two sides' m-lines differ
+     * and no offer can reconcile them. The call ends as an ordinary failure, never as not encrypted, recorded in the
+     * diagnostics.
+     */
+    private fun endForAnUndoneAdd(s: Session) {
+        diagnosticsFlow.update { it.copy(endedForAnUndoneAdd = true) }
+        finish(s, CallEnd.FAILED, CallReason.FAILED)
     }
 
     /** A checked `call.update` from the other device (the signalling has verified it against the call). */
@@ -1704,6 +1726,7 @@ internal class CallMachine(
                 }
             }
             // An answer to an offer already rolled back: a fresh offer restores the call's current state.
+            s.undoneAdd == u.seq -> endForAnUndoneAdd(s)
             s.rolledBackUpdate == u.seq -> {
                 s.rolledBackUpdate = null
                 s.updateOwed = true
@@ -1783,6 +1806,7 @@ internal class CallMachine(
     private fun updateAnswerUnanswered(s: Session) {
         val seq = s.answeringUpdate ?: return
         s.answerExpired = seq
+        if (s.answerMedia == CallWire.MEDIA_VIDEO && !s.videoOn) s.undoneAdd = seq
         s.engine?.let { engine -> s.lane.trySend { runCatching { engine.rollbackUpdate() } } }
         answerUndone(s)
         updateAnswerDone(s)
@@ -1813,6 +1837,10 @@ internal class CallMachine(
             // back, so a fresh offer restores the call's current state.
             s.answerExpired == m.update -> {
                 s.answerExpired = null
+                if (m.ok && s.undoneAdd == m.update) {
+                    endForAnUndoneAdd(s)
+                    return
+                }
                 if (m.ok) {
                     s.updateOwed = true
                     updateWork(s)
