@@ -34,7 +34,7 @@ class CallMachineVideoTest {
         timings,
     )
 
-    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
     private fun live(m: CallMachine) = m.state.value as CallState.Live
     private fun updatesSent() = signalling.sent.filter { it.startsWith("update") }
     private fun gate() = kotlinx.coroutines.channels.Channel<Unit>(1)
@@ -794,6 +794,30 @@ class CallMachineVideoTest {
         m.switchCamera()
         runCurrent()
         assertFalse(live(m).frontCamera)
+    }
+
+    /** (GC #21779) The decrypt hold is lifted by audio's first decrypted frame only: a video frame does not. */
+    @Test
+    fun aVideoFrameDoesNotLiftTheHold() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        m.answer(true)
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK, video = true))
+        runCurrent()
+        assertTrue("still held after a video frame", live(m).microphoneHeld)
+        assertFalse("and the camera does not run", live(m).cameraRunning)
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertFalse("lifted by audio's", live(m).microphoneHeld)
     }
 }
 

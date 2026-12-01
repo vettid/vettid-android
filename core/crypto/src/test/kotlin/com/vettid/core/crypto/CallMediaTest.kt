@@ -349,16 +349,30 @@ class CallMediaTest {
     /** (The pair on #473) The stack reads `port 0` with `a=bundle-only` as open: refused anywhere, matched as an attribute. */
     @Test
     fun bundleOnlyIsRefused() {
+        // On a rejected section, under media audio (each passes without it).
+        for (sdp in listOf(audio + rejected + "a=bundle-only\r\n", audio + rejected + "a=bundle-only \r\n")) {
+            CallMedia.requireSections(audio + rejected, CallWire.MEDIA_AUDIO, videoExisted = null)
+            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_AUDIO, videoExisted = null) }
+        }
+        // In an open video section and at session level, under media video (GC #21779: each passes without it).
+        CallMedia.requireSections(audio + video, CallWire.MEDIA_VIDEO, videoExisted = null)
         for (sdp in listOf(
-            audio + rejected + "a=bundle-only\r\n",
             audio + video + "a=bundle-only\r\n",
             audio.replace("t=0 0\r\n", "t=0 0\r\na=bundle-only\r\n") + video,
-            audio + rejected + "a=bundle-only \r\n",
         )) {
-            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_AUDIO, videoExisted = null) }
+            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_VIDEO, videoExisted = null) }
         }
         // Only the attribute itself.
         CallMedia.requireSections(audio + rejected + "a=bundle-onlyx\r\n", CallWire.MEDIA_AUDIO, videoExisted = true)
+    }
+
+    /** (GC #21779) `port 00` is not `port 0`: the stack opens it, so under media audio it is refused. */
+    @Test
+    fun portDoubleZeroIsNotRejected() {
+        CallMedia.requireSections(audio + video.replace("m=video 9", "m=video 0"), CallWire.MEDIA_AUDIO, videoExisted = true)
+        assertThrows(CryptoException.Protocol::class.java) {
+            CallMedia.requireSections(audio + video.replace("m=video 9", "m=video 00"), CallWire.MEDIA_AUDIO, videoExisted = true)
+        }
     }
 
     /** A second section that is audio, or a data channel, is refused whatever the media. */
@@ -383,6 +397,25 @@ class CallMediaTest {
         val open = audio + video.replace(" 99\r\n", " 99 45\r\n") + "a=rtpmap:45 AV1/90000\r\n"
         assertEquals(open, CallMedia.trimRejectedVideo(open))
         assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(open, CallWire.MEDIA_VIDEO) }
+    }
+
+    /**
+     * (GC #21779 on #21598) An offer whose video add was rolled back after it went out keeps the video m-line, rejected: the
+     * peer's Sections check, for which video has existed, takes it under media audio; the mid stays and leaves BUNDLE.
+     */
+    @Test
+    fun aRejectedVideoInPlaceIsTakenByThePeer() {
+        val offer = audio.replace("t=0 0\r\n", "t=0 0\r\na=group:BUNDLE 0 1\r\n") +
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 98\r\na=mid:1\r\na=sendrecv\r\na=msid:s t\r\na=rtpmap:96 VP8/90000\r\n" +
+            "a=rtpmap:98 VP9/90000\r\na=ssrc-group:FID 5 6\r\na=ssrc:5 cname:x\r\na=ssrc:6 cname:x\r\n"
+        assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(offer, CallWire.MEDIA_AUDIO, videoExisted = true) }
+        val rejected = CallMedia.rejectVideo(offer)
+        CallMedia.requireSections(rejected, CallWire.MEDIA_AUDIO, videoExisted = true)
+        assertEquals(CallWire.MEDIA_AUDIO, CallMedia.mediaOf(rejected))
+        for (gone in listOf("a=ssrc", "a=msid:", "a=sendrecv", "VP9")) assertFalse(gone, rejected.contains(gone))
+        assertTrue(rejected.contains("a=mid:1\r\n") && rejected.contains("a=inactive") && rejected.contains("m=video 0 "))
+        assertTrue("left BUNDLE", rejected.contains("a=group:BUNDLE 0\r\n"))
+        assertEquals("nothing to reject", audio, CallMedia.rejectVideo(audio))
     }
 }
 

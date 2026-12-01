@@ -168,7 +168,7 @@ class VaultCallSignallingTest {
         listOf(1), KemPrivateKey.generate(),
     )
 
-    private fun keys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+    private fun keys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
 
     @Test
     fun anOfferRingsOnlyAfterItsChecksAgainstItsConnectionsIdentity() = runTest {
@@ -881,4 +881,16 @@ class VaultCallSignallingTest {
     }
 
     private fun videoKeys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+
+    /** (GC #21779) Keys without the video keys are never handed over: the answer fails closed. */
+    @Test
+    fun keysWithoutVideoKeysAreNotHandedOver() = runTest {
+        val s = signalling()
+        gateway.incoming = { incomingCall() }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        gateway.answerKeys = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.answer(CALL_ID, "v=0", listOf(s1)) } }
+    }
 }
+

@@ -97,7 +97,7 @@ class CallsControllerTest {
         override suspend fun answer(call: IncomingCall, sdp: String, keepalive: Boolean): CallKeys {
             synchronized(order) { order += "answer" }
             answeredWithKeepalive += keepalive
-            return CallKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 })
+            return CallKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
         }
 
         val keepalives = mutableListOf<String>()
@@ -108,7 +108,7 @@ class CallsControllerTest {
         }
 
         override suspend fun accept(call: OutgoingCall, event: VaultMessage, pinnedFingerprint: String): AcceptedCall =
-            AcceptedCall(call.callId, "v=0", CallKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }))
+            AcceptedCall(call.callId, "v=0", CallKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 }))
 
         val ringings = mutableListOf<String>()
 

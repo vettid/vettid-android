@@ -34,7 +34,7 @@ class CallMachineUpdateTest {
         timings,
     )
 
-    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
 
     /** An outgoing form 2 call, active. */
     private fun TestScope.callerActive(m: CallMachine, formTwo: Boolean = true): FakeEngine {

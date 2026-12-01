@@ -288,7 +288,7 @@ open class FakeSignalling : CallSignalling {
     /** (C2) As if the vault were C2. */
     var c2 = false
     override val formTwo: Boolean get() = c2
-    var answerResult: () -> MediaKeys = { MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }) }
+    var answerResult: () -> MediaKeys = { MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 7 }, ByteArray(32) { 8 }) }
 
     fun deliver(e: SignalEvent) {
         channel.trySend(e)
@@ -480,7 +480,9 @@ class Exchange {
     private fun keys(n: CallMedia.Negotiated, caller: Boolean): MediaKeys {
         val a = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, CALL_ID)
         val b = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, CALL_ID)
-        return if (caller) MediaKeys(n.chosen, a, b) else MediaKeys(n.chosen, b, a)
+        val av = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLER, CALL_ID)
+        val bv = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLEE, CALL_ID)
+        return if (caller) MediaKeys(n.chosen, a, b, av, bv) else MediaKeys(n.chosen, b, a, bv, av)
     }
 
     /**
