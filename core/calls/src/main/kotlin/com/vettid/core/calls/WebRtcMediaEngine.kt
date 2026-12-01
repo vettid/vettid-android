@@ -271,13 +271,19 @@ class WebRtcMediaEngine private constructor(
     override suspend fun acceptUpdateAnswer(sdp: String) {
         val pc = on { checkNotNull(connection) { "no call" } }
         setRemote(pc, SessionDescription(SessionDescription.Type.ANSWER, remote(sdp)))
-        on { requireAllMediaEncrypted(pc) }
+        on {
+            requireAllMediaEncrypted(pc)
+            addHeldRemote(pc)
+        }
     }
 
     override suspend fun prepareUpdateAnswer(sdp: String): String {
         val pc = on { checkNotNull(connection) { "no call" } }
         setRemote(pc, SessionDescription(SessionDescription.Type.OFFER, remote(sdp)))
-        on { requireAllMediaEncrypted(pc) }
+        on {
+            requireAllMediaEncrypted(pc)
+            addHeldRemote(pc)
+        }
         val answer = on {
             val created = CompletableDeferred<SessionDescription>()
             pc.createAnswer(describing(created), MediaConstraints())
@@ -323,11 +329,23 @@ class WebRtcMediaEngine private constructor(
         }
     }
 
+    /** (C4) The other device's candidates for a description not applied yet (an ICE restart's): see [IceUfrags]. */
+    private val heldRemote = IceUfrags.Held()
+
+    private fun remoteUfrags(pc: PeerConnection): Set<String> = pc.remoteDescription?.description?.let(IceUfrags::ofSdp).orEmpty()
+
     override suspend fun addRemoteCandidates(candidates: List<CallCandidate>) {
         on {
             val pc = connection ?: return@on
-            for (c in candidates) pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
+            for (c in heldRemote.take(candidates, remoteUfrags(pc))) {
+                pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
+            }
         }
+    }
+
+    /** (C4) After an update's remote description: the candidates kept for it are added. Runs on the worker. */
+    private fun addHeldRemote(pc: PeerConnection) {
+        for (c in heldRemote.release(remoteUfrags(pc))) pc.addIceCandidate(IceCandidate(c.sdpMid ?: "", c.sdpMLineIndex ?: 0, c.candidate))
     }
 
     override fun setMuted(muted: Boolean) {

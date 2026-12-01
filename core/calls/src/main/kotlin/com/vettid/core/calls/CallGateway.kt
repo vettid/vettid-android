@@ -88,8 +88,11 @@ interface CallGateway {
     suspend fun updateOffer(u: CallUpdates, seq: Int, media: String, sdp: String): UpdateWindow =
         throw VaultOpException("call.update", "unsupported_type")
 
-    /** (C4) `call.update`'s answer ([callUpdateAnswer]): the vault's `{}` once it has accepted it. */
-    suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String): Unit =
+    /**
+     * (C4) `call.update`'s answer ([callUpdateAnswer]): the vault's `{}` once it has accepted it; sent again once with
+     * the same id after [window] (the offer's) with no response, and waited for a while after that.
+     */
+    suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String, window: java.time.Duration): Unit =
         throw VaultOpException("call.update", "unsupported_type")
 
     /** (C4) Checks a received `call.update` ([callUpdateIn]), or throws. */
@@ -188,8 +191,8 @@ class VaultCallGateway internal constructor(
     override suspend fun updateOffer(u: CallUpdates, seq: Int, media: String, sdp: String): UpdateWindow =
         api().callUpdateOffer(u, seq, media, sdp, UPDATE_RESENDS, UPDATE_TIMEOUT)
 
-    override suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String) =
-        api().callUpdateAnswer(u, seq, media, sdp, UPDATE_RESENDS, UPDATE_TIMEOUT)
+    override suspend fun updateAnswer(u: CallUpdates, seq: Int, media: String, sdp: String, window: java.time.Duration) =
+        api().callUpdateAnswer(u, seq, media, sdp, listOf(window), window.plus(UPDATE_LATE))
 
     override suspend fun updateIn(event: VaultMessage, u: CallUpdates, pinnedFingerprint: String): ReceivedUpdate =
         api().callUpdateIn(event, u, pinnedFingerprint)
@@ -237,3 +240,6 @@ internal open class CallOps {
  */
 private val UPDATE_RESENDS: List<java.time.Duration> = listOf(java.time.Duration.ofSeconds(10))
 private val UPDATE_TIMEOUT: java.time.Duration = java.time.Duration.ofSeconds(25)
+
+/** (C4) How long an update answer's one resend, after the offer's window, is waited for (chosen; not in the spec). */
+private val UPDATE_LATE: java.time.Duration = java.time.Duration.ofSeconds(10)

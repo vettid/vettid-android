@@ -124,6 +124,9 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
     /** What applying an update answer does (throw: an answer that cannot be used). */
     var onUpdateAnswer: () -> Unit = {}
 
+    /** What preparing an update answer does (throw: an offer that cannot be answered). */
+    var onPrepareUpdateAnswer: () -> Unit = {}
+
     override suspend fun createUpdateOffer(iceRestart: Boolean): String {
         calls += "updateOffer(restart=$iceRestart)"
         return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
@@ -136,6 +139,7 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     override suspend fun prepareUpdateAnswer(sdp: String): String {
         calls += "prepareUpdateAnswer"
+        onPrepareUpdateAnswer()
         return "v=0\r\ns=update-answer\r\nm=audio 9 X 111\r\n"
     }
 
@@ -301,8 +305,16 @@ open class FakeSignalling : CallSignalling {
         return updateOfferResult(seq)
     }
 
-    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String) {
+    /** (C4) When set, an update answer's response from the vault waits until the test lets it. */
+    var updateAnswerGate: Channel<Unit>? = null
+
+    /** (C4) The window each update answer was sent with. */
+    val answerWindows = mutableListOf<java.time.Duration>()
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) {
         sent += "updateAnswer($seq, $media)"
+        answerWindows += window
+        updateAnswerGate?.receive()
         updateAnswerResult(seq)
     }
 

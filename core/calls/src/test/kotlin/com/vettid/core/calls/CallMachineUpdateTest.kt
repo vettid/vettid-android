@@ -61,6 +61,8 @@ class CallMachineUpdateTest {
         runCurrent()
         val engine = engines.last
         engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        // The first frame decrypted: the answering device's hold ends (else its 20 s would end the call).
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
         runCurrent()
         assertEquals(CallPhase.ACTIVE, (m.state.value as CallState.Live).phase)
         return engine
@@ -176,14 +178,123 @@ class CallMachineUpdateTest {
     }
 
     @Test
-    fun aLostAnswerIsFollowedByARestoringOffer() = runTest {
+    fun anAnswerUnansweredByItsWindowIsRolledBackAndOnlyALateAcceptanceAsksForARestoringOffer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateAnswerGate = gate
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertEquals("the offer's own window", Duration.ofSeconds(30), signalling.answerWindows.single())
+        advanceTimeBy(29_999)
+        assertFalse(engine.calls.contains("rollbackUpdate"))
+        advanceTimeBy(2)
+        assertTrue("rolled back at the window's end", engine.calls.contains("rollbackUpdate"))
+        // The resend gets the vault's {} after all: never set, and a fresh offer restores the call.
+        gate.trySend(Unit)
+        runCurrent()
+        assertFalse(engine.calls.contains("commitUpdateAnswer"))
+        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun anAnswerWithNoResponseAtAllIsRolledBackAndNothingMoreIsSent() = runTest {
         val m = machine()
         val engine = calleeActive(m)
         signalling.updateAnswerResult = { throw java.io.IOException("no response") }
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
         runCurrent()
         assertTrue(engine.calls.contains("rollbackUpdate"))
-        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+        assertFalse(engine.calls.contains("commitUpdateAnswer"))
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+    }
+
+    @Test
+    fun anOfferThatCannotBeAnsweredHereIsRolledBackAndOneNotEncryptedEndsTheCall() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        engine.onPrepareUpdateAnswer = { throw IllegalStateException("createAnswer") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertEquals(listOf("prepareUpdateAnswer", "rollbackUpdate"), engine.calls.takeLast(2))
+        assertEquals("nothing sent", emptyList<String>(), updatesSent())
+
+        engine.onPrepareUpdateAnswer = { throw MediaNotEncryptedException("a section outside the frame encryption") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+    }
+
+    @Test
+    fun anAnswerOutsideTheFrameEncryptionEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onUpdateAnswer = { throw MediaNotEncryptedException("a section outside the frame encryption") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+    }
+
+    @Test
+    fun theRestartsCandidatesWaitUntilItsOfferIsAcceptedAndGoWithARefusal() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateGate = gate
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.ice.clear()
+        engine.emit(MediaEvent.LocalCandidate(candidate(7)))
+        advanceTimeBy(1_000)
+        assertTrue("held while the offer is not accepted", signalling.ice.isEmpty())
+        gate.trySend(Unit)
+        advanceTimeBy(1_000)
+        assertEquals(listOf(listOf(candidate(7))), signalling.ice)
+
+        // A refused offer's candidates are never sent.
+        signalling.ice.clear()
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        engine.emit(MediaEvent.LocalCandidate(candidate(8)))
+        advanceTimeBy(500)
+        gate.trySend(Unit)
+        advanceTimeBy(1_000)
+        assertTrue(signalling.ice.isEmpty())
+    }
+
+    @Test
+    fun anAnswerBeforeItsOffersAcceptanceCountsTheOffersSeq() = runTest {
+        val m = machine()
+        callerActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateGate = gate
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        gate.trySend(Unit)
+        runCurrent()
+        signalling.updateGate = null
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun aHighestThatRaisesNothingIsNotTriedAgain() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = {
+            throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 0) })
+        }
+        m.networkChanged()
+        advanceTimeBy(60_000)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
     }
 
     @Test
@@ -213,11 +324,31 @@ class CallMachineUpdateTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
         runCurrent()
         assertFalse(engine.calls.contains("prepareUpdateAnswer"))
-        // The caller's own is refused busy (the callee's was first at the vault): the callee's is answered.
+        // A second change of network while the own offer is out: owed.
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        // The caller's own is refused busy (the callee's was first at the vault): the callee's is answered before
+        // anything new is offered, and the rollback runs before the answer is made.
         gate.trySend(Unit)
         runCurrent()
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)"), updatesSent())
+        assertEquals("updateAnswer(1, audio)", updatesSent()[1])
+        val rollback = engine.calls.indexOf("rollbackUpdate")
+        assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
         assertTrue(engine.calls.contains("commitUpdateAnswer"))
+        // Then the owed change, above both.
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun aGlareLostToAVideoOfferStillSendsTheOwedRestart() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
     @Test

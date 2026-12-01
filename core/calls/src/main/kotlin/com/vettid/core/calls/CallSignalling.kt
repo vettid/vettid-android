@@ -156,8 +156,11 @@ internal interface CallSignalling {
     suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
         throw VaultOpException("call.update", "unsupported_type")
 
-    /** (C4) This device's `call.update` answer to the offer with [seq]: returns once the vault has accepted it. */
-    suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String): Unit =
+    /**
+     * (C4) This device's `call.update` answer to the offer with [seq]: returns once the vault has accepted it. Sent
+     * again once, with the same id, if there is no response within [window] (the offer's), and waited for a while after.
+     */
+    suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: Duration): Unit =
         throw VaultOpException("call.update", "unsupported_type")
 
     /** (C2) Whether this device's vault is C2 (`call.list` `v: 2`): form 2, keep-alives. */

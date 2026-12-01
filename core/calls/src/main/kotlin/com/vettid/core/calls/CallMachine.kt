@@ -181,17 +181,26 @@ internal class CallMachine(
         /** (C4) The phone's default network changed (Wi-Fi to mobile data, or back). */
         data object NetworkChanged : Msg
 
+        /** (C4) This device's update offer [update] made on the engine's lane ([sdp] null: it could not be). */
+        class UpdateOfferMade(val seq: Int, val update: Int, val sdp: String?) : Msg
+
+        /** (C4) The answer to the other device's offer [update] made, not set ([sdp] null: not made, rolled back). */
+        class UpdatePrepared(val seq: Int, val update: Int, val sdp: String?, val window: Duration) : Msg
+
+        /** (C4) The answer [update] set after its vault's `{}` ([ok]), or rolled back. */
+        class UpdateCommitted(val seq: Int, val update: Int, val ok: Boolean) : Msg
+
         /** (C4) This device's update offer [update]: its vault's window, or why it was not accepted. */
         class UpdateSent(val seq: Int, val update: Int, val window: UpdateWindow?, val error: Exception?) : Msg
 
         /** (C4) The other device's update answer applied (or not) to this device's offer [update]. */
         class UpdateApplied(val seq: Int, val update: Int, val ok: Boolean) : Msg
 
-        /** (C4) This device's answer to the other's offer [update]: accepted by its vault and set, or rolled back. */
-        class UpdateAnswered(val seq: Int, val update: Int, val error: Exception?) : Msg
+        /** (C4) This device's answer to the other's offer [update]: accepted by its vault ([ok]), or not. */
+        class UpdateAnswered(val seq: Int, val update: Int, val ok: Boolean) : Msg
     }
 
-    private enum class TimerKind { RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY }
+    private enum class TimerKind { RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY, UPDATE_ANSWER_WINDOW }
 
     /** One call's working state. Touched only by the loop, except [lane], which is a queue. */
     private class Session(
@@ -287,6 +296,9 @@ internal class CallMachine(
         /** The highest `seq` of the other device's offers seen. */
         var peerUpdateHighest = 0
 
+        /** The offer whose answer reached its window unanswered: a late `{}` to the resend asks for a restoring offer. */
+        var answerExpired: Int? = null
+
         /** This device's own offer: its `seq` while it is sent and open; null when none is. */
         var ownUpdate: Int? = null
 
@@ -306,7 +318,7 @@ internal class CallMachine(
          * The caller's side of a glare inside the call: the callee's offer set aside while this device's own was out. It
          * is answered if the caller's own is refused `busy` (the callee's was first at the vault), else let go.
          */
-        var setAsideUpdate: ReceivedUpdate? = null
+        var setAsideUpdate: Pair<ReceivedUpdate, Long>? = null
     }
 
     init {
@@ -420,6 +432,9 @@ internal class CallMachine(
             is Msg.UpdateSent -> if (s != null && s.seq == m.seq) onUpdateSent(s, m)
             is Msg.UpdateApplied -> if (s != null && s.seq == m.seq) onUpdateApplied(s, m)
             is Msg.UpdateAnswered -> if (s != null && s.seq == m.seq) onUpdateAnswered(s, m)
+            is Msg.UpdateOfferMade -> if (s != null && s.seq == m.seq) onUpdateOfferMade(s, m)
+            is Msg.UpdatePrepared -> if (s != null && s.seq == m.seq) onUpdatePrepared(s, m)
+            is Msg.UpdateCommitted -> if (s != null && s.seq == m.seq) onUpdateCommitted(s, m)
         }
     }
 
@@ -1149,6 +1164,7 @@ internal class CallMachine(
             TimerKind.ICE_FLUSH -> flush(s)
             TimerKind.NET_SETTLE, TimerKind.UPDATE_RETRY -> startUpdate(s)
             TimerKind.UPDATE_ROLLBACK -> ownUpdateUnanswered(s)
+            TimerKind.UPDATE_ANSWER_WINDOW -> updateAnswerUnanswered(s)
         }
     }
 
@@ -1174,6 +1190,8 @@ internal class CallMachine(
         s.flushScheduled = false
         val callId = s.callId ?: return
         if (!s.canSendIce || s.pendingLocal.isEmpty()) return
+        // (C4) An ICE restart's candidates wait until its offer is accepted (the other side cannot use them before).
+        if (holdingLocalCandidates(s)) return
         if (s.iceMessages >= timings.maxIceMessages) {
             s.pendingLocal.clear()
             return
@@ -1214,7 +1232,8 @@ internal class CallMachine(
     /**
      * Sends an ICE-restart offer with `seq` one more than the highest seen, only when this device holds no open offer
      * of its own and no unanswered offer of the other's (else it is owed until they are done). An update keeps the
-     * call's media: audio until video comes (C4 part 3).
+     * call's media: audio until video comes (C4 part 3). The offer is made on the engine's lane and sent off it, so a
+     * slow vault holds no candidate or other engine work back.
      */
     @Suppress("ReturnCount") // each reason not to send is its own return
     private fun startUpdate(s: Session) {
@@ -1224,22 +1243,40 @@ internal class CallMachine(
             return
         }
         val engine = s.engine ?: return
-        val callId = s.callId ?: return
         s.updateOwed = false
         val seq = s.updateHighest + 1
         if (seq > CallWire.MAX_UPDATE_SEQ) return
         s.ownUpdate = seq
         s.ownUpdateOpen = false
         s.lane.trySend {
-            val result = try {
-                val sdp = engine.createUpdateOffer(iceRestart = true)
-                Msg.UpdateSent(s.seq, seq, signalling.updateOffer(callId, seq, CallWire.MEDIA_AUDIO, sdp), null)
+            val made = try {
+                Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(iceRestart = true))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                Msg.UpdateOfferMade(s.seq, seq, null)
+            }
+            post(made)
+        }
+    }
+
+    private fun onUpdateOfferMade(s: Session, m: Msg.UpdateOfferMade) {
+        if (s.ownUpdate != m.update) return
+        val sdp = m.sdp
+        val callId = s.callId
+        if (sdp == null || callId == null) {
+            rollBackOwn(s)
+            return
+        }
+        s.launch {
+            val sent = try {
+                Msg.UpdateSent(s.seq, m.update, signalling.updateOffer(callId, m.update, CallWire.MEDIA_AUDIO, sdp), null)
             } catch (e: CancellationException) {
                 throw e
             } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                Msg.UpdateSent(s.seq, seq, null, e)
+                Msg.UpdateSent(s.seq, m.update, null, e)
             }
-            post(result)
+            post(sent)
         }
     }
 
@@ -1247,33 +1284,48 @@ internal class CallMachine(
         if (s.ownUpdate != m.update) return
         val window = m.window
         if (window != null) {
-            // Open: the offerer rolls back only exp - now + 5 s after receipt (the vault's clock), so a late answer is usable.
-            s.updateHighest = maxOf(s.updateHighest, m.update)
+            // Open: the offerer rolls back only exp - now + 5 s after receipt (the vault's clock), so a late answer is
+            // usable. Its new candidates, held until now, go.
+            ownOfferAccepted(s, m.update)
             s.ownUpdateOpen = true
-            s.iceMessages = 0 // an accepted offer starts the call's 256 count again
             timer(s, TimerKind.UPDATE_ROLLBACK, window.lasts.plus(UPDATE_GRACE))
             return
         }
         val setAside = s.setAsideUpdate
         s.setAsideUpdate = null
-        rollBackOwn(s)
         val e = m.error
+        val busy = e is VaultOpException && e.code == "busy"
+        // On busy the other side's offer is answered before this device offers anything again.
+        rollBackOwn(s, thenOwed = !busy)
         when {
-            e is VaultOpException && e.code == "busy" -> {
+            busy -> {
                 // The other side's offer is open at the vault: answered first (glare: the one set aside), then this
                 // device's own change again after 30 s.
-                if (setAside != null && s.answeringUpdate == null) s.engine?.let { answerUpdate(s, it, setAside) }
+                if (setAside != null && s.answeringUpdate == null) s.engine?.let { answerUpdate(s, it, setAside.first, setAside.second) }
                 timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
+                if (s.updateOwed && s.answeringUpdate == null && s.ownUpdate == null) startUpdate(s)
             }
-            e is VaultOpException && e.highestSeq() != null -> {
-                // A stale seq: catch up and try once more at once.
-                s.updateHighest = maxOf(s.updateHighest, e.highestSeq() ?: 0)
+            e is VaultOpException && (e.highestSeq() ?: 0) > s.updateHighest -> {
+                // A stale seq: caught up and tried once more at once (only while `highest` raises the count, so this
+                // cannot loop).
+                s.updateHighest = e.highestSeq() ?: 0
                 startUpdate(s)
             }
-            // not_found, limit, unsupported_type, no answer: the call goes on as it was, and ends by its own rules.
+            // not_found, limit, unsupported_type, no answer, a `highest` that raises nothing: the call goes on as it
+            // was, and ends by its own rules.
             else -> Unit
         }
     }
+
+    /** The own offer [seq] is known accepted by its vault (its window, or the other side's answer to it). */
+    private fun ownOfferAccepted(s: Session, seq: Int) {
+        s.updateHighest = maxOf(s.updateHighest, seq)
+        s.iceMessages = 0 // an accepted offer starts the call's 256 count again
+        scheduleFlush(s, timings.iceBatch)
+    }
+
+    /** Whether this device's own candidates wait: an offer of its own is out and not yet accepted by its vault. */
+    private fun holdingLocalCandidates(s: Session): Boolean = s.ownUpdate != null && !s.ownUpdateOpen
 
     /** The own offer's window passed unanswered: rolled back; the call goes on as it was. */
     private fun ownUpdateUnanswered(s: Session) {
@@ -1281,15 +1333,18 @@ internal class CallMachine(
         rollBackOwn(s)
     }
 
-    private fun rollBackOwn(s: Session) {
+    /** This device's own offer is undone; then, with [thenOwed], an owed change goes. */
+    private fun rollBackOwn(s: Session, thenOwed: Boolean = true) {
         val seq = s.ownUpdate ?: return
+        // Candidates gathered for an offer the other side never saw are of no use.
+        if (!s.ownUpdateOpen) s.pendingLocal.clear()
         s.ownUpdate = null
         s.ownUpdateOpen = false
         s.rolledBackUpdate = seq
         cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
         val engine = s.engine
         if (engine != null) s.lane.trySend { runCatching { engine.rollbackUpdate() } }
-        if (s.updateOwed && s.answeringUpdate == null) startUpdate(s)
+        if (thenOwed && s.updateOwed && s.answeringUpdate == null) startUpdate(s)
     }
 
     /** A checked `call.update` from the other device (the signalling has verified it against the call). */
@@ -1298,25 +1353,7 @@ internal class CallMachine(
         if (!updatable(s)) return
         val engine = s.engine ?: return
         if (u.role == ReceivedUpdate.ROLE_ANSWER) {
-            when {
-                s.ownUpdate == u.seq -> {
-                    if (u.media == CallWire.MEDIA_VIDEO) {
-                        // A video answer to this audio offer is not used: rolled back, the call as it was.
-                        rollBackOwn(s)
-                        return
-                    }
-                    cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
-                    s.lane.trySend {
-                        val ok = runCatching { engine.acceptUpdateAnswer(u.sdp) }.isSuccess
-                        post(Msg.UpdateApplied(s.seq, u.seq, ok))
-                    }
-                }
-                // An answer to an offer already rolled back: a fresh offer restores the call's current state.
-                s.rolledBackUpdate == u.seq -> {
-                    s.rolledBackUpdate = null
-                    startUpdate(s)
-                }
-            }
+            onUpdateAnswer(s, engine, u)
             return
         }
         // An offer: above every offer of the other's seen (while this device's own is open, the caller's may equal or
@@ -1330,50 +1367,154 @@ internal class CallMachine(
             // own turns out refused `busy`); the callee rolls its own back, answers the caller's, and sends its own
             // change again after.
             if (s.direction == CallDirection.OUTGOING) {
-                s.setAsideUpdate = u
+                s.setAsideUpdate = u to elapsedMs()
                 return
             }
             s.updateOwed = true
-            val own = s.ownUpdate
-            s.ownUpdate = null
-            s.ownUpdateOpen = false
-            s.rolledBackUpdate = own
-            cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
-            s.lane.trySend { runCatching { engine.rollbackUpdate() } }
+            rollBackOwn(s, thenOwed = false)
         }
-        answerUpdate(s, engine, u)
+        answerUpdate(s, engine, u, elapsedMs())
+        // Not answered (an offer that adds video, before C4's media part): an owed change goes now.
+        if (s.updateOwed && s.answeringUpdate == null && s.ownUpdate == null) startUpdate(s)
     }
 
-    /** Answers the other device's offer [u]: the answer made, sent, and set only after the vault's `{}`. */
-    @Suppress("ThrowsCount") // a cancellation passed on, and a refusal passed out after the rollback
-    private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate) {
+    private fun onUpdateAnswer(s: Session, engine: MediaEngine, u: ReceivedUpdate) {
+        when {
+            s.ownUpdate == u.seq -> {
+                if (u.media == CallWire.MEDIA_VIDEO) {
+                    // A video answer to this audio offer is not used: rolled back, the call as it was.
+                    rollBackOwn(s)
+                    return
+                }
+                cancelTimer(s, TimerKind.UPDATE_ROLLBACK)
+                s.lane.trySend {
+                    val ok = try {
+                        engine.acceptUpdateAnswer(u.sdp)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: MediaNotEncryptedException) {
+                        post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
+                        false
+                    } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                        false
+                    }
+                    post(Msg.UpdateApplied(s.seq, u.seq, ok))
+                }
+            }
+            // An answer to an offer already rolled back: a fresh offer restores the call's current state.
+            s.rolledBackUpdate == u.seq -> {
+                s.rolledBackUpdate = null
+                s.updateOwed = true
+                if (s.ownUpdate == null && s.answeringUpdate == null) startUpdate(s)
+            }
+        }
+    }
+
+    /**
+     * Answers the other device's offer [u], received at [receivedAtMs]: the answer made on the engine's lane but not
+     * set ([MediaEngine.prepareUpdateAnswer]), sent off the lane, and set only after its vault's `{}`. With no response
+     * by the offer's window (counted from receipt) it is rolled back, and the one resend that follows decides: a late
+     * `{}` asks for a restoring offer.
+     */
+    private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate, receivedAtMs: Long) {
         // Video comes with C4's media part: an offer that adds video is not answered here yet (the offerer rolls back
         // at its window's end; the camera never turns on by itself).
         if (u.media == CallWire.MEDIA_VIDEO) return
-        val callId = s.callId ?: return
+        val window = u.window ?: return
+        val left = window.lasts.minusMillis(elapsedMs() - receivedAtMs)
+        if (left.isNegative || left.isZero) return
         s.answeringUpdate = u.seq
+        s.answerExpired = null
+        timer(s, TimerKind.UPDATE_ANSWER_WINDOW, left)
         s.lane.trySend {
-            val error = try {
-                val answer = engine.prepareUpdateAnswer(u.sdp)
-                try {
-                    signalling.updateAnswer(callId, u.seq, CallWire.MEDIA_AUDIO, answer)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                    // Refused, or no response by its window: back to the call as it was.
-                    runCatching { engine.rollbackUpdate() }
-                    throw e
-                }
-                // Set only after the vault's {}.
-                engine.commitUpdateAnswer()
-                null
+            val sdp = try {
+                engine.prepareUpdateAnswer(u.sdp)
             } catch (e: CancellationException) {
                 throw e
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                e
+            } catch (_: MediaNotEncryptedException) {
+                runCatching { engine.rollbackUpdate() }
+                post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
+                null
+            } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                runCatching { engine.rollbackUpdate() }
+                null
             }
-            post(Msg.UpdateAnswered(s.seq, u.seq, error))
+            post(Msg.UpdatePrepared(s.seq, u.seq, sdp, left))
         }
+    }
+
+    private fun onUpdatePrepared(s: Session, m: Msg.UpdatePrepared) {
+        if (s.answeringUpdate != m.update) return
+        val sdp = m.sdp
+        val callId = s.callId
+        if (sdp == null || callId == null) {
+            // Not made (rolled back on the lane already): nothing was sent.
+            updateAnswerDone(s)
+            return
+        }
+        s.launch {
+            val ok = try {
+                signalling.updateAnswer(callId, m.update, CallWire.MEDIA_AUDIO, sdp, m.window)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                false
+            }
+            post(Msg.UpdateAnswered(s.seq, m.update, ok))
+        }
+    }
+
+    /** The offer being answered reached the end of its window with no response from this device's vault. */
+    private fun updateAnswerUnanswered(s: Session) {
+        val seq = s.answeringUpdate ?: return
+        s.answerExpired = seq
+        s.engine?.let { engine -> s.lane.trySend { runCatching { engine.rollbackUpdate() } } }
+        updateAnswerDone(s)
+    }
+
+    private fun onUpdateAnswered(s: Session, m: Msg.UpdateAnswered) {
+        when {
+            s.answeringUpdate == m.update -> {
+                val engine = s.engine
+                if (m.ok && engine != null) {
+                    // Set only after the vault's {}. If setting it fails, the other side has applied an answer this
+                    // device has not: a restoring offer follows.
+                    s.iceMessages = 0 // an accepted offer starts the call's 256 count again
+                    s.lane.trySend {
+                        val set = runCatching { engine.commitUpdateAnswer() }.isSuccess
+                        if (!set) runCatching { engine.rollbackUpdate() }
+                        post(Msg.UpdateCommitted(s.seq, m.update, set))
+                    }
+                    return
+                }
+                // Refused, or no response by the resend: back to the call as it was.
+                engine?.let { s.lane.trySend { runCatching { it.rollbackUpdate() } } }
+                updateAnswerDone(s)
+            }
+            // The resend after the window got the vault's {}: the other side may apply an answer this device rolled
+            // back, so a fresh offer restores the call's current state.
+            s.answerExpired == m.update -> {
+                s.answerExpired = null
+                if (m.ok) {
+                    s.updateOwed = true
+                    if (s.ownUpdate == null && s.answeringUpdate == null) startUpdate(s)
+                }
+            }
+        }
+    }
+
+    private fun onUpdateCommitted(s: Session, m: Msg.UpdateCommitted) {
+        if (s.answeringUpdate != m.update) return
+        if (!m.ok) s.updateOwed = true
+        updateAnswerDone(s)
+    }
+
+    private fun updateAnswerDone(s: Session) {
+        s.answeringUpdate = null
+        cancelTimer(s, TimerKind.UPDATE_ANSWER_WINDOW)
+        if (s.updateOwed && s.ownUpdate == null) startUpdate(s)
     }
 
     private fun onUpdateApplied(s: Session, m: Msg.UpdateApplied) {
@@ -1382,23 +1523,12 @@ internal class CallMachine(
             rollBackOwn(s)
             return
         }
+        // Answered (perhaps before its vault's window was read here): accepted, and its candidates go.
         s.ownUpdate = null
         s.ownUpdateOpen = false
         s.setAsideUpdate = null
+        ownOfferAccepted(s, m.update)
         if (s.updateOwed && s.answeringUpdate == null) startUpdate(s)
-    }
-
-    private fun onUpdateAnswered(s: Session, m: Msg.UpdateAnswered) {
-        if (s.answeringUpdate != m.update) return
-        s.answeringUpdate = null
-        val e = m.error
-        if (e == null) {
-            s.iceMessages = 0 // an accepted offer starts the call's 256 count again
-        } else if (e !is VaultOpException) {
-            // No response from its vault: its answer may have been accepted after all, so a restoring offer follows.
-            s.updateOwed = true
-        }
-        if (s.updateOwed && s.ownUpdate == null) startUpdate(s)
     }
 
     private fun publish(s: Session) {

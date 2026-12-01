@@ -222,8 +222,8 @@ internal class VaultCallSignalling(
     override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
         gateway.updateOffer(updatableCall(callId), seq, media, sdp)
 
-    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String) =
-        gateway.updateAnswer(updatableCall(callId), seq, media, sdp)
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) =
+        gateway.updateAnswer(updatableCall(callId), seq, media, sdp, window)
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
     private fun handOver(keys: CallKeys): MediaKeys = try {
