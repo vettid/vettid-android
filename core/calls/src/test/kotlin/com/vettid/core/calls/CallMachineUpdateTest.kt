@@ -965,5 +965,61 @@ class CallMachineUpdateTest {
         assertEquals("updateAnswer(2, audio)", updatesSent().last())
         assertFalse(engine.calls.contains("rollbackUpdate"))
     }
+
+    // --- (GC #21848 items 4 and 5) ---
+
+    /** A second change of network while the first restart's offer is open: that offer's answer does not end the restart. */
+    @Test
+    fun aSecondNetworkChangeDuringARestartStillRestarts() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        m.networkChanged() // the restart's offer (seq 1) is still open
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals(listOf("updateOffer(restart=true)", "updateOffer(restart=true)"), offers)
+    }
+
+    /** An own offer that was no restart, answered and applied, leaves a restart owed meanwhile owed. */
+    @Test
+    fun anAppliedNonRestartOfferLeavesTheRestartOwed() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.videoCapable = true
+        m.setVideo(true) // the member's change: no restart
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001) // owed, waiting for the open offer
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals(listOf("updateOffer(restart=false)", "updateOffer(restart=true)"), offers)
+    }
+
+    /** This device's own offer breaking the SSRC or Sections rule ends the call as not encrypted, never retried. */
+    @Test
+    fun anOwnOfferBreakingTheRulesEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onCreateUpdateOffer = { throw MediaNotEncryptedException("a video sender reuses an SSRC") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** The signalling refusing this device's own offer as not secure (its SDP against its media) ends the call too. */
+    @Test
+    fun anOwnOfferRefusedAsNotSecureEndsTheCall() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw CallSecurityException("call: sdp") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+    }
 }
 

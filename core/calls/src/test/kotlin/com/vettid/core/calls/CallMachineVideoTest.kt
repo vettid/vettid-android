@@ -957,5 +957,48 @@ class CallMachineVideoTest {
         assertTrue(live(m).video)
         assertEquals("no failure told for a wish already met", 0, m.changeFailures.value)
     }
+
+    // --- (The lead's revised ruling GC #21848, 2) ---
+
+    /** This device's add rolled back at its window, then the other side's answer to it comes: the call ends, not as a security failure. */
+    @Test
+    fun aLateAnswerToAnUndoneAddEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000) // the window and its grace: rolled back
+        assertTrue("rolled back", "rollbackUpdate" in engine.calls)
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as CallState.Ended).reason)
+        assertTrue(m.diagnostics.value.endedForAnUndoneAdd)
+    }
+
+    /** With no late answer, the next audio updates go both ways and the call goes on. */
+    @Test
+    fun withNoLateAnswerAudioUpdatesStillPass() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000)
+        m.setVideo(false) // the member gives up the wish: audio from here
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        val own = updatesSent().last { it.startsWith("updateOffer(") }
+        assertTrue("an audio offer: $own", own.endsWith("audio)"))
+        val seq = own.substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, seq + 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue("the peer's audio offer answered: ${updatesSent()}", updatesSent().any { it.startsWith("updateAnswer(${seq + 1}") })
+        assertTrue(m.state.value is CallState.Live)
+        assertFalse(m.diagnostics.value.endedForAnUndoneAdd)
+        assertTrue(engine.calls.count { it == "rollbackUpdate" } >= 1)
+    }
 }
 

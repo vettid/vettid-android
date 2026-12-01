@@ -390,6 +390,13 @@ internal class CallMachine(
         /** (GC #21795) The offer in hand is an ICE restart. */
         var ownUpdateRestart = false
 
+        /**
+         * (GC #21848 item 4) The network changes seen: a restart offer records the one it carries ([ownRestartGen]), and
+         * applying it ends the owed restart only if no newer change came meanwhile.
+         */
+        var restartGen = 0
+        var ownRestartGen = 0
+
         /** The `media` of this device's answer under way, and of the offer it answers. */
         var answerMedia: String = CallWire.MEDIA_AUDIO
         var answeringOfferMedia: String = CallWire.MEDIA_AUDIO
@@ -1334,6 +1341,7 @@ internal class CallMachine(
             TimerKind.NET_SETTLE -> {
                 s.updateOwed = true
                 s.restartIce = true
+                s.restartGen++
                 updateWork(s)
             }
             TimerKind.MAX_CALL -> hangUp(s, CallEnd.HUNG_UP)
@@ -1451,11 +1459,18 @@ internal class CallMachine(
         // resend after busy, a stale seq or a lost glare is a restart too.
         val restart = s.restartIce
         s.ownUpdateRestart = restart
+        s.ownRestartGen = s.restartGen
         s.lane.trySend {
             val made = try {
                 Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(restart, video))
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: MediaNotEncryptedException) {
+                // (GC #21848 item 5) This device's own offer broke the SSRC or Sections rule: the call ends, as the
+                // answer paths do, never retried as an ordinary failure.
+                Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED)
+            } catch (_: CallSecurityException) {
+                Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED)
             } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
                 Msg.UpdateOfferMade(s.seq, seq, null)
             }
@@ -1560,6 +1575,12 @@ internal class CallMachine(
             s.ownUpdateOpen = true
             timer(s, TimerKind.UPDATE_ROLLBACK, window.lasts.plus(UPDATE_GRACE))
             updateWork(s)
+            return
+        }
+        if (m.error is CallSecurityException || m.error is MediaNotEncryptedException) {
+            // (GC #21848 item 5) This device's own offer failed its own check (the SDP against its media): not encrypted,
+            // never an ordinary failure retried.
+            finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
             return
         }
         val e = m.error as? VaultOpException
@@ -1900,7 +1921,8 @@ internal class CallMachine(
         }
         // Answered and applied (counted as accepted when the answer came: onUpdateAnswer).
         if (s.ownUpdateRestart) {
-            s.restartIce = false // the restart went through
+            // The restart went through, unless the network changed again since this offer was made (GC #21848 item 4).
+            if (s.ownRestartGen == s.restartGen) s.restartIce = false
             s.ownUpdateRestart = false
         }
         s.ownUpdate = null
