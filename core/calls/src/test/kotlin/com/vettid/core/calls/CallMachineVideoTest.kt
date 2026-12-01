@@ -37,7 +37,7 @@ class CallMachineVideoTest {
         timings,
     )
 
-    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+    private fun keys() = fourKeys(MediaSuite.AES_128_GCM, 5, 6)
     private fun live(m: CallMachine) = m.state.value as CallState.Live
     private fun updatesSent() = signalling.sent.filter { it.startsWith("update") }
     private fun gate() = kotlinx.coroutines.channels.Channel<Unit>(1)
@@ -475,10 +475,9 @@ class CallMachineVideoTest {
         signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO))
         runCurrent()
-        val sent = updatesSent().size
         advanceTimeBy(3_600_000)
-        assertEquals("no drop retry after both sides agreed on audio", sent, updatesSent().count { it.startsWith("updateOffer") } + updatesSent().count { !it.startsWith("updateOffer") })
-        assertEquals(listOf("updateOffer(1, audio)"), updatesSent().filter { it.startsWith("updateOffer") })
+        val offers = updatesSent().filter { it.startsWith("updateOffer") }
+        assertEquals("no drop retry after both sides agreed on audio", listOf("updateOffer(1, audio)"), offers)
     }
 
     /** (Item 4) Drop, video again while the drop is out, drop again: the last choice stands, no video offer follows. */

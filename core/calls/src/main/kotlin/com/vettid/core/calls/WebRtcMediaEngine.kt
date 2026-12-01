@@ -380,7 +380,11 @@ class WebRtcMediaEngine private constructor(
             pc.createOffer(describing(created), constraints)
             created
         }.await()
-        val sent = if (reject != null) SessionDescription(SessionDescription.Type.OFFER, CallMedia.rejectVideo(offer.description)) else offer
+        val sent = if (reject != null) {
+            SessionDescription(SessionDescription.Type.OFFER, CallMedia.rejectVideo(offer.description))
+        } else {
+            offer
+        }
         on { ssrcs.check(sent.description) } // before it is applied or announced
         setLocal(pc, sent)
         if (reject != null) {
