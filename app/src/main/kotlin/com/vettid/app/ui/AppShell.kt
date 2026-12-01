@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.alpha
@@ -243,7 +244,12 @@ fun AppShell(
     val gatedNow by rememberUpdatedState(gated)
     val pendingApproval = rememberSaveable { mutableStateOf<String?>(null) }
     val stillOpen = { key: String -> shell.openAsks().any { it.key == key } }
-    val approvalOpener = remember(navController, scope) { ApprovalOpener(navController, scope, pendingApproval, stillOpen) { gatedNow } }
+    // (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles (its cover is where the
+    // member's finger is). Set after each composition from the check's cover, which is made below.
+    val checkComing = remember { mutableStateOf(false) }
+    val approvalOpener = remember(navController, scope) {
+        ApprovalOpener(navController, scope, pendingApproval, stillOpen, covered = { checkComing.value }, gated = { gatedNow })
+    }
     // A request a recreated activity was still waiting to open is taken up again once the shell has its back stack.
     LaunchedEffect(approvalOpener) {
         navController.currentBackStackEntryFlow.first()
@@ -282,6 +288,7 @@ fun AppShell(
     // (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: the check stays in front for it.
     var tickShowing by remember { mutableStateOf(false) }
     val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing })
+    SideEffect { checkComing.value = cover.coming }
     val checkMode = cover.mode
     // Release R: the owner check sent right after an unlock that cancelled a recovery did not pass; the check screen
     // shows its answer at once, so that the member's presence is recorded.
@@ -588,8 +595,12 @@ fun AppShell(
     // A notification's tap (ANDROID-PLAN 0.1.23): the item, read, then its target (or the list when it has none);
     // the on-phone service's own notification opens Settings → Notifications.
     val tap by shell.tap.collectAsStateWithLifecycle()
+    // (GC #21519) The shell is not composed under the app lock: a tap already waiting when its taps are first taken waited
+    // for the lock (or the app's start) to lift, so a request it opens settles.
+    val tapWait = remember { TapWait() }
     LaunchedEffect(tap, gated) {
         if (gated) return@LaunchedEffect
+        val waited = tapWait.take()
         val t = tap ?: return@LaunchedEffect
         shell.tapTaken()
         when (t) {
@@ -602,7 +613,7 @@ fun AppShell(
                 if (target == null || target == FeedTarget.Sheet) {
                     navController.navigate(NotificationsRoute()) { launchSingleTop = true }
                 } else {
-                    navController.openFeedTarget(target, badges.walletShown, approvalOpener)
+                    navController.openFeedTarget(target, badges.walletShown, approvalOpener, settle = waited)
                 }
             }
         }
@@ -731,6 +742,9 @@ internal class ApprovalOpener(
     private val pending: MutableState<String?> = mutableStateOf(null),
     /** Whether the request is still waiting (listed); a tap that waited opens the Approvals list instead when not. */
     private val stillOpen: (String) -> Boolean = { true },
+    /** (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles. */
+    private val covered: () -> Boolean = { false },
+    /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there); an opening after it settles. */
     private val gated: () -> Boolean = { false },
 ) {
     private var waiting: Job? = null
@@ -770,9 +784,9 @@ internal class ApprovalOpener(
         pending.value = null
         val front = nav.approvalEntryInFront()
         val holding = front?.takeIf { it.key != key && ApprovalsDeciding.isHeld(it.key) }
-        val coveredAtTap = gated()
+        val coveredAtTap = gated() || covered()
         if (scope == null || (holding == null && !gated())) {
-            nav.openApprovalNow(key, swapped)
+            nav.openApprovalNow(key, swapped || covered())
             return
         }
         pending.value = key
@@ -785,16 +799,26 @@ internal class ApprovalOpener(
                     nav.currentBackStackEntryFlow.filter { it.id != holding.entryId },
                 ).first()
             }
-            val covered = coveredAtTap || gated()
             snapshotFlow { gated() }.first { !it }
             waiting = null
             // §4 9 "Locked": after the wait, that request only if it is still open, else the list. Decided again with the screen
             // now in front, which may hold taps too.
             // It replaces the screen it waited for, or the lock or daily check that just lifted, under the member's finger: that
             // opening settles first.
-            if (stillOpen(key)) open(key, swapped || holding != null || covered) else openList()
+            if (stillOpen(key)) open(key, swapped || holding != null || coveredAtTap) else openList()
         }
     }
+}
+
+/**
+ * (GC #21519) Whether a notification tap waited for the app lock: the shell is not composed under the lock, so a tap already
+ * waiting the first time its taps are taken (after an unlock, or the app's start) did; one that comes later did not.
+ */
+internal class TapWait {
+    private var live = false
+
+    /** True for the first take only. */
+    fun take(): Boolean = (!live).also { live = true }
 }
 
 /** A request's screen in front: its back stack entry and the request it shows. */
@@ -820,9 +844,15 @@ internal fun NavHostController.openApprovalNow(key: String, swapped: Boolean = f
 }
 
 /** The screen a notification opens (ANDROID-PLAN 0.1.23, 4); the sheet is the Notifications screen's own. */
-internal fun NavHostController.openFeedTarget(t: FeedTarget, walletShown: Boolean = false, approvals: ApprovalOpener? = null) {
+/** [settle]: a request it opens settles first (its tap waited for the app lock to lift: GC #21519). */
+internal fun NavHostController.openFeedTarget(
+    t: FeedTarget,
+    walletShown: Boolean = false,
+    approvals: ApprovalOpener? = null,
+    settle: Boolean = false,
+) {
     when (t) {
-        is FeedTarget.ApprovalEntry -> if (approvals != null) approvals.open(t.key) else openApprovalNow(t.key)
+        is FeedTarget.ApprovalEntry -> if (approvals != null) approvals.open(t.key, settle) else openApprovalNow(t.key, settle)
         FeedTarget.Connections -> navigateTopLevel(ConnectionsRoute)
         FeedTarget.History -> navigateTopLevel(HistoryRoute)
         FeedTarget.Security -> navigateTopLevel(SettingsRoute)
