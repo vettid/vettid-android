@@ -241,17 +241,6 @@ class CallMachineVideoTest {
         assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, video)"), updatesSent())
     }
 
-    /** A video answer to an audio offer (an ICE restart): the member is told the call could not be changed. */
-    @Test
-    fun aVideoAnswerToAnAudioOfferIsTold() = runTest {
-        val m = machine()
-        callerActive(m)
-        m.networkChanged()
-        advanceTimeBy(2_001)
-        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
-        runCurrent()
-        assertEquals(1, m.changeFailures.value)
-    }
 
     @Test
     fun aFailedAddIsCountedAndTheCallStaysAsItWas() = runTest {
@@ -397,21 +386,6 @@ class CallMachineVideoTest {
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
     }
 
-    /** (The pair on #473) Video added again before the drop is negotiated: an ordinary failure, nothing sent. */
-    @Test
-    fun aReAddBeforeTheDropIsNegotiatedFails() = runTest {
-        val m = machine()
-        val engine = callerActive(m, video = true)
-        val g = gate()
-        signalling.updateGate = g
-        m.setVideo(false)
-        runCurrent()
-        m.setVideo(true)
-        runCurrent()
-        assertEquals(1, m.changeFailures.value)
-        assertEquals(false, engine.cameraOn)
-        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
-    }
 
     /** (GC #21334) The camera stops in the background and comes back with the app; a video turned on meanwhile waits. */
     @Test
@@ -466,6 +440,103 @@ class CallMachineVideoTest {
         runCurrent()
         advanceTimeBy(30_001 * 10)
         assertEquals("the first and five more", 6, updatesSent().size)
+    }
+
+    /** (The lead's ruling on #474) A re-add while the drop's audio offer is out goes once it is applied. */
+    @Test
+    fun aReAddWhileTheDropIsOutGoesOnceItIsApplied() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        m.setVideo(false)
+        runCurrent()
+        m.setVideo(true) // the drop's offer (1) is out
+        runCurrent()
+        assertEquals(0, m.changeFailures.value)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, video)"), updatesSent())
+        assertEquals(true, engine.cameraOn)
+    }
+
+    /** (The lead's ruling on #474) A re-add while a failed drop waits for its retry: an ordinary failure, the drop pending. */
+    @Test
+    fun aReAddWhileAFailedDropWaitsIsRefused() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(false)
+        runCurrent()
+        assertEquals(1, m.changeFailures.value)
+        m.setVideo(true)
+        runCurrent()
+        assertEquals("counted", 2, m.changeFailures.value)
+        assertEquals(false, engine.cameraOn)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        // The drop's retry still goes, audio.
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        advanceTimeBy(30_001)
+        assertEquals("updateOffer(1, audio)", updatesSent().last())
+    }
+
+    /** (The lead's ruling on #474, item 1) A video answer to an ICE restart is not the member's change: not counted. */
+    @Test
+    fun aRestartsVideoAnswerIsNotCounted() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue("not used", engine.calls.contains("rollbackUpdate"))
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** (Item 4) An ICE restart that fails while the member's add is owed neither counts nor cancels it. */
+    @Test
+    fun aFailedRestartLeavesTheMembersChange() = runTest {
+        val m = machine()
+        callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        var first = true
+        signalling.updateOfferResult = {
+            if (first) {
+                first = false
+                throw VaultOpException("call.update", "limit")
+            }
+            UpdateWindow(T0.plusSeconds(30), T0)
+        }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        m.setVideo(true) // owed behind the restart
+        runCurrent()
+        signalling.updateGate = null
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals(0, m.changeFailures.value)
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(1, video)"), updatesSent())
+    }
+
+    /** (Item 3) The decrypt hold covers the camera: off until the first frame decrypts. */
+    @Test
+    fun theDecryptHoldCoversTheCamera() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        m.answer(true)
+        runCurrent()
+        val engine = engines.last
+        assertEquals("held", false, engine.cameraOn)
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
     }
 }
 

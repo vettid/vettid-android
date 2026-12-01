@@ -364,6 +364,9 @@ internal class CallMachine(
         var ownUpdateMedia: String = CallWire.MEDIA_AUDIO
         var ownAnswerMedia: String = CallWire.MEDIA_AUDIO
 
+        /** The member asked for video again while the drop's offer was out: added once the drop is applied. */
+        var reAddAfterDrop = false
+
         /** How many times the pending drop has been tried again after a failure. */
         var dropRetries = 0
 
@@ -797,6 +800,8 @@ internal class CallMachine(
         s.media = offer.media
         s.videoOn = offer.media == CallWire.MEDIA_VIDEO && withVideo && engine.video
         s.videoWanted = s.videoOn
+        // (The pair on #473) The decrypt hold covers the camera too: nothing of it goes until the first frame decrypts.
+        if (s.heldForDecrypt && s.videoOn) engine.setCameraOn(false)
         timer(s, TimerKind.MAX_CALL, timings.maxCall)
         // The callee gathers no address before the member answers (CALLS-PLAN §2 step 6).
         s.lane.trySend {
@@ -1099,20 +1104,19 @@ internal class CallMachine(
 
     /**
      * (D21 a) The member asked for this call seconds ago: the winning call [offer] from the same connection is answered
-     * here without asking, as soon as this device's own lost call is let go (nothing is sent for it). Calls are audio
-     * only (C1-C3), so the answer never carries more media than the lost call did (VAULT-MESSAGING 0.88.14). A video
-     * offer does not reach the machine at all (`callIncoming` refuses anything but one audio section), so a video
-     * winner is not answered: the lost call shows busy at its ring timer. The table's audio-only answer to a video
-     * winner comes with video (C4).
+     * here without asking, as soon as this device's own lost call is let go (nothing is sent for it). The answer never
+     * carries more media than the lost call did (VAULT-MESSAGING 0.88.14, "Glare"'s table): a lost video call answers a
+     * video winner with video; a lost audio call answers any winner with audio.
      */
     private fun takeGlare(s: Session, offer: SignalEvent.Offer) {
+        val withVideo = s.media == CallWire.MEDIA_VIDEO && offer.media == CallWire.MEDIA_VIDEO
         val ice = s.glareIceFor(offer.callId)
         release(s)
         val y = incoming(offer)
         // The winner's candidates that came while this device's lost call was the session: waiting with the offer, as
         // a ringing call's own are, and applied with its SDP.
         onIce(y, ice)
-        answerIncoming(y)
+        answerIncoming(y, withVideo)
     }
 
     private fun ring(offer: SignalEvent.Offer) {
@@ -1198,6 +1202,7 @@ internal class CallMachine(
                 s.heldForDecrypt = false
                 cancelTimer(s, TimerKind.DECRYPT)
                 s.engine?.setHeld(false)
+                if (s.videoOn) s.engine?.setCameraOn(!inBackground)
                 publish(s) // the screen's wait ends
             }
             is MediaEvent.Failed -> finish(s, CallEnd.FAILED, CallReason.FAILED)
@@ -1549,6 +1554,11 @@ internal class CallMachine(
      * after [CallTimings.updateBusyRetry] (the vault's rate cap bounds it), the camera off meanwhile.
      */
     private fun retryDrop(s: Session) {
+        if (s.reAddAfterDrop) {
+            // The re-add waited for a drop that did not go through: refused as an ordinary failure.
+            s.reAddAfterDrop = false
+            changeFailuresFlow.update { it + 1 }
+        }
         // At most [MAX_DROP_RETRIES] times: after that the drop stays pending, carried by the next update whatever it is.
         if (!s.dropPending || s.dropRetries >= MAX_DROP_RETRIES) return
         s.dropRetries++
@@ -1566,7 +1576,8 @@ internal class CallMachine(
      */
     private fun rollBackOwn(s: Session, retrying: Boolean = false) {
         val seq = s.ownUpdate ?: return
-        if (!retrying) changeFailed(s)
+        // Counted only when this offer carried the member's change (an ICE restart that fails is not theirs).
+        if (!retrying && s.ownUpdateMedia == wantedMedia(s)) changeFailed(s)
         // Candidates gathered for an offer the other side never saw are of no use.
         if (!s.ownUpdateOpen) s.pendingLocal.clear()
         if (s.ownUpdateAnswered) s.updateOwed = true
@@ -1620,8 +1631,6 @@ internal class CallMachine(
                     ownOfferAccepted(s, u.seq)
                 }
                 if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
-                    // ("Media in an update") The member is told the call could not be changed, whatever the offer was for.
-                    if (!s.memberChange) changeFailuresFlow.update { it + 1 }
                     // A video answer to this audio offer is not used: rolled back (the other side applied it, so a
                     // restoring offer follows), the call as it was.
                     rollBackOwn(s)
@@ -1703,6 +1712,7 @@ internal class CallMachine(
         val callId = s.callId
         if (sdp == null || callId == null) {
             // Not made (rolled back on the lane already): nothing was sent.
+            answerUndone(s)
             updateAnswerDone(s)
             return
         }
@@ -1724,6 +1734,7 @@ internal class CallMachine(
         val seq = s.answeringUpdate ?: return
         s.answerExpired = seq
         s.engine?.let { engine -> s.lane.trySend { runCatching { engine.rollbackUpdate() } } }
+        answerUndone(s)
         updateAnswerDone(s)
     }
 
@@ -1745,6 +1756,7 @@ internal class CallMachine(
                 }
                 // Refused, or no response by the resend: back to the call as it was.
                 engine?.let { s.lane.trySend { runCatching { it.rollbackUpdate() } } }
+                answerUndone(s)
                 updateAnswerDone(s)
             }
             // The resend after the window got the vault's {}: the other side may apply an answer this device rolled
@@ -1774,6 +1786,20 @@ internal class CallMachine(
             publish(s)
         }
         updateAnswerDone(s)
+    }
+
+    /**
+     * (The pair on #473) This device's answer was undone (refused, no response, not made). If it was the other side's
+     * drop, it already stopped this side's video (a stopped section is not restored): the call shows it, and an audio
+     * offer follows so that both sides agree.
+     */
+    private fun answerUndone(s: Session) {
+        if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) {
+            s.videoOn = false
+            s.videoWanted = false
+            s.updateOwed = true
+            publish(s)
+        }
     }
 
     private fun updateAnswerDone(s: Session) {
@@ -1806,6 +1832,15 @@ internal class CallMachine(
             s.dropPending = false
             s.dropRetries = 0
             cancelTimer(s, TimerKind.DROP_RETRY)
+            if (s.reAddAfterDrop) {
+                // The member asked for video again while the drop was out: it goes now.
+                s.reAddAfterDrop = false
+                s.videoWanted = true
+                s.memberChange = true
+                s.memberChangeCounted = false
+                s.updateOwed = true
+                s.engine?.setCameraOn(!inBackground)
+            }
         }
         // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
         if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_AUDIO) s.videoWanted = false
@@ -1831,9 +1866,15 @@ internal class CallMachine(
         if (on) {
             if (s.videoOn && !s.dropPending) return
             if (s.dropPending) {
-                // (The pair on #473) Before the drop is negotiated a re-add would make a third section: an ordinary
-                // failure; the member adds video again once the drop has gone through.
-                changeFailuresFlow.update { it + 1 }
+                // (The lead's ruling on #474) With the drop's audio offer still out, the add goes once it is applied;
+                // with no drop in flight (it failed and waits for its retry), it is refused as an ordinary failure,
+                // counted once, the drop pending as before. A re-add before the drop is negotiated would make a third
+                // section.
+                if (s.ownUpdate != null && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
+                    s.reAddAfterDrop = true
+                } else {
+                    changeFailuresFlow.update { it + 1 }
+                }
                 return
             }
             s.dropPending = false

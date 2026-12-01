@@ -81,9 +81,7 @@ data class MediaDiagnostics(
                 packetsReceived = inbound.number("packetsReceived").toLong(),
                 inboundAudioStreams = entries.count { it.type == "inbound-rtp" && it.text("kind") == "audio" },
                 inboundVideoStreams = entries.count { it.type == "inbound-rtp" && it.text("kind") == "video" },
-                inboundVideoPackets = entries.filter { it.type == "inbound-rtp" && it.text("kind") == "video" }
-                    .mapNotNull { e -> (e.members["ssrc"] as? Number)?.toLong()?.let { it to e.number("packetsReceived").toLong() } }
-                    .toMap(),
+                inboundVideoPackets = videoPackets(entries),
                 sendCodec = outbound?.let { byId[it.text("codecId")] }?.text("mimeType").orEmpty(),
                 receiveCodec = inbound?.let { byId[it.text("codecId")] }?.text("mimeType").orEmpty(),
                 local = candidate("localCandidateId"),
@@ -98,5 +96,11 @@ data class MediaDiagnostics(
         private fun StatEntry.text(key: String): String = members[key] as? String ?: ""
 
         private fun StatEntry?.number(key: String): Double = (this?.members?.get(key) as? Number)?.toDouble() ?: 0.0
+
+        /** (C4) Each inbound video stream's packets received so far, by its SSRC. */
+        private fun videoPackets(entries: Collection<StatEntry>): Map<Long, Long> =
+            entries.filter { it.type == "inbound-rtp" && it.text("kind") == "video" }
+                .mapNotNull { e -> (e.members["ssrc"] as? Number)?.toLong()?.let { it to e.number("packetsReceived").toLong() } }
+                .toMap()
     }
 }

@@ -59,7 +59,9 @@ internal class CallCamera(
     }
 
     /** Whether the phone has a camera this call can use: without one the engine offers and takes no video. */
-    val available: Boolean by lazy { context?.let { runCatching { Camera2Enumerator(it).deviceNames.isNotEmpty() }.getOrDefault(false) } ?: false }
+    val available: Boolean by lazy {
+        context?.let { runCatching { Camera2Enumerator(it).deviceNames.isNotEmpty() }.getOrDefault(false) } ?: false
+    }
 
     /**
      * (The pair on #473) The answering device's hold until its first decrypted frame covers the camera too: the track is
