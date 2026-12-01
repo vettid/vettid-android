@@ -42,6 +42,7 @@ import java.time.Duration
  * the identity of the right connection, and key material does not outlive its use.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // one class per adapter, as CallMachineTest
 class VaultCallSignallingTest {
     private val s1 = MediaSuite.AES_128_GCM
 
