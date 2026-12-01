@@ -244,6 +244,8 @@ class WebRtcMediaEngine private constructor(
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), offer)
             set
         }.await()
+        // The caller's first video sender: its SSRC is recorded now, against any later sender ("Nonce uniqueness of video").
+        on { checkVideoSsrc(checkNotNull(connection) { "no offer" }) }
     }
 
     override suspend fun acceptAnswer(sdp: String) = acceptAnswer(sdp, CallWire.MEDIA_AUDIO)
@@ -345,6 +347,7 @@ class WebRtcMediaEngine private constructor(
         on {
             check(!video || this.video) { "no video here" }
             val live = liveVideo(pc)
+            beginUpdate(added = video && live == null)
             // Added (again: a new transceiver, on the same m-line position, with a new mid and SSRC, GC #21242), or
             // dropped at once: the camera off and the section stopped, whatever comes of the offer (GC #21315).
             if (video && live == null) addVideoSender(pc, camera = true)
@@ -371,6 +374,7 @@ class WebRtcMediaEngine private constructor(
         }
         setRemote(pc, SessionDescription(SessionDescription.Type.ANSWER, remote(sdp)))
         on {
+            updateAdded = null
             requireAllMediaEncrypted(pc)
             settleVideo(pc)
             addHeldRemote(pc)
@@ -383,8 +387,10 @@ class WebRtcMediaEngine private constructor(
         val pc = on {
             checkSections(sdp, offerMedia)
             val pc = checkNotNull(connection) { "no call" }
+            val adds = offerMedia == CallWire.MEDIA_VIDEO && liveVideo(pc) == null
+            beginUpdate(added = adds)
             // An offer that adds video takes a transceiver that already carries its cryptors (GC #21537 note 3).
-            if (offerMedia == CallWire.MEDIA_VIDEO && liveVideo(pc) == null) addVideoReceiver(pc, camera = acceptVideo && video)
+            if (adds) addVideoReceiver(pc, camera = acceptVideo && video)
             pc
         }
         setRemote(pc, SessionDescription(SessionDescription.Type.OFFER, remote(sdp)))
@@ -410,11 +416,25 @@ class WebRtcMediaEngine private constructor(
     /** (C4) The media of [preparedAnswer]. */
     private var preparedMedia = CallWire.MEDIA_AUDIO
 
+    /** The video sender the update in progress added (undone if it is rolled back), and the history before it. */
+    private var updateAdded: String? = null
+    private var existedBeforeUpdate = false
+
+    private fun beginUpdate(added: Boolean) {
+        existedBeforeUpdate = videoExisted
+        updateAdded = null
+        pendingAdd = added
+    }
+
+    /** Set by [beginUpdate]: the next video sender made belongs to the update in progress. */
+    private var pendingAdd = false
+
     override suspend fun commitUpdateAnswer() {
         val pc = on { checkNotNull(connection) { "no call" } }
         val answer = on { checkNotNull(preparedAnswer) { "no prepared answer" }.also { preparedAnswer = null } }
         setLocal(pc, answer)
         on {
+            updateAdded = null
             checkVideoSsrc(pc)
             settleVideo(pc)
         }
@@ -422,7 +442,15 @@ class WebRtcMediaEngine private constructor(
 
     override suspend fun rollbackUpdate() {
         val pc = on { checkNotNull(connection) { "no call" } }
-        val state = on { preparedAnswer = null; pc.signalingState() }
+        val state = on {
+            preparedAnswer = null
+            // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
+            // again one that has (or has not) had video, as before the update.
+            updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }?.let(::stopVideo) }
+            if (updateAdded != null) videoExisted = existedBeforeUpdate
+            updateAdded = null
+            pc.signalingState()
+        }
         val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
         when (state) {
             PeerConnection.SignalingState.HAVE_LOCAL_OFFER -> setLocal(pc, rollback)
@@ -646,6 +674,10 @@ class WebRtcMediaEngine private constructor(
         limitVideo(t)
         encryptVideo(t)
         videoExisted = true
+        if (pendingAdd) {
+            updateAdded = t.sender.id()
+            pendingAdd = false
+        }
     }
 
     /** (GC #21537 note 3) The other side's video section took the transceiver that carries the video cryptors. */
@@ -680,10 +712,16 @@ class WebRtcMediaEngine private constructor(
     private fun checkVideoSsrc(pc: PeerConnection) {
         val t = liveVideo(pc) ?: return
         val id = t.sender.id()
-        val ssrc = t.sender.parameters.encodings.firstOrNull()?.ssrc ?: return
+        // After a local description a sender has its SSRC: none is not taken as "new" (fail closed).
+        val ssrc = t.sender.parameters.encodings.firstOrNull()?.ssrc
         val known = videoSsrcs[id]
-        if (known == null && ssrc in videoSsrcs.values) throw MediaNotEncryptedException("a video sender reuses an SSRC")
-        if (known != null && known != ssrc) throw MediaNotEncryptedException("a video sender changed its SSRC")
+        val wrong = when {
+            ssrc == null -> "a video sender without an SSRC"
+            known == null && ssrc in videoSsrcs.values -> "a video sender reuses an SSRC"
+            known != null && known != ssrc -> "a video sender changed its SSRC"
+            else -> null
+        }
+        if (wrong != null || ssrc == null) throw MediaNotEncryptedException(wrong ?: "a video sender without an SSRC")
         videoSsrcs[id] = ssrc
     }
 
@@ -723,7 +761,10 @@ class WebRtcMediaEngine private constructor(
         }
     }
 
-    override fun setCameraOn(on: Boolean) = onWorker { camera.setWanted(on) }
+    override fun setCameraOn(on: Boolean) = onWorker {
+        // Only for a video section that is live: with none, the choice is kept for the next one, and nothing starts.
+        camera.setWanted(on, active = connection?.let(::liveVideo) != null)
+    }
 
     override fun switchCamera() = onWorker { camera.switch() }
 
@@ -743,9 +784,11 @@ class WebRtcMediaEngine private constructor(
         check(suite.frameCipher == FrameCipher.AES_GCM && suite in suites) { "suite ${suite.id}" }
         senderCryptor?.dispose()
         receiverCryptor?.dispose()
-        provider?.dispose()
-        val keys = keyProvider(suite)
-        provider = keys
+        // One key provider for the call: the video cryptors made before an audio section moved keep theirs.
+        val keys = provider?.takeIf { installed == suite } ?: keyProvider(suite).also {
+            provider?.dispose()
+            provider = it
+        }
         senderId = t.sender.id()
         installed = suite
         val aesGcm = FrameCryptorAlgorithm.AES_GCM

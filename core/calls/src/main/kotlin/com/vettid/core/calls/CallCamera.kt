@@ -49,7 +49,6 @@ internal class CallCamera(
             val ctx = checkNotNull(context) { "no video here" }
             val eglContext = checkNotNull(egl) { "no video here" }.eglBaseContext
             val helper = textures ?: SurfaceTextureHelper.create("vettid-camera", eglContext).also { textures = it }
-            capturer?.dispose()
             capturer = open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) }
         }
         return factory.createVideoTrack(TRACK_ID, s).also {
@@ -59,10 +58,13 @@ internal class CallCamera(
         }
     }
 
-    /** The member's camera on (or off: black frames), for a track made with its camera. */
-    fun setWanted(on: Boolean) {
+    /**
+     * The member's camera on (or off: black frames). Applied only when [active] (the call has a live video section with
+     * this camera's track); else only kept, for the next one.
+     */
+    fun setWanted(on: Boolean, active: Boolean) {
         wanted = on
-        if (videoTrack != null && capturer != null) apply()
+        if (active && videoTrack != null && capturer != null) apply()
     }
 
     fun switch() {
@@ -70,18 +72,22 @@ internal class CallCamera(
         capturer?.switchCamera(null)
     }
 
-    /** No frames: the camera and the black frames stop (video dropped or rejected). */
+    /**
+     * No frames: the camera and the black frames stop (video dropped or rejected), and the camera is let go, so that
+     * nothing can start it again until a new camera track is made.
+     */
     fun stop() {
         stopBlack()
         if (capturing) runCatching { capturer?.stopCapture() }
         capturing = false
+        runCatching { capturer?.dispose() }
+        capturer = null
     }
 
     /** At the call's end: everything of the camera let go. */
     fun close() {
         for (step in listOf<() -> Unit>(
             ::stop,
-            { capturer?.dispose() },
             { videoTrack?.dispose() },
             { source?.dispose() },
             { textures?.dispose() },

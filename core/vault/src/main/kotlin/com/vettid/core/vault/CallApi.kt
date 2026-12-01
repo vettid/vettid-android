@@ -353,9 +353,14 @@ internal fun updateSdpOf(o: JsonObject, media: String): String = o.need("sdp").a
 /** (C4) Checks this device's own update SDP against its [media] before it is signed and sent. */
 internal fun checkUpdateSdp(sdp: String, media: String) = checkSdp(sdp, media, videoExisted = null)
 
-/** (C4) The media an answer to a call of [callMedia] carries: an audio call's is audio; a video call's, what its SDP has. */
-private fun answerMedia(callMedia: String, sdp: String): String =
-    if (callMedia == CallWire.MEDIA_VIDEO) CallMedia.mediaOf(sdp) else CallWire.MEDIA_AUDIO
+/**
+ * (C4) An answer's SDP to a call of [callMedia]: an audio call's is audio, with no video section; a video call's is what
+ * its SDP carries, and its video section is there either way (open, or rejected with `port 0` when answered without).
+ */
+internal fun checkAnswerSdp(callMedia: String, sdp: String) {
+    val video = callMedia == CallWire.MEDIA_VIDEO
+    checkSdp(sdp, if (video) CallMedia.mediaOf(sdp) else CallWire.MEDIA_AUDIO, videoExisted = video)
+}
 
 /**
  * The size of §10.10 and the shapes a VettID call has ("Sections", VAULT-MESSAGING 0.98.0): an Opus audio section and,
@@ -548,7 +553,7 @@ suspend fun VaultApi.callAnswer(
     val parties = call.parties
     // (C2) A form 2 answer's SDP carries no VettID attribute: the choice is the signed `suite`.
     val answer = if (parties != null) sdp else CallMedia.sdpWithChoice(sdp, chosen.chosen)
-    checkSdp(answer, answerMedia(call.media, answer))
+    checkAnswerSdp(call.media, answer)
     val a = checked("key agreement") {
         if (parties != null) CallWire.answer2(call.ek, call.callId, parties) else CallWire.answer(call.ek, call.callId)
     }
@@ -605,7 +610,7 @@ suspend fun VaultApi.callAnswer(
 fun VaultApi.callAccept(call: OutgoingCall, event: VaultMessage, pinnedFingerprint: String): AcceptedCall {
     val o = event.body
     if (o.callId() != call.callId) throw CallMessageException("answer for another call")
-    val sdp = o.need("sdp").also { checkSdp(it, answerMedia(call.media, it)) }
+    val sdp = o.need("sdp").also { checkAnswerSdp(call.media, it) }
     val enc = o.b64("enc", Suite.ENC_SIZE)
     val form2 = listOf("suite", "offered", "confirm").count { o.containsKey(it) }
     if (form2 in 1..2) throw CallMessageException("part of form 2")
