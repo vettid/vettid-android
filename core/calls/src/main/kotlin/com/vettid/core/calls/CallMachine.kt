@@ -350,12 +350,16 @@ internal class CallMachine(
         /** The next own offer restarts ICE (a change of network). */
         var restartIce = false
 
-        /** The `media` of this device's answer under way. */
+        /** The `media` of this device's answer under way, and of the offer it answers. */
         var answerMedia: String = CallWire.MEDIA_AUDIO
+        var answeringOfferMedia: String = CallWire.MEDIA_AUDIO
 
         /** The own offer's `media`, and its answer's. */
         var ownUpdateMedia: String = CallWire.MEDIA_AUDIO
         var ownAnswerMedia: String = CallWire.MEDIA_AUDIO
+
+        /** The own offer lost a glare carrying video: the other side's video offer is answered with video without asking. */
+        var lostVideoOffer = false
 
         /** The other side's offer to add video, waiting for the member's choice (with when it came). */
         var videoAsk: Pair<ReceivedUpdate, Long>? = null
@@ -1429,7 +1433,10 @@ internal class CallMachine(
             if (!s.ownUpdateOpen && s.direction == CallDirection.OUTGOING) return
             // Its own change goes again after, whichever side (GC #21354: the caller's own, rolled back in its grace, too).
             s.updateOwed = true
-            rollBackOwn(s)
+            // ("Glare inside a call") A lost offer with video, and the other side's offer with video: answered with video
+            // without asking again.
+            s.lostVideoOffer = s.ownUpdateMedia == CallWire.MEDIA_VIDEO
+            rollBackOwn(s, retrying = true)
         }
         s.peerOffer = null
         answerUpdate(s, engine, u, at)
@@ -1471,7 +1478,8 @@ internal class CallMachine(
         }
         val e = m.error as? VaultOpException
         val highest = e?.highestSeq()
-        rollBackOwn(s)
+        val stale = highest != null && maxOf(s.updateHighest, highest) + 1 > m.update
+        rollBackOwn(s, retrying = e?.code == "busy" || stale)
         when {
             // The other side's offer is open at the vault: answered first (glare: the one set aside), then this
             // device's own change again after 30 s.
@@ -1481,12 +1489,13 @@ internal class CallMachine(
             }
             // A stale seq (or both sides offered the same one): caught up and sent again while one above the highest
             // known is above the seq refused, so this cannot loop.
-            highest != null && maxOf(s.updateHighest, highest) + 1 > m.update -> {
-                s.updateHighest = maxOf(s.updateHighest, highest)
+            stale -> {
+                s.updateHighest = maxOf(s.updateHighest, highest ?: 0)
                 s.updateOwed = true
             }
-            // not_found, limit, unsupported_type, no answer: the call goes on as it was, and ends by its own rules.
-            else -> Unit
+            // not_found, limit, unsupported_type, no answer: the call goes on as it was, and ends by its own rules; a
+            // pending drop is tried again ([retryDrop]).
+            else -> retryDrop(s)
         }
         updateWork(s)
     }
@@ -1505,16 +1514,31 @@ internal class CallMachine(
     private fun ownUpdateUnanswered(s: Session) {
         if (s.ownUpdate == null || !s.ownUpdateOpen || s.ownUpdateAnswered) return
         rollBackOwn(s)
+        retryDrop(s)
         updateWork(s)
+    }
+
+    /**
+     * (#21537 item 1) A drop stays pending until an audio offer is answered and applied: after a failure it is tried again
+     * after [CallTimings.updateBusyRetry] (the vault's rate cap bounds it), the camera off meanwhile.
+     */
+    private fun retryDrop(s: Session) {
+        if (!s.dropPending) return
+        s.updateOwed = true
+        timer(s, TimerKind.UPDATE_RETRY, timings.updateBusyRetry)
     }
 
     /**
      * This device's own offer is undone. One the other side has answered (so applied an answer to it) is restored
      * by a fresh offer, owed from here (as for the answerer).
      */
-    private fun rollBackOwn(s: Session) {
+    /**
+     * [retrying]: its change goes again (a glare lost, `busy`, a stale seq), so a member's change is not a failure yet; else
+     * it is counted once ([changeFailed]).
+     */
+    private fun rollBackOwn(s: Session, retrying: Boolean = false) {
         val seq = s.ownUpdate ?: return
-        changeFailed(s)
+        if (!retrying) changeFailed(s)
         // Candidates gathered for an offer the other side never saw are of no use.
         if (!s.ownUpdateOpen) s.pendingLocal.clear()
         if (s.ownUpdateAnswered) s.updateOwed = true
@@ -1568,6 +1592,8 @@ internal class CallMachine(
                     ownOfferAccepted(s, u.seq)
                 }
                 if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
+                    // ("Media in an update") The member is told the call could not be changed, whatever the offer was for.
+                    if (!s.memberChange) changeFailuresFlow.update { it + 1 }
                     // A video answer to this audio offer is not used: rolled back (the other side applied it, so a
                     // restoring offer follows), the call as it was.
                     rollBackOwn(s)
@@ -1610,14 +1636,9 @@ internal class CallMachine(
         // (C4) An offer with video: answered `audio` without asking while a drop is pending (GC #21315) or with no video
         // here; with video, without asking, while the call has video (an ICE restart); else the member chooses first:
         // the camera never turns on by itself.
-        val withVideo = when {
-            u.media != CallWire.MEDIA_VIDEO || s.dropPending || !engine.video -> false
-            acceptVideo != null -> acceptVideo
-            s.videoOn -> true
-            else -> {
-                askVideo(s, u, receivedAtMs)
-                return
-            }
+        val withVideo = videoAnswer(s, engine, u, acceptVideo) ?: run {
+            askVideo(s, u, receivedAtMs)
+            return
         }
         val window = u.window ?: return
         val left = window.lasts.minusMillis(elapsedMs() - receivedAtMs)
@@ -1625,6 +1646,7 @@ internal class CallMachine(
         s.answeringUpdate = u.seq
         s.answerExpired = null
         s.answerMedia = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
+        s.answeringOfferMedia = u.media
         timer(s, TimerKind.UPDATE_ANSWER_WINDOW, left)
         s.lane.trySend {
             val sdp = try {
@@ -1708,10 +1730,15 @@ internal class CallMachine(
     private fun onUpdateCommitted(s: Session, m: Msg.UpdateCommitted) {
         if (s.answeringUpdate != m.update) return
         if (!m.ok) s.updateOwed = true
-        // (C4) The call carries what this answer said.
+        // (C4) The call carries what this answer said; a drop the member made meanwhile wins (its offer is owed). An answer
+        // without video to the other side's offer (it dropped video, or the member said no) ends the wish.
         if (m.ok) {
-            s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO
-            s.videoWanted = s.videoOn
+            // The wish ends only when this answer ended video (the other side dropped it) or turned a video offer down;
+            // an audio ICE restart of an audio call leaves the member's own add as it is.
+            val endsVideo = s.videoOn || s.answeringOfferMedia == CallWire.MEDIA_VIDEO
+            s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
+            if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
+            s.engine?.let { if (s.dropPending) it.setCameraOn(false) }
             publish(s)
         }
         updateAnswerDone(s)
@@ -1740,8 +1767,11 @@ internal class CallMachine(
         // pending drop (GC #21537 item 1); the member's change, if any, is done.
         s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO
         if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) s.dropPending = false
-        if (!s.videoOn && !s.dropPending) s.videoWanted = false
-        changeDone(s)
+        // The other side said no to this offer's video: the wish ends. Otherwise only the member's own change moves it.
+        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && !s.videoOn) s.videoWanted = false
+        // The member's change is done only when this offer carried it (an ICE restart in flight when they asked is not it:
+        // their change is still owed).
+        if (s.ownUpdateMedia == wantedMedia(s)) changeDone(s)
         publish(s)
         updateWork(s)
     }
@@ -1764,6 +1794,8 @@ internal class CallMachine(
             if (s.videoOn && !s.dropPending) return
             s.dropPending = false
             s.videoWanted = true
+            // The member's own choice: the camera on again (a drop turned it off).
+            engine.setCameraOn(true)
         } else {
             if (!s.videoOn && !s.videoWanted) return
             // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
@@ -1778,6 +1810,26 @@ internal class CallMachine(
         s.updateOwed = true
         updateWork(s)
     }
+
+    /**
+     * Whether the other side's offer [u] is answered with video: never while a drop is pending or with no video here;
+     * the member's [acceptVideo] when given; with video, without asking, while the call has video or after a glare lost
+     * by this device's own video offer; null: the member is asked.
+     */
+    private fun videoAnswer(s: Session, engine: MediaEngine, u: ReceivedUpdate, acceptVideo: Boolean?): Boolean? {
+        val lostVideo = s.lostVideoOffer
+        s.lostVideoOffer = false
+        return when {
+            u.media != CallWire.MEDIA_VIDEO || s.dropPending || !engine.video -> false
+            acceptVideo != null -> acceptVideo
+            s.videoOn || lostVideo -> true
+            else -> null
+        }
+    }
+
+    /** What the member wants the call to carry now. */
+    private fun wantedMedia(s: Session): String =
+        if (s.videoWanted && !s.dropPending) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
 
     /** The member's change went through. */
     private fun changeDone(s: Session) {
@@ -1796,9 +1848,14 @@ internal class CallMachine(
     }
 
     /** The other side offers to add video: the member is asked, within the offer's window. */
+    @Suppress("ReturnCount") // no window, its time already over
     private fun askVideo(s: Session, u: ReceivedUpdate, receivedAtMs: Long) {
-        val left = (u.window ?: return).lasts.minusMillis(elapsedMs() - receivedAtMs)
-        if (left.isNegative || left.isZero) return
+        // ("Changing a call") The prompt counts down to exp - 5 s on the vault's clock; then the offer is answered audio.
+        val left = (u.window ?: return).lasts.minusMillis(elapsedMs() - receivedAtMs).minus(UPDATE_GRACE)
+        if (left.isNegative || left.isZero) {
+            answerUpdate(s, s.engine ?: return, u, receivedAtMs, acceptVideo = false)
+            return
+        }
         s.videoAsk = u to receivedAtMs
         timer(s, TimerKind.VIDEO_ASK, left)
         publish(s)
@@ -1810,18 +1867,13 @@ internal class CallMachine(
         s.videoAsk = null
         cancelTimer(s, TimerKind.VIDEO_ASK)
         publish(s)
+        if (accept) engine.setCameraOn(true)
         answerUpdate(s, engine, u, at, acceptVideo = accept)
         updateWork(s)
     }
 
-    /** No choice by the offer's window: it is let go unanswered (the offerer rolls back); nothing turned on. */
-    private fun videoAskOver(s: Session) {
-        if (s.videoAsk == null) return
-        s.videoAsk = null
-        publish(s)
-        peerOfferHandled(s)
-        updateWork(s)
-    }
+    /** No choice by exp - 5 s: answered audio ("Changing a call"); nothing turned on. */
+    private fun videoAskOver(s: Session) = memberAnswersVideo(s, accept = false)
 
     /** (GC #21537) A second inbound video stream that lasts [CallTimings.videoStreamWindow] ends the call. */
     private fun onVideoStreams(s: Session, count: Int) {
@@ -1965,7 +2017,9 @@ internal class CallMachine(
         const val MAX_PENDING_CANDIDATES = 256
 
         /** (C4) The update timers: honoured only while registered (a cancelled one's message is stale). */
-        val UPDATE_TIMERS = setOf(TimerKind.UPDATE_ROLLBACK, TimerKind.UPDATE_RETRY, TimerKind.UPDATE_ANSWER_WINDOW, TimerKind.NET_SETTLE)
+        val UPDATE_TIMERS = setOf(
+            TimerKind.UPDATE_ROLLBACK, TimerKind.UPDATE_RETRY, TimerKind.UPDATE_ANSWER_WINDOW, TimerKind.NET_SETTLE, TimerKind.VIDEO_ASK,
+        )
 
         /** (C4) The offerer's grace after its window's `exp` (chosen; not in the spec), so a late answer is still usable. */
         val UPDATE_GRACE: Duration = Duration.ofSeconds(5)

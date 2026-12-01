@@ -35,6 +35,7 @@ class CallMachineVideoTest {
     private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
     private fun live(m: CallMachine) = m.state.value as CallState.Live
     private fun updatesSent() = signalling.sent.filter { it.startsWith("update") }
+    private fun gate() = kotlinx.coroutines.channels.Channel<Unit>(1)
 
     private val answerSdp = "v=0\r\ns=answer\r\nm=audio 9 X 111\r\n"
 
@@ -159,27 +160,98 @@ class CallMachineVideoTest {
         assertEquals(false, engine.cameraOn)
         assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
         assertEquals("counted once", 1, m.changeFailures.value)
-        // Still pending: the other side's offer to add video is answered audio without asking.
+        // Still pending: the other side's offer to add video is answered audio without asking, and the drop goes again
+        // right after it (the other side's offer handled); its failure is not counted again.
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_VIDEO))
         runCurrent()
         assertFalse(live(m).videoAsked)
-        assertEquals("updateAnswer(2, audio)", updatesSent().last())
-        // The next own offer (a change of network) carries audio; its failure is not counted again.
-        m.networkChanged()
-        advanceTimeBy(2_001)
-        assertEquals("updateOffer(3, audio)", updatesSent().last())
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
         assertEquals(1, m.changeFailures.value)
-        // Answered and applied: the drop is done; a later offer to add video is asked of the member again.
+        // Tried again 30 s later until it goes through; answered and applied, the drop is done.
         signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
-        m.networkChanged()
-        advanceTimeBy(2_001)
-        // A refused offer raises no seq: this one is 3 again.
+        advanceTimeBy(30_001)
         assertEquals("updateOffer(3, audio)", updatesSent().last())
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 3, CallWire.MEDIA_AUDIO))
         runCurrent()
+        // A later offer to add video is asked of the member again.
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 4, CallWire.MEDIA_VIDEO))
         runCurrent()
         assertTrue(live(m).videoAsked)
+    }
+
+    /** (GC #21537) A re-add after a drop turns the camera on again: the member's own choice. */
+    @Test
+    fun aReAddTurnsTheCameraBackOn() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        m.setVideo(false)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+        assertEquals("updateOffer(2, video)", updatesSent().last())
+    }
+
+    /** A glare lost by the member's add-video offer re-sends it, and is no failure. */
+    @Test
+    fun aGlareLostByAnAddReSendsItAndIsNoFailure() = runTest {
+        val m = machine()
+        calleeActive(m)
+        m.setVideo(true)
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, video)"), updatesSent())
+        // The caller's ICE restart (audio) wins.
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, video)", "updateAnswer(1, audio)", "updateOffer(2, video)"), updatesSent())
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** ("Glare inside a call") A lost video offer, and the caller's video offer: answered with video without asking. */
+    @Test
+    fun aLostVideoOfferAnswersTheCallersVideoWithoutAsking() = runTest {
+        val m = machine()
+        calleeActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertFalse(live(m).videoAsked)
+        assertEquals("updateAnswer(1, video)", updatesSent()[1])
+    }
+
+    /** An ICE restart applied after the member asked for video does not take the wish away: the add still goes. */
+    @Test
+    fun anUnrelatedUpdateDoesNotUndoTheMembersWish() = runTest {
+        val m = machine()
+        callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        m.setVideo(true) // while the restart (audio) is out
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        signalling.updateGate = null
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, video)"), updatesSent())
+    }
+
+    /** A video answer to an audio offer (an ICE restart): the member is told the call could not be changed. */
+    @Test
+    fun aVideoAnswerToAnAudioOfferIsTold() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(1, m.changeFailures.value)
     }
 
     @Test
@@ -229,18 +301,22 @@ class CallMachineVideoTest {
         assertFalse(live(m).video)
     }
 
+    /** ("Changing a call") No choice by exp - 5 s: answered audio; nothing turned on, and a late choice does nothing. */
     @Test
-    fun noChoiceByTheWindowAnswersNothing() = runTest {
+    fun noChoiceByExpMinusFiveSecondsAnswersAudio() = runTest {
         val m = machine()
-        callerActive(m)
+        val engine = callerActive(m)
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO, lasts = 10))
         runCurrent()
-        advanceTimeBy(10_001)
+        advanceTimeBy(4_999)
+        assertTrue(live(m).videoAsked)
+        advanceTimeBy(2)
         assertFalse(live(m).videoAsked)
-        assertEquals(emptyList<String>(), updatesSent())
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        assertEquals(listOf("answer(decline)"), engine.videoCalls)
         m.answerVideoOffer(true)
         runCurrent()
-        assertEquals("too late", emptyList<String>(), updatesSent())
+        assertEquals("too late", listOf("updateAnswer(1, audio)"), updatesSent())
     }
 
     @Test
