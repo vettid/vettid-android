@@ -716,7 +716,7 @@ internal class CallMachine(
             withContext(NonCancellable) {
                 val keys = signalling.answer(offer.callId, sdp, engine.suites)
                 try {
-                    engine.setKeys(keys.suite, keys.send, keys.receive)
+                    handKeys(engine, keys)
                 } finally {
                     keys.wipe()
                 }
@@ -1055,7 +1055,7 @@ internal class CallMachine(
         s.keys = e.keys
         // The keys first, then the answer: no frame is ever sent or played without them.
         s.lane.trySend {
-            engine.setKeys(e.keys.suite, e.keys.send, e.keys.receive)
+            handKeys(engine, e.keys)
             engine.acceptAnswer(e.sdp)
         }
         applyRemote(s)
@@ -1232,6 +1232,13 @@ internal class CallMachine(
                 if (media.inboundAudioStreams > 1) post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
             }
         }
+    }
+
+    /** (C4, the lead's note GC #21537) All of the call's keys in one hand-over: audio's, and video's when derived. */
+    private suspend fun handKeys(engine: MediaEngine, k: MediaKeys) {
+        val sv = k.sendVideo
+        val rv = k.receiveVideo
+        if (sv != null && rv != null) engine.setKeys(k.suite, k.send, k.receive, sv, rv) else engine.setKeys(k.suite, k.send, k.receive)
     }
 
     // --- (C4) updates: an ICE restart after a network change (VAULT-MESSAGING 0.98.0 "Changing a call") ---

@@ -13,8 +13,19 @@ import java.time.Duration
 import java.time.Instant
 
 /** The two frame keys of a call on their way from the signalling to the media engine, which wipes them. */
-class MediaKeys(val suite: MediaSuite, val send: ByteArray, val receive: ByteArray) {
-    fun wipe() = Bytes.wipe(send, receive)
+class MediaKeys(
+    val suite: MediaSuite,
+    val send: ByteArray,
+    val receive: ByteArray,
+    /** (C4) The video direction keys, when derived: handed to the engine with audio's in one `setKeys`. */
+    val sendVideo: ByteArray? = null,
+    val receiveVideo: ByteArray? = null,
+) {
+    fun wipe() {
+        Bytes.wipe(send, receive)
+        sendVideo?.fill(0)
+        receiveVideo?.fill(0)
+    }
 
     override fun toString(): String = "MediaKeys(suite=${suite.id}, [redacted])"
 }

@@ -677,4 +677,22 @@ class CallMachineUpdateTest {
         runCurrent()
         assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
     }
+
+    /** (C4, the lead's note GC #21537) The engine gets all four keys in the one hand-over, four distinct keys, then wiped. */
+    @Test
+    fun theEngineGetsFourDistinctKeysAtOnce() = runTest {
+        val m = machine()
+        val handed = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", handed))
+        runCurrent()
+        val e = engines.last
+        val four = listOf(e.sendKey!!, e.receiveKey!!, e.sendVideoKey!!, e.receiveVideoKey!!)
+        assertEquals(4, four.map { it.toList() }.toSet().size)
+        assertEquals("one hand-over", 1, e.calls.count { it == "setKeys" })
+        assertTrue("wiped after", listOf(handed.send, handed.receive, handed.sendVideo!!, handed.receiveVideo!!).all { k -> k.all { it == 0.toByte() } })
+    }
 }
+

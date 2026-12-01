@@ -71,6 +71,18 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         return "v=0\r\ns=answer\r\nm=audio 9 X 111\r\n"
     }
 
+    /** (C4) The video keys the engine was handed with audio's (copies), or null. */
+    var sendVideoKey: ByteArray? = null
+    var receiveVideoKey: ByteArray? = null
+
+    override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray, sendVideo: ByteArray, receiveVideo: ByteArray) {
+        sendVideoKey = sendVideo.copyOf()
+        receiveVideoKey = receiveVideo.copyOf()
+        sendVideo.fill(0)
+        receiveVideo.fill(0)
+        setKeys(suite, send, receive)
+    }
+
     override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) {
         calls += "setKeys"
         if (suite != madeFor) {
