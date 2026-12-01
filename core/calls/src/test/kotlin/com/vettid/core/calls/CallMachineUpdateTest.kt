@@ -51,7 +51,10 @@ class CallMachineUpdateTest {
     /** An incoming form 2 call, answered here and active. */
     private fun TestScope.calleeActive(m: CallMachine): FakeEngine {
         signalling.deliver(
-            SignalEvent.Offer(CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(), MediaSuite.AES_128_GCM, true),
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true,
+            ),
         )
         runCurrent()
         m.answer()

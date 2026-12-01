@@ -105,7 +105,9 @@ class CallUpdateApiTest {
             "signed for another seq" to update(seq = 2, signedSeq = 1),
             "an offer's signature as an answer's" to update(role = "answer", signedRole = CallWire.ROLE_UPDATE_OFFER),
             "no SDP" to update { it.remove("sdp") },
-            "two audio sections" to update { it["sdp"] = JsonPrimitive(sdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n") },
+            "two audio sections" to update {
+                it["sdp"] = JsonPrimitive(sdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n")
+            },
         )
         for ((why, body) in bad) {
             assertThrows(why, Exception::class.java) { parseCallUpdate(body, u, pinned) }

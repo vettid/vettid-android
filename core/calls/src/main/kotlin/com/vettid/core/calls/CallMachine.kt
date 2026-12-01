@@ -1135,6 +1135,7 @@ internal class CallMachine(
         s.timers.remove(kind)?.cancel()
     }
 
+    @Suppress("CyclomaticComplexMethod") // one branch per timer
     private fun onTimer(s: Session, kind: TimerKind) {
         // A lost glare waits for its winner: only its ring timer still counts (a timer already queued is stale).
         if (s.supersededBy != null && kind != TimerKind.RING_OUT) return
@@ -1215,6 +1216,7 @@ internal class CallMachine(
      * of its own and no unanswered offer of the other's (else it is owed until they are done). An update keeps the
      * call's media: audio until video comes (C4 part 3).
      */
+    @Suppress("ReturnCount") // each reason not to send is its own return
     private fun startUpdate(s: Session) {
         if (!updatable(s)) return
         if (s.ownUpdate != null || s.answeringUpdate != null) {
@@ -1343,6 +1345,7 @@ internal class CallMachine(
     }
 
     /** Answers the other device's offer [u]: the answer made, sent, and set only after the vault's `{}`. */
+    @Suppress("ThrowsCount") // a cancellation passed on, and a refusal passed out after the rollback
     private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate) {
         // Video comes with C4's media part: an offer that adds video is not answered here yet (the offerer rolls back
         // at its window's end; the camera never turns on by itself).

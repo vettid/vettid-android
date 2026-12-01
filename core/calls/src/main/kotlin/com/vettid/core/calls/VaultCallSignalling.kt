@@ -46,6 +46,7 @@ internal enum class RingDecision { RING, REFUSE, HOLD_BACK }
  *
  * The only implementation of [CallSignalling] outside tests (the interface is internal to this module).
  */
+@Suppress("TooManyFunctions") // one function per call message
 internal class VaultCallSignalling(
     private val gateway: CallGateway,
     /** The fingerprint of the connection's pinned identity key, as its details show it; null for no such connection. */
@@ -201,6 +202,7 @@ internal class VaultCallSignalling(
      * (C4) A `call.update` for an active form 2 call, checked against what the call was set up with; refused (counted,
      * dropped) otherwise. The `seq` and glare rules are the machine's.
      */
+    @Suppress("ReturnCount") // no call id, a call that cannot be updated, a refusal
     private suspend fun update(e: CallEvent.Update): SignalEvent? {
         val callId = VaultJson.str(e.message.body, "call_id") ?: return null
         val (u, connectionId) = synchronized(lock) { updatable[callId] } ?: return null

@@ -89,6 +89,7 @@ sealed interface SignalEvent {
  * Internal: [CallMachine] trusts what this gives it, so there is one implementation outside tests,
  * [VaultCallSignalling], and no other module can add a second.
  */
+@Suppress("TooManyFunctions") // one function per call message
 internal interface CallSignalling {
     val events: Flow<SignalEvent>
 

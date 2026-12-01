@@ -510,7 +510,9 @@ fun VaultApi.callIncoming(
         // In form 2 the choice is from the signed list; the SDP attribute is ignored and removed.
         val negotiated = checked("media suites") { CallMedia.choose(signed, suites) }
         val updates = CallUpdates(callId, parties, callerDevice, caller = false)
-        return IncomingCall(callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek, parties, updates)
+        return IncomingCall(
+            callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek, parties, updates,
+        )
     }
     val negotiated = checked("media suites") { CallMedia.choose(CallMedia.offeredIn(sdp), MediaSuite.formOne(suites)) }
     return IncomingCall(callId, o.need("connection_id"), media, CallMedia.sdpWithout(sdp), exp, ringFor, ice, negotiated, ek)

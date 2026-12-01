@@ -67,6 +67,7 @@ class MediaNotEncryptedException(what: String) : IllegalStateException("media no
  * - nothing of the stack's own logging is ever switched on ([MediaLogGuard]);
  * - [setKeys] takes the keys into the stack and wipes the arrays it was given.
  */
+@Suppress("TooManyFunctions") // the call's media, and from C4 its updates
 interface MediaEngine {
     /**
      * The suites this engine can encrypt with ([MediaSuite.PREFERENCE] order): what the device offers and accepts,
