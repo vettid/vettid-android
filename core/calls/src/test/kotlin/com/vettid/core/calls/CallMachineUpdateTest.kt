@@ -1,0 +1,237 @@
+package com.vettid.core.calls
+
+import com.vettid.core.crypto.call.CallWire
+import com.vettid.core.crypto.call.MediaSuite
+import com.vettid.core.vault.ReceivedUpdate
+import com.vettid.core.vault.UpdateWindow
+import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Duration
+
+/**
+ * (C4, VAULT-MESSAGING 0.98.0 §10.10 "Changing a call") The call machine's updates: the ICE restart after a change of
+ * network, one open offer at a time, the caller winning a glare, `busy` and a stale `seq`, the offerer's rollback at
+ * its window's end, and the answerer setting its answer only after its vault's `{}`.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CallMachineUpdateTest {
+    private val signalling = FakeSignalling()
+    private val engines = FakeEngines()
+
+    private fun TestScope.machine() = CallMachine(
+        signalling, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
+    )
+
+    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+
+    /** An outgoing form 2 call, active. */
+    private fun TestScope.callerActive(m: CallMachine, formTwo: Boolean = true): FakeEngine {
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), formTwo) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys()))
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertEquals(CallPhase.ACTIVE, (m.state.value as CallState.Live).phase)
+        return engine
+    }
+
+    /** An incoming form 2 call, answered here and active. */
+    private fun TestScope.calleeActive(m: CallMachine): FakeEngine {
+        signalling.deliver(
+            SignalEvent.Offer(CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(), MediaSuite.AES_128_GCM, true),
+        )
+        runCurrent()
+        m.answer()
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertEquals(CallPhase.ACTIVE, (m.state.value as CallState.Live).phase)
+        return engine
+    }
+
+    private fun update(role: String, seq: Int, media: String = CallWire.MEDIA_AUDIO) = SignalEvent.Update(
+        ReceivedUpdate(
+            CALL_ID, seq, role, media, "v=0\r\ns=peer\r\n",
+            if (role == ReceivedUpdate.ROLE_OFFER) UpdateWindow(T0.plusSeconds(30), T0) else null,
+        ),
+    )
+
+    private fun updatesSent() = signalling.sent.filter { it.startsWith("update") }
+
+    @Test
+    fun aChangeOfNetworkRestartsIceTwoSecondsAfterTheLastChange() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.networkChanged()
+        runCurrent()
+        advanceTimeBy(1_500)
+        m.networkChanged() // a second change starts the 2 s again
+        advanceTimeBy(1_999)
+        assertEquals(emptyList<String>(), updatesSent())
+        advanceTimeBy(2)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        assertTrue("an ICE restart", "updateOffer(restart=true)" in engine.calls)
+
+        // Answered: applied, and the next change goes with seq 2.
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        assertTrue(engine.calls.contains("updateAnswer"))
+        assertFalse(engine.calls.contains("rollbackUpdate"))
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals("updateOffer(2, audio)", updatesSent().last())
+    }
+
+    @Test
+    fun aFormOneCallOrNoCallIsNotUpdated() = runTest {
+        val m = machine()
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        callerActive(m, formTwo = false)
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    @Test
+    fun anUnansweredOfferIsRolledBackFiveSecondsAfterItsWindowAndALateAnswerAsksForARestoringOffer() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        // The window is 30 s by the vault's clock (exp - now), whatever this phone's clock says: 35 s here.
+        advanceTimeBy(34_998)
+        assertFalse(engine.calls.contains("rollbackUpdate"))
+        advanceTimeBy(2)
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        // The answer to the offer rolled back arrives after all: a fresh offer restores the call's current state.
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        assertFalse("not applied", engine.calls.contains("updateAnswer"))
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun busyIsTriedAgainAfterThirtySecondsAndAStaleSeqCatchesUp() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        signalling.updateOfferResult = { seq ->
+            if (seq == 1) throw VaultOpException("call.update", "busy") else UpdateWindow(T0.plusSeconds(30), T0)
+        }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("the refused offer is rolled back", engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        signalling.updateOfferResult = { seq ->
+            if (seq < 8) {
+                throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 7) })
+            }
+            UpdateWindow(T0.plusSeconds(30), T0)
+        }
+        advanceTimeBy(29_999)
+        assertEquals(1, updatesSent().size)
+        advanceTimeBy(2)
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(1, audio)", "updateOffer(8, audio)"), updatesSent())
+    }
+
+    @Test
+    fun theAnswererSetsItsAnswerOnlyAfterItsVaultAcceptedIt() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        val i = engine.calls.indexOf("prepareUpdateAnswer")
+        assertTrue(i >= 0 && engine.calls.indexOf("commitUpdateAnswer") > i)
+
+        // Refused by its vault: rolled back, never set.
+        signalling.updateAnswerResult = { throw VaultOpException("call.update", "not_found") }
+        engine.calls.clear()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        assertEquals(listOf("prepareUpdateAnswer", "rollbackUpdate"), engine.calls)
+
+        // An offer not above the other side's highest is not answered again.
+        engine.calls.clear()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        assertEquals(emptyList<String>(), engine.calls)
+    }
+
+    @Test
+    fun aLostAnswerIsFollowedByARestoringOffer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        signalling.updateAnswerResult = { throw java.io.IOException("no response") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun inAGlareTheCalleeYieldsAndSendsItsOwnChangeAfter() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        // The caller's offer: the callee rolls its own back, answers the caller's, then offers again above both.
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    @Test
+    fun inAGlareTheCallerKeepsItsOfferAndAnswersTheCalleesOnlyIfItsOwnIsBusy() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
+        signalling.updateGate = gate
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "busy") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        // The callee's offer comes while the caller's own is out: set aside.
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertFalse(engine.calls.contains("prepareUpdateAnswer"))
+        // The caller's own is refused busy (the callee's was first at the vault): the callee's is answered.
+        gate.trySend(Unit)
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)"), updatesSent())
+        assertTrue(engine.calls.contains("commitUpdateAnswer"))
+    }
+
+    @Test
+    fun videoIsNotTakenUpBeforeTheMediaPart() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(emptyList<String>(), updatesSent())
+        assertFalse(engine.calls.contains("prepareUpdateAnswer"))
+
+        // A video answer to this device's audio offer is not used.
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 2, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertFalse(engine.calls.contains("updateAnswer"))
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+    }
+}

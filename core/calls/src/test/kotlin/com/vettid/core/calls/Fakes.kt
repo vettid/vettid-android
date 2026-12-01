@@ -292,8 +292,12 @@ open class FakeSignalling : CallSignalling {
     /** (C4) What each update answer gets from the vault: returns (`{}`) or throws. */
     var updateAnswerResult: (seq: Int) -> Unit = {}
 
+    /** (C4) When set, an update offer's answer from the vault waits until the test lets it. */
+    var updateGate: Channel<Unit>? = null
+
     override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): com.vettid.core.vault.UpdateWindow {
         sent += "updateOffer($seq, $media)"
+        updateGate?.receive()
         return updateOfferResult(seq)
     }
 
