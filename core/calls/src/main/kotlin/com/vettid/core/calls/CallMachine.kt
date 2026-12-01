@@ -1163,6 +1163,9 @@ internal class CallMachine(
     private fun onTimer(s: Session, kind: TimerKind) {
         // A lost glare waits for its winner: only its ring timer still counts (a timer already queued is stale).
         if (s.supersededBy != null && kind != TimerKind.RING_OUT) return
+        // (GC #21354) An update's timer already in the inbox when it was cancelled (the vault's {} just before the
+        // answer's window ended, say) is stale: only one still registered counts.
+        if (kind in UPDATE_TIMERS && kind !in s.timers) return
         when (kind) {
             TimerKind.RING_OUT -> ringOutOver(s)
             // Nothing is sent: the missed call is recorded by this member's vault when the caller's timeout arrives.
@@ -1339,7 +1342,8 @@ internal class CallMachine(
         if (s.ownUpdate != null) {
             if (s.ownUpdateAnswered) return
             if (!s.ownUpdateOpen && s.direction == CallDirection.OUTGOING) return
-            if (s.direction == CallDirection.INCOMING) s.updateOwed = true
+            // Its own change goes again after, whichever side (GC #21354: the caller's own, rolled back in its grace, too).
+            s.updateOwed = true
             rollBackOwn(s)
         }
         s.peerOffer = null
@@ -1762,6 +1766,9 @@ internal class CallMachine(
         const val TAG = "CallMachine"
         const val NANOS_PER_MILLI = 1_000_000L
         const val MAX_PENDING_CANDIDATES = 256
+
+        /** (C4) The update timers: honoured only while registered (a cancelled one's message is stale). */
+        val UPDATE_TIMERS = setOf(TimerKind.UPDATE_ROLLBACK, TimerKind.UPDATE_RETRY, TimerKind.UPDATE_ANSWER_WINDOW, TimerKind.NET_SETTLE)
 
         /** (C4) The offerer's grace after its window's `exp` (chosen; not in the spec), so a late answer is still usable. */
         val UPDATE_GRACE: Duration = Duration.ofSeconds(5)

@@ -10353,6 +10353,13 @@ class VaultDeviceTest {
             assertTrue("not its vault", !u.peerDeviceIk.contentEquals(peer.vault.publicKey))
             assertTrue(u.peerIk.contentEquals(peer.vault.publicKey))
 
+            // (GC #21354) This device's own SDP is checked before anything is signed: a video update with no video section
+            // is refused, and nothing is deposited.
+            assertThrows(CallMessageException::class.java) {
+                runBlocking { api.callUpdateOffer(u, 1, "video", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
+            }
+            assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
+
             // This device's offer.
             val offering = async(Dispatchers.IO) { api.callUpdateOffer(u, 1, "audio", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
             val up = v.open(nextDeposit().second)

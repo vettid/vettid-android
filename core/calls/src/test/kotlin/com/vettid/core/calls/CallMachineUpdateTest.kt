@@ -468,7 +468,8 @@ class CallMachineUpdateTest {
         runCurrent()
         val rollback = engine.calls.indexOf("rollbackUpdate")
         assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)"), updatesSent())
+        // Then its own change again, above both (GC #21354).
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
     }
 
     @Test
@@ -745,6 +746,140 @@ class CallMachineUpdateTest {
         engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
         runCurrent()
         assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    // --- (GC #21354) the rules the pair found untested, and the mutants that survived ---
+
+    /** A refused offer's held candidates are dropped: a later candidate goes alone. */
+    @Test
+    fun aRefusedOffersCandidatesAreDroppedNotSentLater() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.ice.clear()
+        engine.emit(MediaEvent.LocalCandidate(candidate(8)))
+        advanceTimeBy(500)
+        g.trySend(Unit)
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(9)))
+        advanceTimeBy(1_000)
+        assertEquals(listOf(listOf(candidate(9))), signalling.ice)
+    }
+
+    /** A call that still rings is not updated on a change of network. */
+    @Test
+    fun aRingingCallIsNotUpdated() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** The answerer's accepted answer starts the 256 count again too. */
+    @Test
+    fun theAnswerersAcceptedAnswerStartsTheCountAgain() = runTest {
+        val m = machine(CallTimings(maxIceMessages = 2))
+        val engine = calleeActive(m)
+        signalling.ice.clear()
+        repeat(3) {
+            engine.emit(MediaEvent.LocalCandidate(candidate(40 + it)))
+            advanceTimeBy(2_000)
+        }
+        assertEquals(2, signalling.ice.size)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(50)))
+        advanceTimeBy(2_000)
+        assertEquals(3, signalling.ice.size)
+    }
+
+    /** No offer of this device's own while it answers the other side's: it goes after. */
+    @Test
+    fun noOwnOfferWhileAnswering() = runTest {
+        val m = machine()
+        calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    /** No offer while the other side's offer waits (set aside by the caller): it is owed. */
+    @Test
+    fun noOwnOfferWhileThePeersOfferWaits() = runTest {
+        val m = machine()
+        callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1)) // set aside
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+    }
+
+    /** The callee's own offer not yet accepted by its vault is rolled back for the caller's, never set aside. */
+    @Test
+    fun theCalleesUnacceptedOfferIsRolledBackNotSetAside() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        assertTrue("updateAnswer(1, audio)" in signalling.sent)
+    }
+
+    /** (GC #21354) The caller that rolls back its open offer for the other side's (in its grace) owes its own change. */
+    @Test
+    fun theCallerRolledBackInItsGraceSendsItsChangeAgain() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        advanceTimeBy(31_000)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
+    }
+
+    /** (GC #21354) The answer's window timer queued just before the vault's {}: stale, it clears nothing. */
+    @Test
+    fun aStaleAnswerWindowDoesNotUndoTheAnswer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, lasts = 2))
+        runCurrent()
+        // The {} and the window's end at the same instant: the {} is handled first, the window's message is stale.
+        g.trySend(Unit)
+        advanceTimeBy(2_001)
+        engine.onCommitUpdateAnswer = { throw IllegalStateException("setLocalDescription") }
+        commit.trySend(Unit)
+        runCurrent()
+        // The commit failed after the {}: a restoring offer follows (the answer was not undone by the stale window).
+        assertEquals("updateOffer(2, audio)", updatesSent().last())
     }
 }
 
