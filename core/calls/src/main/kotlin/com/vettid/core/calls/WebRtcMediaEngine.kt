@@ -34,6 +34,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -134,6 +135,10 @@ class WebRtcMediaEngine private constructor(
     private val sharedStack: Boolean = false,
     /** Test builds only: [MediaConfig.relayOnly]. */
     private val relayOnly: Boolean = false,
+    /** (C4) The app's context, for the camera; null: no video ([video] false). */
+    private val appContext: Context? = null,
+    /** (C4) The stack's EGL context ([SharedStack.Stack.egl]), for the camera's frames; null: no video. */
+    private val egl: EglBase? = null,
 ) : MediaEngine {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "vettid-call-media") }
     private val closed = AtomicBoolean(false)
@@ -141,6 +146,7 @@ class WebRtcMediaEngine private constructor(
 
     override val suites: List<MediaSuite> = SUITES
     override val events: Flow<MediaEvent> = channel.receiveAsFlow()
+    override val video: Boolean get() = appContext != null && egl != null
 
     private var connection: PeerConnection? = null
     private var source: AudioSource? = null
@@ -149,6 +155,22 @@ class WebRtcMediaEngine private constructor(
     private var installed: MediaSuite? = null
     private var senderCryptor: FrameCryptor? = null
     private var receiverCryptor: FrameCryptor? = null
+
+    // (C4) Video, on the worker. The video transceiver is found by its sender's id, as the audio one is.
+    private val camera = CallCamera(factory, appContext, egl) { onWorker(it) }
+    private var videoSenderId: String? = null
+    private var videoSenderCryptor: FrameCryptor? = null
+    private var videoReceiverCryptor: FrameCryptor? = null
+
+    /** Cryptors of video transceivers since stopped: kept enabled on them, and released at [close]. */
+    private val oldVideoCryptors = mutableListOf<FrameCryptor>()
+
+    /** Every SSRC video has been sent under in this call, by sender id ("Nonce uniqueness of video"). */
+    private val videoSsrcs = mutableMapOf<String, Long>()
+
+    /** Whether the call has had a video section: it is then in every later SDP ("Sections"). */
+    private var videoExisted = false
+
 
     /**
      * The sender id of the transceiver that carries the cryptors. Never the transceiver object itself: every call of
@@ -172,8 +194,11 @@ class WebRtcMediaEngine private constructor(
     @Volatile
     private var receiveState = CryptorState.NEW
 
-    override suspend fun createOffer(suite: MediaSuite): String = on {
+    override suspend fun createOffer(suite: MediaSuite): String = createOffer(suite, video = false)
+
+    override suspend fun createOffer(suite: MediaSuite, video: Boolean): String = on {
         check(suite in suites) { "suite ${suite.id} is not one this engine can do" }
+        check(!video || this.video) { "no video here" }
         val pc = open(emptyList())
         val t = pc.addTransceiver(
             newTrack(),
@@ -181,16 +206,34 @@ class WebRtcMediaEngine private constructor(
         )
         opusOnly(t)
         encrypt(t, suite)
+        if (video) addVideoSender(pc, camera = true)
         val created = CompletableDeferred<SessionDescription>()
         pc.createOffer(describing(created), MediaConstraints())
         created
-    }.await().also { onWorker { pendingOffer = it } }.description.let(::announced)
+    }.await().also { onWorker { pendingOffer = it } }.description.let { announced(it, media(video)) }
 
     /** The other side's SDP as the stack gets it: without `a=ssrc` lines (rule 2 of CALL-MEDIA.md §7). */
     private fun remote(sdp: String): String = if (faults.keepRemoteSsrc) sdp else CallMedia.sdpWithoutSsrc(sdp)
 
-    /** This device's SDP as it is sent. */
-    private fun announced(sdp: String): String = if (faults.misstateOwnSsrc) MediaFaultSdp.misstateSsrc(sdp) else sdp
+    /**
+     * This device's SDP as it is sent: a rejected video section trimmed to the allowed codecs, then checked against
+     * "Sections" and the signed [media] (the same check as the other side's, GC #21537).
+     */
+    private fun announced(sdp: String, media: String = CallWire.MEDIA_AUDIO): String {
+        val out = if (faults.misstateOwnSsrc) MediaFaultSdp.misstateSsrc(sdp) else sdp
+        return CallMedia.trimRejectedVideo(out).also { checkSections(it, media) }
+    }
+
+    /** "Sections" for an SDP of [media], against the call's history; a failure is media outside the encryption. */
+    private fun checkSections(sdp: String, media: String) {
+        try {
+            CallMedia.requireSections(sdp, media, videoExisted)
+        } catch (e: com.vettid.core.crypto.CryptoException) {
+            throw MediaNotEncryptedException("sections: ${e.message}").apply { initCause(e) }
+        }
+    }
+
+    private fun media(video: Boolean) = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
 
     override suspend fun startGathering(servers: List<CallWire.IceServer>) {
         on {
@@ -203,8 +246,13 @@ class WebRtcMediaEngine private constructor(
         }.await()
     }
 
-    override suspend fun acceptAnswer(sdp: String) {
+    override suspend fun acceptAnswer(sdp: String) = acceptAnswer(sdp, CallWire.MEDIA_AUDIO)
+
+    override suspend fun acceptAnswer(sdp: String, offerMedia: String) {
         on {
+            // An answer to a video offer may take video or not; to an audio offer, never.
+            val media = if (offerMedia == CallWire.MEDIA_VIDEO) CallMedia.mediaOf(sdp) else CallWire.MEDIA_AUDIO
+            checkSections(sdp, media)
             val pc = checkNotNull(connection) { "no offer" }
             val set = CompletableDeferred<Unit>()
             pc.setRemoteDescription(
@@ -213,18 +261,35 @@ class WebRtcMediaEngine private constructor(
             )
             set
         }.await()
-        on { requireAllMediaEncrypted(checkNotNull(connection) { "no offer" }) }
+        on {
+            val pc = checkNotNull(connection) { "no offer" }
+            requireAllMediaEncrypted(pc)
+            settleVideo(pc)
+        }
     }
 
-    override suspend fun acceptOffer(sdp: String, servers: List<CallWire.IceServer>, suite: MediaSuite): String {
+    override suspend fun acceptOffer(sdp: String, servers: List<CallWire.IceServer>, suite: MediaSuite): String =
+        acceptOffer(sdp, servers, suite, CallWire.MEDIA_AUDIO, acceptVideo = false)
+
+    override suspend fun acceptOffer(
+        sdp: String,
+        servers: List<CallWire.IceServer>,
+        suite: MediaSuite,
+        offerMedia: String,
+        acceptVideo: Boolean,
+    ): String {
         val pc = on {
             check(suite in suites) { "suite ${suite.id} is not one this engine can do" }
+            checkSections(sdp, offerMedia)
             val pc = open(servers)
             // A sender with its track and a receiver exist before the offer is applied (the offer's audio section
             // takes this transceiver), so both cryptors are in place and enabled before any SDP.
             pc.addTrack(newTrack(), listOf(STREAM_ID))
             val t = pc.transceivers.first { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
             encrypt(t, suite)
+            // The same for video (GC #21537 note 3): the offer's video section takes a transceiver that already
+            // carries its cryptors. The camera starts only when the member chose video.
+            if (offerMedia == CallWire.MEDIA_VIDEO) addVideoReceiver(pc, camera = acceptVideo && video)
             pc
         }
         on {
@@ -235,9 +300,12 @@ class WebRtcMediaEngine private constructor(
             )
             set
         }.await()
+        val withVideo = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo && video
         val answer = on {
             adoptOfferedSection(pc)
+            requireVideoNotMoved(pc)
             requireAllMediaEncrypted(pc)
+            if (offerMedia == CallWire.MEDIA_VIDEO && !withVideo) rejectVideo(pc)
             val created = CompletableDeferred<SessionDescription>()
             pc.createAnswer(describing(created), MediaConstraints())
             created
@@ -247,7 +315,8 @@ class WebRtcMediaEngine private constructor(
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), answer)
             set
         }.await()
-        return announced(answer.description)
+        on { checkVideoSsrc(pc) }
+        return announced(answer.description, media(withVideo))
     }
 
     /** (C4) The answer [prepareUpdateAnswer] made, kept until its vault has accepted it. */
@@ -269,8 +338,18 @@ class WebRtcMediaEngine private constructor(
         }.await()
     }
 
-    override suspend fun createUpdateOffer(iceRestart: Boolean): String {
+    override suspend fun createUpdateOffer(iceRestart: Boolean): String = createUpdateOffer(iceRestart, video = false)
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
         val pc = on { checkNotNull(connection) { "no call" } }
+        on {
+            check(!video || this.video) { "no video here" }
+            val live = liveVideo(pc)
+            // Added (again: a new transceiver, on the same m-line position, with a new mid and SSRC, GC #21242), or
+            // dropped at once: the camera off and the section stopped, whatever comes of the offer (GC #21315).
+            if (video && live == null) addVideoSender(pc, camera = true)
+            if (!video && live != null) stopVideo(live)
+        }
         val offer = on {
             val created = CompletableDeferred<SessionDescription>()
             val constraints = MediaConstraints()
@@ -279,23 +358,41 @@ class WebRtcMediaEngine private constructor(
             created
         }.await()
         setLocal(pc, offer)
-        return announced(offer.description)
+        on { checkVideoSsrc(pc) }
+        return announced(offer.description, media(video))
     }
 
-    override suspend fun acceptUpdateAnswer(sdp: String) {
-        val pc = on { checkNotNull(connection) { "no call" } }
+    override suspend fun acceptUpdateAnswer(sdp: String) = acceptUpdateAnswer(sdp, CallWire.MEDIA_AUDIO)
+
+    override suspend fun acceptUpdateAnswer(sdp: String, media: String) {
+        val pc = on {
+            checkSections(sdp, media)
+            checkNotNull(connection) { "no call" }
+        }
         setRemote(pc, SessionDescription(SessionDescription.Type.ANSWER, remote(sdp)))
         on {
             requireAllMediaEncrypted(pc)
+            settleVideo(pc)
             addHeldRemote(pc)
         }
     }
 
-    override suspend fun prepareUpdateAnswer(sdp: String): String {
-        val pc = on { checkNotNull(connection) { "no call" } }
+    override suspend fun prepareUpdateAnswer(sdp: String): String = prepareUpdateAnswer(sdp, CallWire.MEDIA_AUDIO, acceptVideo = false)
+
+    override suspend fun prepareUpdateAnswer(sdp: String, offerMedia: String, acceptVideo: Boolean): String {
+        val pc = on {
+            checkSections(sdp, offerMedia)
+            val pc = checkNotNull(connection) { "no call" }
+            // An offer that adds video takes a transceiver that already carries its cryptors (GC #21537 note 3).
+            if (offerMedia == CallWire.MEDIA_VIDEO && liveVideo(pc) == null) addVideoReceiver(pc, camera = acceptVideo && video)
+            pc
+        }
         setRemote(pc, SessionDescription(SessionDescription.Type.OFFER, remote(sdp)))
+        val withVideo = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo && video
         on {
+            requireVideoNotMoved(pc)
             requireAllMediaEncrypted(pc)
+            if (!withVideo) liveVideo(pc)?.let(::stopVideo)
             addHeldRemote(pc)
         }
         val answer = on {
@@ -303,14 +400,24 @@ class WebRtcMediaEngine private constructor(
             pc.createAnswer(describing(created), MediaConstraints())
             created
         }.await()
-        on { preparedAnswer = answer }
-        return announced(answer.description)
+        on {
+            preparedAnswer = answer
+            preparedMedia = media(withVideo)
+        }
+        return announced(answer.description, media(withVideo))
     }
+
+    /** (C4) The media of [preparedAnswer]. */
+    private var preparedMedia = CallWire.MEDIA_AUDIO
 
     override suspend fun commitUpdateAnswer() {
         val pc = on { checkNotNull(connection) { "no call" } }
         val answer = on { checkNotNull(preparedAnswer) { "no prepared answer" }.also { preparedAnswer = null } }
         setLocal(pc, answer)
+        on {
+            checkVideoSsrc(pc)
+            settleVideo(pc)
+        }
     }
 
     override suspend fun rollbackUpdate() {
@@ -328,7 +435,20 @@ class WebRtcMediaEngine private constructor(
         }
     }
 
-    override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) {
+    override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) =
+        setAllKeys(suite, send, receive, null, null)
+
+    override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray, sendVideo: ByteArray, receiveVideo: ByteArray) =
+        setAllKeys(suite, send, receive, sendVideo, receiveVideo)
+
+    /** All the call's keys in one hand-over (GC #21537 note 2): the video ones too when given; every array wiped after. */
+    private suspend fun setAllKeys(
+        suite: MediaSuite,
+        send: ByteArray,
+        receive: ByteArray,
+        sendVideo: ByteArray?,
+        receiveVideo: ByteArray?,
+    ) {
         try {
             on {
                 MediaLogGuard.check()
@@ -339,11 +459,18 @@ class WebRtcMediaEngine private constructor(
                 if (suite != made) throw MediaNotEncryptedException("keys for suite ${suite.id}, cryptors made for suite ${made.id}")
                 val keys = checkNotNull(provider) { "no media yet" }
                 if (faults.wrongSendKey) for (i in send.indices) send[i] = (send[i].toInt() xor BYTE_MASK).toByte()
-                val taken = keys.setKey(SEND_ID, CallFrames.KEY_INDEX, send) && keys.setKey(RECEIVE_ID, CallFrames.KEY_INDEX, receive)
+                var taken = keys.setKey(SEND_ID, CallFrames.KEY_INDEX, send) && keys.setKey(RECEIVE_ID, CallFrames.KEY_INDEX, receive)
+                if (sendVideo != null && receiveVideo != null) {
+                    // The video keys under their own participant ids, so a video key never overwrites an audio key.
+                    taken = taken && keys.setKey(SEND_VIDEO_ID, CallFrames.KEY_INDEX, sendVideo) &&
+                        keys.setKey(RECEIVE_VIDEO_ID, CallFrames.KEY_INDEX, receiveVideo)
+                }
                 check(taken) { "keys refused" }
             }
         } finally {
             Bytes.wipe(send, receive)
+            sendVideo?.fill(0)
+            receiveVideo?.fill(0)
         }
     }
 
@@ -403,6 +530,11 @@ class WebRtcMediaEngine private constructor(
                 { connection?.close() },
                 { senderCryptor?.dispose() },
                 { receiverCryptor?.dispose() },
+                // (GC #21537 note 5) The video cryptors are released as audio's are.
+                { videoSenderCryptor?.dispose() },
+                { videoReceiverCryptor?.dispose() },
+                { oldVideoCryptors.forEach { it.dispose() } },
+                { camera.close() },
                 { connection?.dispose() },
                 { track?.dispose() },
                 { source?.dispose() },
@@ -463,14 +595,137 @@ class WebRtcMediaEngine private constructor(
      */
     private fun requireAllMediaEncrypted(pc: PeerConnection) {
         val live = pc.transceivers.filterNot { it.isStopped }
-        val mine = senderId
-        if (live.size != 1 || mine == null || live[0].sender.id() != mine) {
-            throw MediaNotEncryptedException("${live.size} media sections")
-        }
-        if ((senderCryptor?.isEnabled != true && !faults.sendUnencrypted) || receiverCryptor?.isEnabled != true) {
+        if (!onlyEncryptedSections(live)) throw MediaNotEncryptedException("${live.size} media sections")
+        val video = live.any { it.sender.id() == videoSenderId }
+        if (!encrypting(senderCryptor, receiverCryptor) || video && !encrypting(videoSenderCryptor, videoReceiverCryptor)) {
             throw MediaNotEncryptedException("frame encryption is off")
         }
     }
+
+    /** (C4) One audio transceiver, and at most the one video transceiver that carries the video cryptors. */
+    private fun onlyEncryptedSections(live: List<RtpTransceiver>): Boolean {
+        val mine = senderId ?: return false
+        val allowed = setOfNotNull(mine, videoSenderId)
+        return live.count { it.sender.id() == mine } == 1 && live.all { it.sender.id() in allowed } && live.size <= 2
+    }
+
+    /** Both cryptors of a section enabled (the sender's may be off only in a test build's fault). */
+    private fun encrypting(sender: FrameCryptor?, receiver: FrameCryptor?): Boolean =
+        (sender?.isEnabled == true || faults.sendUnencrypted) && receiver?.isEnabled == true
+
+    // --- (C4) video, on the worker ---
+
+    /** The live (not stopped) video transceiver this engine made, or null. */
+    private fun liveVideo(pc: PeerConnection): RtpTransceiver? {
+        val id = videoSenderId ?: return null
+        return pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }
+    }
+
+    /** A video sender of this device's own: a new transceiver, its codecs, its bitrate and its cryptors, then the SDP. */
+    private fun addVideoSender(pc: PeerConnection, camera: Boolean) {
+        val t = pc.addTransceiver(
+            this.camera.track(camera),
+            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf(STREAM_ID)),
+        )
+        prepareVideo(t)
+    }
+
+    /**
+     * For an offer with video from the other side: a track added as audio's is (the offer's video section takes its
+     * transceiver), with its cryptors, before the offer is applied. [camera]: the member chose video; else the track
+     * has no camera and the section is rejected before the answer.
+     */
+    private fun addVideoReceiver(pc: PeerConnection, camera: Boolean) {
+        pc.addTrack(this.camera.track(camera), listOf(STREAM_ID))
+        val t = pc.transceivers.last { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.isStopped }
+        prepareVideo(t)
+    }
+
+    private fun prepareVideo(t: RtpTransceiver) {
+        videoCodecs(t)
+        limitVideo(t)
+        encryptVideo(t)
+        videoExisted = true
+    }
+
+    /** (GC #21537 note 3) The other side's video section took the transceiver that carries the video cryptors. */
+    private fun requireVideoNotMoved(pc: PeerConnection) {
+        val id = videoSenderId ?: return
+        val video = pc.transceivers.filter {
+            it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && it.mid != null && !it.isStopped
+        }
+        if (video.any { it.sender.id() != id }) throw MediaNotEncryptedException("the video section took another transceiver")
+    }
+
+    /** No video in the answer: the section rejected before it is made, and nothing of the camera kept on. */
+    private fun rejectVideo(pc: PeerConnection) {
+        liveVideo(pc)?.let(::stopVideo)
+    }
+
+    /** Video stops: the camera and the black frames end, and the transceiver stops (its section becomes `port 0`). */
+    private fun stopVideo(t: RtpTransceiver) {
+        camera.stop()
+        runCatching { t.stop() }
+    }
+
+    /** After a description: a video section the other side rejected turns the camera off here too. */
+    private fun settleVideo(pc: PeerConnection) {
+        if (videoSenderId != null && liveVideo(pc) == null) camera.stop()
+    }
+
+    /**
+     * ("Nonce uniqueness of video") A newly created video sender's SSRC differs from every SSRC video was sent under in
+     * this call; the same sender keeps its own. Otherwise the call ends as not encrypted.
+     */
+    private fun checkVideoSsrc(pc: PeerConnection) {
+        val t = liveVideo(pc) ?: return
+        val id = t.sender.id()
+        val ssrc = t.sender.parameters.encodings.firstOrNull()?.ssrc ?: return
+        val known = videoSsrcs[id]
+        if (known == null && ssrc in videoSsrcs.values) throw MediaNotEncryptedException("a video sender reuses an SSRC")
+        if (known != null && known != ssrc) throw MediaNotEncryptedException("a video sender changed its SSRC")
+        videoSsrcs[id] = ssrc
+    }
+
+    /** VP8 first, then H.264, with the stack's repair and redundancy formats; never anything else (GC #21242). */
+    private fun videoCodecs(t: RtpTransceiver) {
+        val caps = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
+        val chosen = VIDEO_CODECS.flatMap { n -> caps.filter { it.name.equals(n, ignoreCase = true) } }
+        check(chosen.any { it.name.equals("VP8", true) || it.name.equals("H264", true) } && t.setCodecPreferences(chosen).isSuccess) {
+            "no video codec"
+        }
+    }
+
+    /** At most [MAX_VIDEO_BPS] (VAULT-MESSAGING 0.98.0 "Bandwidth"), on a relayed and a direct path alike. */
+    private fun limitVideo(t: RtpTransceiver) {
+        val p = t.sender.parameters
+        p.encodings.forEach { it.maxBitrateBps = MAX_VIDEO_BPS }
+        check(t.sender.setParameters(p)) { "the video bitrate was refused" }
+    }
+
+    /** The video cryptors, under the video keys' participant ids, enabled before any SDP with this section. */
+    private fun encryptVideo(t: RtpTransceiver) {
+        val keys = checkNotNull(provider) { "no media yet" }
+        videoSenderCryptor?.let { oldVideoCryptors += it }
+        videoReceiverCryptor?.let { oldVideoCryptors += it }
+        videoSenderId = t.sender.id()
+        val aesGcm = FrameCryptorAlgorithm.AES_GCM
+        videoSenderCryptor = FrameCryptorFactory.createFrameCryptorForRtpSender(factory, t.sender, SEND_VIDEO_ID, aesGcm, keys).apply {
+            setObserver { _, state -> cryptor(MediaDirection.SEND, state, video = true) }
+            setEnabled(!faults.sendUnencrypted)
+            check(isEnabled || faults.sendUnencrypted) { "the video sender's frame encryption is off" }
+        }
+        val decrypting = FrameCryptorFactory.createFrameCryptorForRtpReceiver(factory, t.receiver, RECEIVE_VIDEO_ID, aesGcm, keys)
+        videoReceiverCryptor = decrypting.apply {
+            setObserver { _, state -> cryptor(MediaDirection.RECEIVE, state, video = true) }
+            setEnabled(true)
+            check(isEnabled) { "the video receiver's frame encryption is off" }
+        }
+    }
+
+    override fun setCameraOn(on: Boolean) = onWorker { camera.setWanted(on) }
+
+    override fun switchCamera() = onWorker { camera.switch() }
 
     /** Offers Opus alone: nothing else can be negotiated. */
     private fun opusOnly(t: RtpTransceiver) {
@@ -506,7 +761,7 @@ class WebRtcMediaEngine private constructor(
         }
     }
 
-    private fun cryptor(direction: MediaDirection, state: FrameCryptor.FrameCryptionState) {
+    private fun cryptor(direction: MediaDirection, state: FrameCryptor.FrameCryptionState, video: Boolean = false) {
         val mapped = when (state) {
             FrameCryptor.FrameCryptionState.NEW -> CryptorState.NEW
             FrameCryptor.FrameCryptionState.OK -> CryptorState.OK
@@ -517,8 +772,8 @@ class WebRtcMediaEngine private constructor(
             // No ratchet is configured: a ratcheted key is not something this call can have.
             else -> CryptorState.UNKNOWN
         }
-        if (direction == MediaDirection.SEND) sendState = mapped else receiveState = mapped
-        channel.trySend(MediaEvent.Cryptor(direction, mapped))
+        if (!video) if (direction == MediaDirection.SEND) sendState = mapped else receiveState = mapped
+        channel.trySend(MediaEvent.Cryptor(direction, mapped, video))
     }
 
     /** Runs [block] on the worker thread without blocking the caller's. */
@@ -613,6 +868,16 @@ class WebRtcMediaEngine private constructor(
         private const val SEND_ID = "send"
         private const val RECEIVE_ID = "receive"
 
+        /** (C4) The video cryptors' participant ids in the same key provider ("Video frames"). */
+        private const val SEND_VIDEO_ID = "send-video"
+        private const val RECEIVE_VIDEO_ID = "receive-video"
+
+        /** (C4) The order of video codecs, and the only ones: CALLS-PLAN §4, the lead's ruling GC #21242. */
+        private val VIDEO_CODECS = listOf("VP8", "H264", "rtx", "red", "ulpfec")
+
+        /** 2 Mbit/s (VAULT-MESSAGING 0.98.0 "Bandwidth"; chosen; not in the spec). */
+        private const val MAX_VIDEO_BPS = 2_000_000
+
         /**
          * Per-participant keys (one per direction), HKDF with the suite's frame label as salt, no automatic
          * ratchet, no "unencrypted" magic trailer (a frame that does not decrypt is never played), a key ring of
@@ -675,8 +940,12 @@ class WebRtcMediaEngine private constructor(
          * Nothing in the app calls it; [factory] is the only way an app gets an engine.
          */
         @VisibleForTesting
-        internal fun onStack(stack: PeerConnectionFactory, audioDevice: JavaAudioDeviceModule): WebRtcMediaEngine =
-            WebRtcMediaEngine(stack, audioDevice, false, MediaFaults())
+        internal fun onStack(
+            stack: PeerConnectionFactory,
+            audioDevice: JavaAudioDeviceModule,
+            context: Context? = null,
+            egl: EglBase? = null,
+        ): WebRtcMediaEngine = WebRtcMediaEngine(stack, audioDevice, false, MediaFaults(), appContext = context, egl = egl)
 
         /** A factory of engines for [context]'s process. Creating an engine loads the native library if needed. */
         fun factory(context: Context, testBuild: Boolean = false): MediaEngineFactory = object : MediaEngineFactory {
@@ -692,6 +961,7 @@ class WebRtcMediaEngine private constructor(
                 val stack = SharedStack.get(app)
                 return WebRtcMediaEngine(
                     stack.factory, stack.audioDevice, pqc, config.faults, sharedStack = true, relayOnly = config.relayOnly,
+                    appContext = app, egl = stack.egl,
                 )
             }
         }

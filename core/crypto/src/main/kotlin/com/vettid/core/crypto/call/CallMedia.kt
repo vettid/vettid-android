@@ -187,6 +187,11 @@ object CallMedia {
             return
         }
         if (videoExisted == false && media == CallWire.MEDIA_AUDIO) throw CryptoException.Protocol("sdp: a video section in an audio call")
+        requireVideoSection(video, media)
+    }
+
+    /** The one video section: open with `media: "video"`, `port 0` with `media: "audio"`, its codecs and directions. */
+    private fun requireVideoSection(video: List<String>, media: String) {
         val m = video[0].removePrefix("m=").split(' ')
         if (m.size < M_LINE_MIN || m[0] != "video") throw CryptoException.Protocol("sdp: the second section is not video")
         val rejected = m[1] == "0"
@@ -224,6 +229,11 @@ object CallMedia {
         }
         return (all.subList(0, start) + head + body + all.subList(end, all.size)).joinToString(if (crlf) "\r\n" else "\n")
     }
+
+    /** (C4) The media an SDP carries: `video` with an open video section (port not 0), else `audio`. */
+    fun mediaOf(sdp: String): String =
+        lines(sdp).firstOrNull { it.startsWith("m=video ") }?.split(' ')?.getOrNull(1)?.takeIf { it != "0" }
+            ?.let { CallWire.MEDIA_VIDEO } ?: CallWire.MEDIA_AUDIO
 
     /** The section's payload types: all Opus. */
     private fun requireOpusSection(section: List<String>) {

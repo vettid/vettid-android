@@ -287,7 +287,9 @@ class CallMediaTest {
             "inactive at session level" to audio.replace("t=0 0\r\n", "t=0 0\r\na=inactive\r\n") + video,
             "a codec other than Opus" to offer + "a=rtpmap:111 PCMU/8000\r\n" + video,
         )
-        for ((why, sdp) in bad) assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_VIDEO) }
+        for ((why, sdp) in bad) {
+            assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_VIDEO) }
+        }
         // An attribute that only starts like a direction is not one.
         CallMedia.requireSections(audio + video + "a=sendonlyx\r\n", CallWire.MEDIA_VIDEO)
     }
@@ -309,8 +311,17 @@ class CallMediaTest {
             "one-way at session level" to (audio.replace("t=0 0\r\n", "t=0 0\r\na=recvonly\r\n") to false),
         )
         for ((why, c) in bad) {
-            assertThrows(why, CryptoException.Protocol::class.java) { CallMedia.requireSections(c.first, CallWire.MEDIA_AUDIO, videoExisted = c.second) }
+            assertThrows(why, CryptoException.Protocol::class.java) {
+                CallMedia.requireSections(c.first, CallWire.MEDIA_AUDIO, videoExisted = c.second)
+            }
         }
+    }
+
+    @Test
+    fun theMediaAnSdpCarries() {
+        assertEquals(CallWire.MEDIA_VIDEO, CallMedia.mediaOf(audio + video))
+        assertEquals(CallWire.MEDIA_AUDIO, CallMedia.mediaOf(audio + rejected))
+        assertEquals(CallWire.MEDIA_AUDIO, CallMedia.mediaOf(audio))
     }
 
     /** (C4, GC #21537) A rejected video section is trimmed to the allowed codecs before it is sent. */
@@ -320,7 +331,8 @@ class CallMediaTest {
             "a=rtpmap:96 VP8/90000\r\na=rtcp-fb:96 nack\r\na=rtpmap:45 AV1/90000\r\na=fmtp:45 level-idx=5\r\n" +
             "a=rtcp-fb:45 nack\r\na=rtpmap:98 VP9/90000\r\n"
         val trimmed = CallMedia.trimRejectedVideo(audio + listed)
-        assertEquals(audio + "m=video 0 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=inactive\r\na=rtpmap:96 VP8/90000\r\na=rtcp-fb:96 nack\r\n", trimmed)
+        val kept = "m=video 0 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=inactive\r\na=rtpmap:96 VP8/90000\r\na=rtcp-fb:96 nack\r\n"
+        assertEquals(audio + kept, trimmed)
         CallMedia.requireSections(trimmed, CallWire.MEDIA_AUDIO, videoExisted = true)
         // One disallowed codec alone: the format becomes 0, as the stack writes a rejected section.
         val one = CallMedia.trimRejectedVideo(audio + "m=video 0 UDP/TLS/RTP/SAVPF 98\r\na=mid:1\r\na=rtpmap:98 VP9/90000\r\n")

@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vettid.core.crypto.Bytes
 import com.vettid.core.crypto.call.CallFrames
+import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.crypto.kdf.Hkdf
 import com.vettid.core.vault.CallCandidate
@@ -205,6 +206,96 @@ class FrameFormatDeviceTest {
         report(lines.joinToString("; "))
     }
 
+    // --- (C4) video: "Video frames", VAULT-MESSAGING 0.98.0 ---
+
+    /**
+     * A video call (the camera off: the stack's black frames, encrypted, so no camera is opened): each side's video
+     * receiver decrypts under `k_dir_video`, and every audio packet on the wire opens under `k_dir` and never under the
+     * video key ("an audio frame opens only under k_dir and a video frame only under k_dir_video").
+     */
+    @Test
+    fun videoFramesDecryptUnderTheVideoKeysAndAudioOnlyUnderTheAudioKeys() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, opusType ->
+            for ((who, events) in listOf("caller" to c.eventsA, "callee" to c.eventsB)) {
+                val video = events.filterIsInstance<MediaEvent.Cryptor>().filter { it.video && it.direction == MediaDirection.RECEIVE }.map { it.state }
+                assertTrue("$who's video decrypted: $video", CryptorState.OK in video)
+                assertFalse("$who's video: $video", CryptorState.DECRYPTION_FAILED in video)
+            }
+            val audio = c.relay.fromA.filter { it.payloadType == opusType }
+            assertTrue("caller audio on the wire: ${audio.size}", audio.size >= MIN_FRAMES)
+            val kAudio = CallFrames.frameKey(keys.caller, s1)
+            val kVideo = CallFrames.frameKey(keys.callerVideo, s1)
+            assertTrue(audio.all { CallFrames.open(kAudio, it.payload, CallFrames.AUDIO_CLEAR_SIZE) != null })
+            assertTrue(audio.none { CallFrames.open(kVideo, it.payload, CallFrames.AUDIO_CLEAR_SIZE) != null })
+            assertTrue("video on the wire too", c.relay.fromA.any { it.payloadType != opusType })
+            report("video: audio ${audio.size} frames under k_dir only; video decrypted on both sides")
+        }
+    }
+
+    /** The callee given the audio keys in place of the video keys: its video never decrypts, its audio still does. */
+    @Test
+    fun videoUnderTheAudioKeysNeverDecrypts() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys, calleeVideo = keys.caller to keys.callee) { c, _ ->
+            val video = c.eventsB.filterIsInstance<MediaEvent.Cryptor>().filter { it.video && it.direction == MediaDirection.RECEIVE }.map { it.state }
+            assertFalse("the callee's video under the wrong key: $video", CryptorState.OK in video)
+            val audio = c.receiveStates(c.eventsB.filterNot { it is MediaEvent.Cryptor && it.video })
+            assertTrue("its audio still decrypts: $audio", CryptorState.OK in audio)
+            report("video under the audio keys: no frame decrypted ($video)")
+        }
+    }
+
+    /** The four direction keys of a call: audio's and video's, each way. */
+    private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
+
+    /** A video call on suite 1, the camera off on both sides. [calleeVideo]: the callee's video keys (send, receive). */
+    private fun videoCall(
+        keys: VideoKeys,
+        calleeVideo: Pair<ByteArray, ByteArray> = keys.calleeVideo to keys.callerVideo,
+        verify: (Call, Int) -> Unit,
+    ) = runBlocking {
+        val relay = Relay(null)
+        val c = Call(relay)
+        val a = engine(video = true)
+        val b = engine(video = true)
+        a.setCameraOn(false)
+        b.setCameraOn(false)
+        val jobs = listOf(
+            launch(Dispatchers.IO) { a.events.collect { c.eventsA += it } },
+            launch(Dispatchers.IO) { b.events.collect { c.eventsB += it } },
+        )
+        try {
+            val offer = a.createOffer(s1, video = true)
+            val opusType = Regex("""a=rtpmap:(\d+) opus""", RegexOption.IGNORE_CASE).find(offer)!!.groupValues[1].toInt()
+            a.startGathering(emptyList())
+            val answer = b.acceptOffer(offer, emptyList(), s1, CallWire.MEDIA_VIDEO, acceptVideo = true)
+            b.setKeys(s1, keys.callee.copyOf(), keys.caller.copyOf(), calleeVideo.first.copyOf(), calleeVideo.second.copyOf())
+            a.setKeys(s1, keys.caller.copyOf(), keys.callee.copyOf(), keys.callerVideo.copyOf(), keys.calleeVideo.copyOf())
+            a.acceptAnswer(answer, CallWire.MEDIA_VIDEO)
+            fun forB() = c.eventsA.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.caller(it.candidate) }
+            fun forA() = c.eventsB.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.callee(it.candidate) }
+            withTimeoutOrNull(EVENT_WAIT_MS) { while (forB() == null || forA() == null) delay(POLL_MS) }
+            b.addRemoteCandidates(listOf(assertNotNullAnd(forB(), "an IPv4 UDP host address on the caller (Wi-Fi on?)")))
+            a.addRemoteCandidates(listOf(assertNotNullAnd(forA(), "an IPv4 UDP host address on the callee")))
+            withTimeoutOrNull(EVENT_WAIT_MS) {
+                while (relay.fromA.count { it.payloadType == opusType } < MIN_FRAMES || relay.fromB.size < MIN_FRAMES) delay(POLL_MS)
+            }
+            verify(c, opusType)
+        } finally {
+            a.close()
+            b.close()
+            relay.close()
+            delay(CLOSE_MS)
+            jobs.forEach { it.cancel() }
+        }
+    }
+
+    private fun <T> assertNotNullAnd(v: T?, what: String): T {
+        assertNotNull(what, v)
+        return v!!
+    }
+
     // --- the call ---
 
     private class Call(val relay: Relay) {
@@ -293,7 +384,7 @@ class FrameFormatDeviceTest {
         }
     }
 
-    private fun engine(): WebRtcMediaEngine {
+    private fun engine(video: Boolean = false): WebRtcMediaEngine {
         WebRtcRuntime.start(context, MediaConfig())
         val audio = JavaAudioDeviceModule.builder(context).createAudioDeviceModule()
         audio.setMicrophoneMute(true)
@@ -302,8 +393,14 @@ class FrameFormatDeviceTest {
             disableEncryption = true
             disableNetworkMonitor = true
         }
-        val stack = PeerConnectionFactory.builder().setOptions(options).setAudioDeviceModule(audio).createPeerConnectionFactory()
-        return WebRtcMediaEngine.onStack(stack, audio)
+        val builder = PeerConnectionFactory.builder().setOptions(options).setAudioDeviceModule(audio)
+        if (!video) return WebRtcMediaEngine.onStack(builder.createPeerConnectionFactory(), audio)
+        // (C4) The app's video factories on a stack of the test's own, as SharedStack makes them.
+        val egl = org.webrtc.EglBase.create()
+        val stack = builder.setVideoEncoderFactory(org.webrtc.DefaultVideoEncoderFactory(egl.eglBaseContext, false, false))
+            .setVideoDecoderFactory(org.webrtc.DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        return WebRtcMediaEngine.onStack(stack, audio, context, egl)
     }
 
     /**
@@ -357,6 +454,9 @@ class FrameFormatDeviceTest {
         val sequence: Int get() = ((packet[2].toInt() and BYTE) shl BITS_8) or (packet[3].toInt() and BYTE)
         val timestamp: Int get() = ByteBuffer.wrap(packet, TS_AT, INT_SIZE).int
         val ssrc: Int get() = ByteBuffer.wrap(packet, SSRC_AT, INT_SIZE).int
+
+        /** (C4) The payload type: Opus is the audio section's, the rest are video's (one BUNDLE transport). */
+        val payloadType: Int get() = packet[1].toInt() and PAYLOAD_TYPE
         val payload: ByteArray get() = packet.copyOfRange(headerEnd, payloadEnd)
 
         /** This packet with another payload (and no padding). */
@@ -475,6 +575,7 @@ class FrameFormatDeviceTest {
         const val U32 = 0xFFFFFFFFL
         const val HEX = 16
         const val BYTE = 0xFF
+        const val PAYLOAD_TYPE = 0x7f
         const val BITS_8 = 8
         const val INT_SIZE = 4
         const val TS_AT = 4
