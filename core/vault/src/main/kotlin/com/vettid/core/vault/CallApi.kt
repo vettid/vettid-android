@@ -493,6 +493,9 @@ fun VaultApi.callIncoming(
     val callId = o.callId()
     val media = o.need("media")
     if (media != CallWire.MEDIA_AUDIO && media != CallWire.MEDIA_VIDEO) throw CallMessageException("media")
+    // (C4 part 3 (i)) A video call is not rung until the call machine takes video up (part 3 (ii) lifts this): it would
+    // ring and then end as not encrypted.
+    if (media == CallWire.MEDIA_VIDEO) throw CallMessageException("video calls come with C4 part 3 (ii)")
     val sdp = sdpOf(o, media)
     val ek = o.b64("ek", Suite.EK_SIZE)
     val exp = checked("exp") { Timestamps.parseMillis(o.need("exp")) }

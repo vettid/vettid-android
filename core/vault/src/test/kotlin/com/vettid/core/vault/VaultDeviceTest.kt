@@ -10419,5 +10419,42 @@ class VaultDeviceTest {
             answering.await()
         }
     }
+
+    /**
+     * (C4, the pair on #473) The vault client ties a call's SDP to its signed `media`: a `call.start` whose SDP does not
+     * carry its media is refused before anything is signed or sent; a `call.offer` likewise before it rings; and a video
+     * offer is not rung until the call machine takes video up (C4 part 3 (ii)).
+     */
+    @OptIn(MadeByCallApi::class)
+    @Test
+    fun aCallsSdpIsTiedToItsMedia() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val api = VaultApi(d)
+            val peer = CallPeer()
+            val videoSection = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n"
+            // call.start: media video over an audio SDP, and media audio over a video SDP.
+            assertThrows(CallMessageException::class.java) {
+                runBlocking { api.callStart("conn-1", sdp, MediaSuite.entries, media = "video", peerIk = peer.vault.publicKey) }
+            }
+            assertThrows(CallMessageException::class.java) {
+                runBlocking { api.callStart("conn-1", sdp + videoSection, MediaSuite.entries, media = "audio", peerIk = peer.vault.publicKey) }
+            }
+            assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
+            // call.offer: refused before anything else is read, so no signature is needed to show it.
+            fun offer(media: String, body: String) = JsonBuilder().string("call_id", Ulid.new()).string("connection_id", "conn-1")
+                .string("media", media).string("sdp", body).build()
+            d.handle(v.seal("call.offer", offer("audio", sdp + videoSection)))
+            val mismatched = d.awaitEvent("call.offer")
+            assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(mismatched, peer.pinned) } }
+            d.handle(v.seal("call.offer", offer("video", sdp + videoSection)))
+            val video = d.awaitEvent("call.offer")
+            assertThrows("not rung before part 3 (ii)", CallMessageException::class.java) {
+                runBlocking { api.callIncoming(video, peer.pinned) }
+            }
+        }
+    }
 }
 

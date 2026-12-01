@@ -345,5 +345,44 @@ class CallMediaTest {
         val lf = (audio + "m=video 0 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 VP9/90000\r\n").replace("\r\n", "\n")
         assertEquals((audio + "m=video 0 UDP/TLS/RTP/SAVPF 0\r\n").replace("\r\n", "\n"), CallMedia.trimRejectedVideo(lf))
     }
+
+    /** (The pair on #473) The stack reads `port 0` with `a=bundle-only` as open: refused anywhere, matched as an attribute. */
+    @Test
+    fun bundleOnlyIsRefused() {
+        for (sdp in listOf(
+            audio + rejected + "a=bundle-only\r\n",
+            audio + video + "a=bundle-only\r\n",
+            audio.replace("t=0 0\r\n", "t=0 0\r\na=bundle-only\r\n") + video,
+            audio + rejected + "a=bundle-only \r\n",
+        )) {
+            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_AUDIO, videoExisted = null) }
+        }
+        // Only the attribute itself.
+        CallMedia.requireSections(audio + rejected + "a=bundle-onlyx\r\n", CallWire.MEDIA_AUDIO, videoExisted = true)
+    }
+
+    /** A second section that is audio, or a data channel, is refused whatever the media. */
+    @Test
+    fun aSecondSectionMustBeVideo() {
+        for (media in listOf(CallWire.MEDIA_AUDIO, CallWire.MEDIA_VIDEO)) {
+            for (second in listOf(
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n",
+                "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+                "m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n",
+            )) {
+                assertThrows(media + second, CryptoException.Protocol::class.java) {
+                    CallMedia.requireSections(audio + second, media, videoExisted = null)
+                }
+            }
+        }
+    }
+
+    /** The trim leaves an open section as it is, even one listing a codec the check refuses (the check refuses it). */
+    @Test
+    fun theTrimLeavesAnOpenSection() {
+        val open = audio + video.replace(" 99\r\n", " 99 45\r\n") + "a=rtpmap:45 AV1/90000\r\n"
+        assertEquals(open, CallMedia.trimRejectedVideo(open))
+        assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(open, CallWire.MEDIA_VIDEO) }
+    }
 }
 

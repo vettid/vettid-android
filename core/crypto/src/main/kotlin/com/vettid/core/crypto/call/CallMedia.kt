@@ -178,6 +178,8 @@ object CallMedia {
         val session = all.subList(0, starts[0])
         if (session.any(::oneWay)) throw CryptoException.Protocol("sdp: one-way media")
         if (all.any { it.startsWith("a=simulcast") || it.startsWith("a=rid") }) throw CryptoException.Protocol("sdp: simulcast")
+        // The stack reads a `port 0` section with `a=bundle-only` as open, not rejected: never accepted, anywhere.
+        if (all.any { isAttribute(it, "a=bundle-only") }) throw CryptoException.Protocol("sdp: bundle-only")
         val sections = starts.mapIndexed { i, from -> all.subList(from, starts.getOrElse(i + 1) { all.size }) }
         requireOpusSection(sections[0])
         val video = sections.getOrNull(1)
@@ -250,9 +252,11 @@ object CallMedia {
     }
 
     /** `a=sendonly`, `a=recvonly` or `a=inactive`, as the stack matches an attribute (its name, then the end, `:` or a space). */
-    private fun oneWay(line: String): Boolean = ONE_WAY.any { d ->
-        line.startsWith(d) && (line.length == d.length || line[d.length] == ':' || line[d.length] == ' ')
-    }
+    private fun oneWay(line: String): Boolean = ONE_WAY.any { isAttribute(line, it) }
+
+    /** Whether [line] is the attribute [name] as the stack matches it: the name, then the end of the line, `:` or a space. */
+    private fun isAttribute(line: String, name: String): Boolean =
+        line.startsWith(name) && (line.length == name.length || line[name.length] == ':' || line[name.length] == ' ')
 
     private val ONE_WAY = listOf("a=sendonly", "a=recvonly", "a=inactive")
 
