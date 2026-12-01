@@ -10436,8 +10436,8 @@ class VaultDeviceTest {
 
     /**
      * (C4, the pair on #473) The vault client ties a call's SDP to its signed `media`: a `call.start` whose SDP does not
-     * carry its media is refused before anything is signed or sent; a `call.offer` likewise before it rings; and a video
-     * offer is not rung until the call machine takes video up (C4 part 3 (ii)).
+     * carry its media is refused before anything is signed or sent; a `call.offer` likewise before it rings; a well-formed
+     * video offer rings, as a video call; and this device's own answer and update are tied the same way.
      */
     @OptIn(MadeByCallApi::class)
     @Test
@@ -10466,7 +10466,7 @@ class VaultDeviceTest {
             assertEquals("an open video section under media audio", "call: sdp", e1.message)
             // A video call rings (C4 part 3 (ii)); video over an audio SDP is refused by the tie alone.
             d.handle(v.seal("call.offer", v.signedOffer(peer, "video", sdp + videoSection)))
-            api.callIncoming(d.awaitEvent("call.offer"), peer.pinned)
+            assertEquals("rung as a video call", "video", api.callIncoming(d.awaitEvent("call.offer"), peer.pinned).media)
             d.handle(v.seal("call.offer", v.signedOffer(peer, "video", sdp)))
             val noVideo = d.awaitEvent("call.offer")
             val e2 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(noVideo, peer.pinned) } }

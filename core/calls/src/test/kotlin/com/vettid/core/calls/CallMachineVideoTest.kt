@@ -2,10 +2,13 @@ package com.vettid.core.calls
 
 import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
+import com.vettid.core.vault.CallReason
 import com.vettid.core.vault.ReceivedUpdate
 import com.vettid.core.vault.UpdateWindow
 import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -178,7 +181,10 @@ class CallMachineVideoTest {
         assertTrue(live(m).videoAsked)
     }
 
-    /** (GC #21537) A re-add after a drop turns the camera on again: the member's own choice. */
+    /**
+     * (GC #21537) A re-add after a drop turns the camera on again, the member's own choice, once the answer has video
+     * (ANDROID-PLAN 0.1.148; the review of part 4): not while asking.
+     */
     @Test
     fun aReAddTurnsTheCameraBackOn() = runTest {
         val m = machine()
@@ -190,8 +196,11 @@ class CallMachineVideoTest {
         runCurrent()
         m.setVideo(true)
         runCurrent()
-        assertEquals(true, engine.cameraOn)
         assertEquals("updateOffer(2, video)", updatesSent().last())
+        assertEquals("not while asking", false, engine.cameraOn)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 2, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
     }
 
     /** A glare lost by the member's add-video offer re-sends it, and is no failure. */
@@ -431,16 +440,77 @@ class CallMachineVideoTest {
     }
 
     /** A failed drop is tried again at most five times. */
+    /**
+     * (The lead's ruling GC #21795 item 3) A failed drop is tried again while it is pending, 30 s doubling to at most 10
+     * minutes between tries, with no count; one failed drop counts once.
+     */
     @Test
-    fun aDropIsTriedAgainAtMostFiveTimes() = runTest {
+    fun aDropIsTriedAgainWithABackoff() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        val at = mutableListOf<Long>()
+        signalling.updateOfferResult = {
+            at += testScheduler.currentTime
+            throw VaultOpException("call.update", "limit")
+        }
+        m.setVideo(false)
+        runCurrent()
+        advanceTimeBy(4_000_000)
+        val gaps = at.zipWithNext { a, b -> (b - a) / 1_000 }
+        assertEquals("30 s doubling to 10 minutes, with no count", listOf(30L, 60, 120, 240, 480, 600, 600, 600), gaps.take(8))
+        assertTrue("still tried after the old five", gaps.size > 6)
+        assertEquals("one failed drop counts once, whatever its retries", 1, m.changeFailures.value)
+    }
+
+    /** (Item 3) The other side's audio offer, answered and applied, ends a pending drop: no more tries. */
+    @Test
+    fun thePeersAudioOfferEndsAPendingDrop() = runTest {
         val m = machine()
         callerActive(m, video = true)
         signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
         m.setVideo(false)
         runCurrent()
-        advanceTimeBy(30_001 * 10)
-        assertEquals("the first and five more", 6, updatesSent().size)
-        assertEquals("one failed drop counts once, whatever its retries", 1, m.changeFailures.value)
+        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        val sent = updatesSent().size
+        advanceTimeBy(3_600_000)
+        assertEquals("no drop retry after both sides agreed on audio", sent, updatesSent().count { it.startsWith("updateOffer") } + updatesSent().count { !it.startsWith("updateOffer") })
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent().filter { it.startsWith("updateOffer") })
+    }
+
+    /** (Item 4) Drop, video again while the drop is out, drop again: the last choice stands, no video offer follows. */
+    @Test
+    fun aDropAgainCancelsTheWaitingReAdd() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        m.setVideo(false)
+        runCurrent()
+        m.setVideo(true)
+        m.setVideo(false)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        assertFalse(live(m).video)
+    }
+
+    /** (Item 4) A re-add that waited for the drop and then fails is counted, and the wish ends. */
+    @Test
+    fun aReAddAfterTheDropThatFailsIsCounted() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        m.setVideo(false)
+        runCurrent()
+        m.setVideo(true) // waits for the drop's offer
+        runCurrent()
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals("the re-add went", "updateOffer(2, video)", updatesSent().last())
+        assertEquals("and failed, counted", 1, m.changeFailures.value)
+        advanceTimeBy(3_600_000)
+        assertEquals("the wish ended: not sent again", 1, updatesSent().count { it == "updateOffer(2, video)" })
     }
 
     /** (The lead's ruling on #474) A re-add while the drop's audio offer is out goes once it is applied. */
@@ -457,6 +527,9 @@ class CallMachineVideoTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
         runCurrent()
         assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, video)"), updatesSent())
+        assertEquals("the camera waits for the answer", false, engine.cameraOn)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 2, CallWire.MEDIA_VIDEO))
+        runCurrent()
         assertEquals(true, engine.cameraOn)
     }
 
@@ -474,9 +547,11 @@ class CallMachineVideoTest {
         assertEquals("counted", 2, m.changeFailures.value)
         assertEquals(false, engine.cameraOn)
         assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
-        // The drop's retry still goes, audio.
+        // The drop's retry still goes, audio (I2c: counted).
         signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
+        val before = updatesSent().size
         advanceTimeBy(30_001)
+        assertEquals("one retry", before + 1, updatesSent().size)
         assertEquals("updateOffer(1, audio)", updatesSent().last())
     }
 
@@ -610,6 +685,172 @@ class CallMachineVideoTest {
         engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
         runCurrent()
         assertFalse("lifted by audio's", live(m).microphoneHeld)
+    }
+
+    // --- (GC #21795 item 1) the camera decided in one place ---
+
+    private suspend fun kotlinx.coroutines.test.TestScope.heldVideoCallee(m: CallMachine): FakeEngine {
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        m.answer(true)
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        return engine
+    }
+
+    /** Back in front during the decrypt hold: the camera stays off until the first frame decrypts. */
+    @Test
+    fun aReturnDuringTheHoldDoesNotStartTheCamera() = runTest {
+        val m = machine()
+        val engine = heldVideoCallee(m)
+        m.appInBackground(true)
+        m.appInBackground(false)
+        runCurrent()
+        assertTrue("held", live(m).microphoneHeld)
+        assertTrue("never on during the hold", engine.cameraOn != true)
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+    }
+
+    /** An add waiting for its answer: no camera, also across the background; on once the answer has video, in front. */
+    @Test
+    fun anAddInFlightNeverRunsTheCamera() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        assertTrue("not while asking", engine.cameraOn != true)
+        m.appInBackground(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(live(m).video)
+        assertTrue("answered in the background: still off", engine.cameraOn != true)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+    }
+
+    /** An add made during the decrypt hold waits for the hold too. */
+    @Test
+    fun anAddDuringTheHoldWaitsForIt() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_AUDIO,
+            ),
+        )
+        runCurrent()
+        m.answer(false)
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue("video agreed during the hold", live(m).video)
+        assertTrue("held: off", engine.cameraOn != true)
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+    }
+
+    // --- (GC #21795 item 6) what was only read ---
+
+    private fun videoOffer(id: String) = SignalEvent.Offer(
+        id, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+        MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+    )
+
+    private suspend fun kotlinx.coroutines.test.TestScope.lostGlareAnswer(lostVideo: Boolean): List<String> {
+        val m = machine()
+        m.call("conn-1", lostVideo)
+        runCurrent()
+        signalling.deliver(SignalEvent.End(CALL_ID, CallReason.BUSY, supersededBy = GLARE_ID))
+        signalling.deliver(videoOffer(GLARE_ID))
+        runCurrent()
+        assertEquals(GLARE_ID, live(m).callId)
+        return engines.last.videoCalls.filter { it.startsWith("answer(") }
+    }
+
+    /** (I5a) A lost video call answers a video winner with video. */
+    @Test
+    fun aLostVideoCallAnswersAVideoWinnerWithVideo() = runTest {
+        assertEquals(listOf("answer(accept)"), lostGlareAnswer(lostVideo = true))
+    }
+
+    /** (I5b) A lost voice call answers a video winner without video: a glare never turns the camera on. */
+    @Test
+    fun aLostVoiceCallAnswersAVideoWinnerWithoutVideo() = runTest {
+        assertEquals(listOf("answer(decline)"), lostGlareAnswer(lostVideo = false))
+    }
+
+    /** (I6a/I6b) This device's answer to the other side's drop undone: the call shows no video and an audio offer follows. */
+    @Test
+    fun anUndoneAnswerToADropShowsItAndOffersAudio() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        signalling.updateAnswerResult = { throw VaultOpException("call.update", "limit") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse("the call shows no video", live(m).video)
+        signalling.updateAnswerResult = {}
+        advanceTimeBy(60_000)
+        assertTrue("an audio offer follows: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(") && it.endsWith("audio)") })
+    }
+
+    /** (I6b) An undone answer to the other side's restart of a voice call changes nothing and offers nothing. */
+    @Test
+    fun anUndoneAnswerToAVoiceRestartOffersNothing() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateAnswerResult = { throw VaultOpException("call.update", "limit") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        advanceTimeBy(60_000)
+        assertTrue("nothing offered: ${updatesSent()}", updatesSent().none { it.startsWith("updateOffer(") })
+    }
+
+    /** (I4) busy, and a stale seq, re-send the change: neither is counted as a failure. */
+    @Test
+    fun busyAndAStaleSeqAreNotCounted() = runTest {
+        val m = machine()
+        callerActive(m)
+        var attempt = 0
+        signalling.updateOfferResult = {
+            when (attempt++) {
+                0 -> throw VaultOpException("call.update", "busy")
+                1 -> throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 3) })
+                else -> UpdateWindow(T0.plusSeconds(30), T0)
+            }
+        }
+        m.setVideo(true)
+        advanceTimeBy(65_000)
+        assertTrue("re-sent: ${updatesSent()}", updatesSent().size >= 3)
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** (Nit O14) A second Video tap while video is on its way sends nothing more. */
+    @Test
+    fun aSecondVideoTapSendsNothingMore() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, video)"), updatesSent())
     }
 }
 

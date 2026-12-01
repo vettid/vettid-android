@@ -885,5 +885,85 @@ class CallMachineUpdateTest {
         // The commit failed after the {}: a restoring offer follows (the answer was not undone by the stale window).
         assertEquals("updateOffer(2, audio)", updatesSent().last())
     }
+
+    /** (GC #21795 item 2) A restart refused busy, then on a stale seq, is resent as a restart each time, until one applies. */
+    @Test
+    fun aResentRestartIsARestart() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        var attempt = 0
+        signalling.updateOfferResult = {
+            when (attempt++) {
+                0 -> throw VaultOpException("call.update", "busy")
+                1 -> throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 3) })
+                else -> UpdateWindow(T0.plusSeconds(30), T0)
+            }
+        }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        advanceTimeBy(30_001)
+        advanceTimeBy(30_001)
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals("sent ${updatesSent()}", 3, offers.size)
+        assertTrue("every resend a restart: $offers", offers.all { it == "updateOffer(restart=true)" })
+        // Answered and applied: the restart is done, and a later change is no restart.
+        val seq = updatesSent().last().substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq))
+        runCurrent()
+        engine.videoCapable = true // a change of the member's: an offer that is no restart
+        m.setVideo(true)
+        runCurrent()
+        assertEquals("updateOffer(restart=false)", engine.calls.last { it.startsWith("updateOffer(restart=") })
+    }
+
+    /**
+     * (GC #21795 item 5, T03) The window's message queued just behind the vault's {} that cancelled it (the order a real
+     * dispatcher can make): stale, it does not undo the committed answer.
+     */
+    @Test
+    fun aWindowMessageQueuedAfterItsCancelIsStale() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        val gen = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW")) { "no window while the answer is out" }
+        g.trySend(Unit) // the vault's {}
+        runCurrent()
+        assertEquals("the {} cancelled the window", null, m.timerGenForTest("UPDATE_ANSWER_WINDOW"))
+        m.queueTimerForTest("UPDATE_ANSWER_WINDOW", gen)
+        runCurrent()
+        assertFalse("the committed answer was undone", engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+    }
+
+    /** (GC #21795 item 5, Opus F6) An earlier window's message cannot expire a newer answer under way. */
+    @Test
+    fun anEarlierWindowCannotExpireANewerAnswer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g1 = gate()
+        signalling.updateAnswerGate = g1
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        val first = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW"))
+        g1.trySend(Unit)
+        runCurrent()
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        val second = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW")) { "the newer answer's window" }
+        assertTrue(second != first)
+        m.queueTimerForTest("UPDATE_ANSWER_WINDOW", first)
+        runCurrent()
+        assertFalse("a newer answer expired by an earlier window", engine.calls.contains("rollbackUpdate"))
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals("updateAnswer(2, audio)", updatesSent().last())
+        assertFalse(engine.calls.contains("rollbackUpdate"))
+    }
 }
 

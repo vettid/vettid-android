@@ -33,7 +33,11 @@ internal class CallCamera(
     private var capturer: CameraVideoCapturer? = null
     private var capturing = false
     private var textures: SurfaceTextureHelper? = null
-    private var wanted = true
+    /** The machine's word (off until it says on): an add's offer, a hold or the background never capture. */
+    private var wanted = false
+
+    /** The decrypt hold (GC #21795): a track made while it holds starts disabled. */
+    private var held = false
     private var front = true
     private val ticker = Executors.newSingleThreadScheduledExecutor { Thread(it, "vettid-call-black-frames") }
     private var blackFrames: ScheduledFuture<*>? = null
@@ -52,7 +56,7 @@ internal class CallCamera(
             capturer = open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) }
         }
         return factory.createVideoTrack(TRACK_ID, s).also {
-            it.setEnabled(true)
+            it.setEnabled(!held) // the hold may come before the track (GC #21795)
             videoTrack = it
             if (camera) apply()
         }
@@ -68,6 +72,7 @@ internal class CallCamera(
      * disabled (the stack's black frames, still encrypted) while held.
      */
     fun setHeld(held: Boolean) {
+        this.held = held
         videoTrack?.setEnabled(!held)
     }
 
