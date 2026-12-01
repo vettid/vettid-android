@@ -17,6 +17,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
 import org.webrtc.FrameCryptor
 import org.webrtc.FrameCryptorAlgorithm
 import org.webrtc.FrameCryptorFactory
@@ -86,15 +89,26 @@ internal object WebRtcRuntime {
  * (they live as long as the process). [WebRtcMediaEngine.close] disposes everything else of a call.
  */
 internal object SharedStack {
-    class Stack(val factory: PeerConnectionFactory, val audioDevice: JavaAudioDeviceModule)
+    /**
+     * (C4) [egl] is the one EGL context of the process's calls: the video encoders and decoders use it, and so does the
+     * call screen's renderer (the decoded frames are textures of this context).
+     */
+    class Stack(val factory: PeerConnectionFactory, val audioDevice: JavaAudioDeviceModule, val egl: EglBase)
 
     private var stack: Stack? = null
 
     @Synchronized
     fun get(app: Context): Stack = stack ?: run {
         val audioDevice = JavaAudioDeviceModule.builder(app).createAudioDeviceModule()
-        val factory = PeerConnectionFactory.builder().setAudioDeviceModule(audioDevice).createPeerConnectionFactory()
-        Stack(factory, audioDevice).also { stack = it }
+        val egl = EglBase.create()
+        // (C4) The codecs of CALLS-PLAN §4: VP8 and H.264 (hardware where the phone has it, the stack's software VP8
+        // otherwise). Which of them a call may use is set per transceiver (VAULT-MESSAGING 0.98.0 "Sections").
+        val factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDevice)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, false, false))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        Stack(factory, audioDevice, egl).also { stack = it }
     }
 }
 
