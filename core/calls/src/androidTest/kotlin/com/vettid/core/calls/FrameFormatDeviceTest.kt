@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vettid.core.crypto.Bytes
 import com.vettid.core.crypto.call.CallFrames
+import com.vettid.core.crypto.call.CallMedia
 import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.crypto.kdf.Hkdf
@@ -246,6 +247,69 @@ class FrameFormatDeviceTest {
         }
     }
 
+    /**
+     * (GC #21779, "Nonce uniqueness of video") Video dropped, then added again: the re-added sender has the same id (the
+     * stack names it after its track) and a new mid, and its SSRC is one video was never sent under in this call; the call
+     * goes on (no "not encrypted"), and its video decrypts again.
+     */
+    @Test
+    fun videoDroppedThenAddedAgainTakesANewSsrc() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, opusType ->
+            fun videoSsrcs() = c.relay.fromA.filter { it.payloadType != opusType }.map { it.ssrc }.toSet()
+            val before = videoSsrcs()
+            assertTrue("video before the drop", before.isNotEmpty())
+            val (a, b) = c.engines
+            runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                val dropped = b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(dropped, CallWire.MEDIA_AUDIO)
+                c.relay.fromA.clear()
+                val add = a.createUpdateOffer(iceRestart = false, video = true)
+                val added = b.prepareUpdateAnswer(add, CallWire.MEDIA_VIDEO, acceptVideo = true)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(added, CallWire.MEDIA_VIDEO)
+                withTimeoutOrNull(EVENT_WAIT_MS) { while (c.relay.fromA.count { it.payloadType != opusType } < MIN_FRAMES) delay(POLL_MS) }
+            }
+            val after = videoSsrcs()
+            assertTrue("video after the re-add", after.isNotEmpty())
+            assertTrue("a new SSRC: before $before, after $after", after.none { it in before })
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("video dropped and added again: SSRC ${before.first()} then ${after.first()}")
+        }
+    }
+
+    /**
+     * (The lead's ruling GC #21779 on #21598) Video dropped, then this side's add offered and applied by the other side, then
+     * rolled back here: the restoring offer keeps the video m-line on the same line, rejected (port 0), and the other side's
+     * Sections check (video has existed) and stack both take it.
+     */
+    @Test
+    fun aRolledBackAddKeepsItsSectionRejected() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, _ ->
+            val (a, b) = c.engines
+            runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
+                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
+                val add = a.createUpdateOffer(iceRestart = false, video = true)
+                b.prepareUpdateAnswer(add, CallWire.MEDIA_VIDEO, acceptVideo = true)
+                b.commitUpdateAnswer() // the other side applied the add
+                a.rollbackUpdate() // its answer was not used here
+                val restoring = a.createUpdateOffer(iceRestart = false, video = false)
+                CallMedia.requireSections(restoring, CallWire.MEDIA_AUDIO, videoExisted = true)
+                assertTrue("the section rejected in place: $restoring", Regex("m=video 0 ").containsMatchIn(restoring))
+                val answer = b.prepareUpdateAnswer(restoring, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
+            }
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("a rolled-back add: the restoring offer kept the video m-line, rejected")
+        }
+    }
+
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 
@@ -259,6 +323,7 @@ class FrameFormatDeviceTest {
         val c = Call(relay)
         val a = engine(video = true)
         val b = engine(video = true)
+        c.engines = a to b
         a.setCameraOn(false)
         b.setCameraOn(false)
         val jobs = listOf(
@@ -299,6 +364,8 @@ class FrameFormatDeviceTest {
     // --- the call ---
 
     private class Call(val relay: Relay) {
+        /** The two engines of a video call (videoCall), for a test that changes the call. */
+        lateinit var engines: Pair<WebRtcMediaEngine, WebRtcMediaEngine>
         val eventsA = CopyOnWriteArrayList<MediaEvent>()
         val eventsB = CopyOnWriteArrayList<MediaEvent>()
 

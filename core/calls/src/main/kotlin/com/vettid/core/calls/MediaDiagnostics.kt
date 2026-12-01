@@ -26,8 +26,8 @@ data class MediaDiagnostics(
      */
     val inboundAudioStreams: Int = 0,
     /**
-     * (C4) How many video streams are being received: one at most while the call has video. More (RTP on an SSRC
-     * nobody announced) ends the call as not encrypted, as for audio (the lead's note GC #21537).
+     * (C4) How many video streams are being received: one at most while the call has video. A second one lasting ends the
+     * call as not encrypted (the lead's note GC #21537); that rule is the call machine's, from part 3 (ii).
      */
     val inboundVideoStreams: Int = 0,
     /** (C4) Each inbound video stream's packets received so far, by its SSRC: which are still receiving. */

@@ -326,7 +326,7 @@ class CallMachineEndedCallsTest {
     @Test
     fun aPlacedCallThatEndsAtOnceStillSettlesWhatWasHeld() = runTest {
         val m = starting()
-        val keys = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        val keys = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
         signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys))
         signalling.deliver(SignalEvent.End(GLARE_ID, CallReason.HANGUP))
         repeat(MAX_EARLY - 2) { signalling.deliver(SignalEvent.Ice(OTHER_ID, listOf(candidate(1)))) }

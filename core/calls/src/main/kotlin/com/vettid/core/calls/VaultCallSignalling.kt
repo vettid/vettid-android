@@ -228,7 +228,12 @@ internal class VaultCallSignalling(
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
     private fun handOver(keys: CallKeys): MediaKeys = try {
-        MediaKeys(keys.suite, keys.send(), keys.receive(), keys.sendVideo(), keys.receiveVideo())
+        MediaKeys(
+            keys.suite, keys.send(), keys.receive(),
+            // Every call has its four keys (CallKeys.derive): none missing is handed over, fail closed.
+            keys.sendVideo() ?: throw CallSecurityException("no video keys"),
+            keys.receiveVideo() ?: throw CallSecurityException("no video keys"),
+        )
     } finally {
         keys.destroy()
     }

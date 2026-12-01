@@ -1197,7 +1197,8 @@ internal class CallMachine(
             is MediaEvent.Connection -> onConnection(s, e.state)
             is MediaEvent.Cryptor -> if (cryptorFailed(s, e)) {
                 finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
-            } else if (e.direction == MediaDirection.RECEIVE && e.state == CryptorState.OK && s.heldForDecrypt) {
+            } else if (e.direction == MediaDirection.RECEIVE && !e.video && e.state == CryptorState.OK && s.heldForDecrypt) {
+                // Audio's first decrypted frame (GC #21779): a video frame does not lift the hold.
                 // The first frame decrypted: the caller holds the same keys. The member's own mute still applies.
                 s.heldForDecrypt = false
                 cancelTimer(s, TimerKind.DECRYPT)
@@ -1353,11 +1354,9 @@ internal class CallMachine(
         }
     }
 
-    /** (C4, the lead's note GC #21537) All of the call's keys in one hand-over: audio's, and video's when derived. */
+    /** (C4, the lead's notes GC #21537, #21779) All four of the call's keys in one hand-over, every call. */
     private suspend fun handKeys(engine: MediaEngine, k: MediaKeys) {
-        val sv = k.sendVideo
-        val rv = k.receiveVideo
-        if (sv != null && rv != null) engine.setKeys(k.suite, k.send, k.receive, sv, rv) else engine.setKeys(k.suite, k.send, k.receive)
+        engine.setKeys(k.suite, k.send, k.receive, k.sendVideo, k.receiveVideo)
     }
 
     // --- (C4) updates: an ICE restart after a network change (VAULT-MESSAGING 0.98.0 "Changing a call") ---

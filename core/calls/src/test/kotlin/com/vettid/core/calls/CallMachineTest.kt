@@ -64,7 +64,7 @@ class CallMachineTest {
         )
 
     private fun answer() =
-        SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }))
+        SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 }))
 
     /** An outgoing call up to the vault's answer to `call.start`. */
     private fun TestScope.placed(m: CallMachine) {
@@ -1593,7 +1593,7 @@ class CallMachineTest {
         val s = FakeSignalling()
         val e = FakeEngines(both)
         val m = machine(s, e)
-        s.answerResult = { MediaKeys(MediaSuite.AES_256_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }) }
+        s.answerResult = { MediaKeys(MediaSuite.AES_256_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 7 }, ByteArray(32) { 8 }) }
         s.deliver(offer())
         runCurrent()
         m.answer()

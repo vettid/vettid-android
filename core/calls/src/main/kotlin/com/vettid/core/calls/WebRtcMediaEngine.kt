@@ -165,8 +165,8 @@ class WebRtcMediaEngine private constructor(
     /** Cryptors of video transceivers since stopped: kept enabled on them, and released at [close]. */
     private val oldVideoCryptors = mutableListOf<FrameCryptor>()
 
-    /** Every SSRC video has been sent under in this call, by sender id ("Nonce uniqueness of video"). */
-    private val videoSsrcs = mutableMapOf<String, Long>()
+    /** ("Nonce uniqueness of video") The video SSRCs of this call's own senders, checked on each local description. */
+    private val ssrcs = VideoSsrcs()
 
     /** Whether the call has had a video section: it is then in every later SDP ("Sections"). */
     private var videoExisted = false
@@ -210,7 +210,13 @@ class WebRtcMediaEngine private constructor(
         val created = CompletableDeferred<SessionDescription>()
         pc.createOffer(describing(created), MediaConstraints())
         created
-    }.await().also { onWorker { pendingOffer = it } }.description.let { announced(it, media(video)) }
+    }.await().also {
+        // ("Nonce uniqueness of video") Checked before it is announced or applied.
+        on {
+            ssrcs.check(it.description)
+            pendingOffer = it
+        }
+    }.description.let { announced(it, media(video)) }
 
     /** The other side's SDP as the stack gets it: without `a=ssrc` lines (rule 2 of CALL-MEDIA.md §7). */
     private fun remote(sdp: String): String = if (faults.keepRemoteSsrc) sdp else CallMedia.sdpWithoutSsrc(sdp)
@@ -244,8 +250,6 @@ class WebRtcMediaEngine private constructor(
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), offer)
             set
         }.await()
-        // The caller's first video sender: its SSRC is recorded now, against any later sender ("Nonce uniqueness of video").
-        on { checkVideoSsrc(checkNotNull(connection) { "no offer" }) }
     }
 
     override suspend fun acceptAnswer(sdp: String) = acceptAnswer(sdp, CallWire.MEDIA_AUDIO)
@@ -313,11 +317,11 @@ class WebRtcMediaEngine private constructor(
             created
         }.await()
         on {
+            ssrcs.check(answer.description) // before it is applied or announced
             val set = CompletableDeferred<Unit>()
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), answer)
             set
         }.await()
-        on { checkVideoSsrc(pc) }
         return announced(answer.description, media(withVideo))
     }
 
@@ -344,9 +348,21 @@ class WebRtcMediaEngine private constructor(
 
     override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
         val pc = on { checkNotNull(connection) { "no call" } }
+        // (GC #21779 on #21598) Video added by an offer that went out and was rolled back: its transceiver (no mid since)
+        // is rejected in place by this offer. Added again first (a known limit), it is stopped and a new one made.
+        val reject = on {
+            val stale = if (rejectPending) liveVideo(pc)?.takeIf { it.mid == null } else null
+            if (stale == null || video) {
+                stale?.let(::stopVideo)
+                rejectPending = false
+                null
+            } else {
+                stale
+            }
+        }
         on {
             check(!video || this.video) { "no video here" }
-            val live = liveVideo(pc)
+            val live = liveVideo(pc)?.takeIf { it !== reject }
             beginUpdate(added = video && live == null)
             // Added (again: a new transceiver, on the same m-line position, with a new mid and SSRC, GC #21242), or
             // dropped at once: the camera off and the section stopped, whatever comes of the offer (GC #21315).
@@ -360,10 +376,20 @@ class WebRtcMediaEngine private constructor(
             pc.createOffer(describing(created), constraints)
             created
         }.await()
-        setLocal(pc, offer)
-        on { checkVideoSsrc(pc) }
-        return announced(offer.description, media(video))
+        val sent = if (reject != null) SessionDescription(SessionDescription.Type.OFFER, CallMedia.rejectVideo(offer.description)) else offer
+        on { ssrcs.check(sent.description) } // before it is applied or announced
+        setLocal(pc, sent)
+        if (reject != null) {
+            on {
+                runCatching { reject.stop() } // rejected now: every later offer has it stopped (port 0) by the stack
+                rejectPending = false
+            }
+        }
+        return announced(sent.description, media(video))
     }
+
+    /** (GC #21779 on #21598) An own video add that went out was rolled back: the next offer rejects its section in place. */
+    private var rejectPending = false
 
     override suspend fun acceptUpdateAnswer(sdp: String) = acceptUpdateAnswer(sdp, CallWire.MEDIA_AUDIO)
 
@@ -409,6 +435,7 @@ class WebRtcMediaEngine private constructor(
             created
         }.await()
         on {
+            ssrcs.check(answer.description) // before it is announced (and applied at its commit)
             preparedAnswer = answer
             preparedMedia = media(withVideo)
         }
@@ -437,7 +464,6 @@ class WebRtcMediaEngine private constructor(
         setLocal(pc, answer)
         on {
             updateAdded = null
-            checkVideoSsrc(pc)
             settleVideo(pc)
         }
     }
@@ -446,12 +472,23 @@ class WebRtcMediaEngine private constructor(
         val pc = on { checkNotNull(connection) { "no call" } }
         val state = on {
             preparedAnswer = null
-            // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
-            // again one that has (or has not) had video, as before the update.
-            updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }?.let(::stopVideo) }
-            if (updateAdded != null) videoExisted = existedBeforeUpdate
+            val signaling = pc.signalingState()
+            val added = updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped } }
+            if (added != null && signaling == PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                // (The lead's ruling GC #21779 on #21598) This device's own add went out (the other side may have applied
+                // it): the call has had video, and the m-line never goes. The camera stops; the transceiver stays, so that
+                // the restoring offer rejects its section in place (createUpdateOffer).
+                camera.stop()
+                videoExisted = true
+                rejectPending = true
+            } else {
+                // Video a remote offer's answer added goes with it: its transceiver and the camera, and the call is again
+                // one that has (or has not) had video, as before the update.
+                added?.let(::stopVideo)
+                if (updateAdded != null) videoExisted = existedBeforeUpdate
+            }
             updateAdded = null
-            pc.signalingState()
+            signaling
         }
         val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
         when (state) {
@@ -710,26 +747,6 @@ class WebRtcMediaEngine private constructor(
     /** After a description: a video section the other side rejected turns the camera off here too. */
     private fun settleVideo(pc: PeerConnection) {
         if (videoSenderId != null && liveVideo(pc) == null) camera.stop()
-    }
-
-    /**
-     * ("Nonce uniqueness of video") A newly created video sender's SSRC differs from every SSRC video was sent under in
-     * this call; the same sender keeps its own. Otherwise the call ends as not encrypted.
-     */
-    private fun checkVideoSsrc(pc: PeerConnection) {
-        val t = liveVideo(pc) ?: return
-        val id = t.sender.id()
-        // After a local description a sender has its SSRC: none is not taken as "new" (fail closed).
-        val ssrc = t.sender.parameters.encodings.firstOrNull()?.ssrc
-        val known = videoSsrcs[id]
-        val wrong = when {
-            ssrc == null -> "a video sender without an SSRC"
-            known == null && ssrc in videoSsrcs.values -> "a video sender reuses an SSRC"
-            known != null && known != ssrc -> "a video sender changed its SSRC"
-            else -> null
-        }
-        if (wrong != null || ssrc == null) throw MediaNotEncryptedException(wrong ?: "a video sender without an SSRC")
-        videoSsrcs[id] = ssrc
     }
 
     /** VP8 first, then H.264, with the stack's repair and redundancy formats; never anything else (GC #21242). */

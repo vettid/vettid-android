@@ -17,14 +17,12 @@ class MediaKeys(
     val suite: MediaSuite,
     val send: ByteArray,
     val receive: ByteArray,
-    /** (C4) The video direction keys, when derived: handed to the engine with audio's in one `setKeys`. */
-    val sendVideo: ByteArray? = null,
-    val receiveVideo: ByteArray? = null,
+    /** (C4) The video direction keys: handed to the engine with audio's in one `setKeys`, always (GC #21779). */
+    val sendVideo: ByteArray,
+    val receiveVideo: ByteArray,
 ) {
     fun wipe() {
-        Bytes.wipe(send, receive)
-        sendVideo?.fill(0)
-        receiveVideo?.fill(0)
+        Bytes.wipe(send, receive, sendVideo, receiveVideo)
     }
 
     override fun toString(): String = "MediaKeys(suite=${suite.id}, [redacted])"
