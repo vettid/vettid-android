@@ -475,7 +475,8 @@ class CallMachineVideoTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO))
         runCurrent()
         advanceTimeBy(3_600_000)
-        assertEquals("no drop retry after both sides agreed on audio", listOf("updateOffer(1, audio)"), updatesSent().filter { it.startsWith("updateOffer") })
+        val offers = updatesSent().filter { it.startsWith("updateOffer") }
+        assertEquals("no drop retry after both sides agreed on audio", listOf("updateOffer(1, audio)"), offers)
     }
 
     /** (Item 4) Drop, video again while the drop is out, drop again: the last choice stands, no video offer follows. */
