@@ -32,6 +32,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -212,6 +213,9 @@ object CallsModule {
         manager.onBeforeLock { controller.endCallBeforeLock() }
         // (C4) A change of the default network restarts a live call's ICE (the machine ignores it with no call).
         DefaultNetworkWatch.register(context) { controller.networkChanged() }
+        // (C4, GC #21334) The camera stops when the app goes to the background (no activity of the app started: not a
+        // dialog or the app switcher), and comes back with it.
+        scope.launch { com.vettid.app.notify.AppForeground.visibleFlow.collect { controller.appInBackground(!it) } }
     }
 
     @Provides

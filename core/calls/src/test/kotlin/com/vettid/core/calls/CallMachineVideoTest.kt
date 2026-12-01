@@ -356,18 +356,76 @@ class CallMachineVideoTest {
     }
 
     @Test
-    fun aSecondVideoStreamThatLastsEndsTheCall() = runTest {
+    fun aSecondConcurrentVideoStreamThatLastsEndsTheCall() = runTest {
         val m = machine(CallTimings(diagnosticsEvery = Duration.ofSeconds(1)))
         val engine = callerActive(m, video = true)
-        engine.videoStreams = 2
-        advanceTimeBy(1_500)
-        engine.videoStreams = 1 // a moment's overlap: nothing
-        advanceTimeBy(2_000)
+        var n = 0L
+        // One stream receiving, and an old one that ended (its count no longer moves): not a second.
+        engine.videoPackets[1L] = 500
+        repeat(6) {
+            n += 100
+            engine.videoPackets[2L] = n
+            advanceTimeBy(1_000)
+        }
         assertTrue(m.state.value is CallState.Live)
-        engine.videoStreams = 2
-        advanceTimeBy(5_000)
+        // Two receiving at once, for a moment (a re-add's overlap): nothing; for 3 s: the call ends.
+        engine.videoPackets[3L] = 0
+        var k = 0L
+        repeat(2) {
+            n += 100
+            k += 100
+            engine.videoPackets[2L] = n
+            engine.videoPackets[3L] = k
+            advanceTimeBy(1_000)
+        }
+        engine.videoPackets.remove(2L)
+        repeat(3) {
+            k += 100
+            engine.videoPackets[3L] = k
+            advanceTimeBy(1_000)
+        }
+        assertTrue(m.state.value is CallState.Live)
+        engine.videoPackets[4L] = 0
+        var q = 0L
+        repeat(6) {
+            k += 100
+            q += 100
+            engine.videoPackets[3L] = k
+            engine.videoPackets[4L] = q
+            advanceTimeBy(1_000)
+        }
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
     }
+
+    /** (The pair on #473) Video added again before the drop is negotiated: an ordinary failure, nothing sent. */
+    @Test
+    fun aReAddBeforeTheDropIsNegotiatedFails() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val g = gate()
+        signalling.updateGate = g
+        m.setVideo(false)
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        assertEquals(1, m.changeFailures.value)
+        assertEquals(false, engine.cameraOn)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+    }
+
+    /** (GC #21334) The camera stops in the background and comes back with the app; a video turned on meanwhile waits. */
+    @Test
+    fun theCameraStopsInTheBackground() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+    }
+
 
     /** The drop's retry holds back no ICE restart: the restart carries the drop itself (audio) at once. */
     @Test

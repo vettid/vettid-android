@@ -104,6 +104,9 @@ internal class CallMachine(
     val startsOut: StateFlow<Int> = startsOutFlow.asStateFlow()
 
     private val inbox = Channel<Msg>(Channel.UNLIMITED)
+
+    /** (C4) The app is in the background: a camera turned on meanwhile waits for its return. */
+    private var inBackground = false
     private var session: Session? = null
 
     /** The current session's seq ([NO_SEQ] without one), readable off the loop: a start asks whether its call is still wanted. */
@@ -143,10 +146,13 @@ internal class CallMachine(
         data class Answer(val video: Boolean = false) : Msg
 
         /** (C4) How many video streams the stack receives now. */
-        class VideoStreams(val seq: Int, val count: Int) : Msg
+        class VideoStreams(val seq: Int, val packets: Map<Long, Long>) : Msg
 
         /** (C4) The member adds video ([on]) or drops it, in an active call. */
         data class SetVideo(val on: Boolean) : Msg
+
+        /** (C4) The app in the background, or back. */
+        data class Background(val background: Boolean) : Msg
 
         /** (C4) The member's answer to the other side's offer to add video. */
         data class AnswerVideo(val accept: Boolean) : Msg
@@ -371,6 +377,9 @@ internal class CallMachine(
         var memberChange = false
         var memberChangeCounted = false
 
+        /** Each inbound video stream's packets at the last look, by SSRC. */
+        var videoPacketsSeen: Map<Long, Long> = emptyMap()
+
         /** Since when a second inbound video stream is seen ([CallTimings.videoStreamWindow]). */
         var secondVideoSinceMs: Long? = null
 
@@ -412,6 +421,9 @@ internal class CallMachine(
 
     /** (C4) The member adds video to the call ([on]) or drops it. Dropping takes effect here at once (GC #21315). */
     fun setVideo(on: Boolean) = post(Msg.SetVideo(on))
+
+    /** (C4, the lead's ruling GC #21334) The app went to the background ([background]) or came back: the camera with it. */
+    fun appInBackground(background: Boolean) = post(Msg.Background(background))
 
     /** (C4) The member's answer to the other side's offer to add video ([CallState.Live.videoAsked]). */
     fun answerVideoOffer(accept: Boolean) = post(Msg.AnswerVideo(accept))
@@ -464,7 +476,13 @@ internal class CallMachine(
             is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed) answerIncoming(s, m.video)
             is Msg.SetVideo -> if (s != null) memberSetsVideo(s, m.on)
             is Msg.AnswerVideo -> if (s != null) memberAnswersVideo(s, m.accept)
-            is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.count)
+            is Msg.Background -> {
+                // The camera stops in the background only (not for a system dialog or the app switcher: #21334), and comes
+                // back with the member's choice; nothing is sent.
+                inBackground = m.background
+                if (s != null && s.videoOn) s.engine?.setCameraOn(!m.background)
+            }
+            is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.packets)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
             Msg.Decline -> if (s != null && s.phase == CallPhase.INCOMING) {
                 s.memberEnded = true
@@ -1325,7 +1343,7 @@ internal class CallMachine(
                 if (media.inboundAudioStreams > 1) post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
                 // (C4, the lead's note GC #21537) A second video stream likewise, once it has lasted the window (a
                 // re-added sender's new stream can overlap the old one's last packets for a moment).
-                post(Msg.VideoStreams(s.seq, media.inboundVideoStreams))
+                post(Msg.VideoStreams(s.seq, media.inboundVideoPackets))
             }
         }
     }
@@ -1812,12 +1830,18 @@ internal class CallMachine(
         if (!updatable(s) || on && !engine.video) return
         if (on) {
             if (s.videoOn && !s.dropPending) return
+            if (s.dropPending) {
+                // (The pair on #473) Before the drop is negotiated a re-add would make a third section: an ordinary
+                // failure; the member adds video again once the drop has gone through.
+                changeFailuresFlow.update { it + 1 }
+                return
+            }
             s.dropPending = false
             s.dropRetries = 0
             cancelTimer(s, TimerKind.DROP_RETRY)
             s.videoWanted = true
             // The member's own choice: the camera on again (a drop turned it off).
-            engine.setCameraOn(true)
+            engine.setCameraOn(!inBackground)
         } else {
             if (!s.videoOn && !s.videoWanted) return
             // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
@@ -1890,7 +1914,7 @@ internal class CallMachine(
         s.videoAsk = null
         cancelTimer(s, TimerKind.VIDEO_ASK)
         publish(s)
-        if (accept && !s.dropPending) engine.setCameraOn(true)
+        if (accept && !s.dropPending) engine.setCameraOn(!inBackground)
         answerUpdate(s, engine, u, at, acceptVideo = accept)
         updateWork(s)
     }
@@ -1898,8 +1922,13 @@ internal class CallMachine(
     /** No choice by exp - 5 s: answered audio ("Changing a call"); nothing turned on. */
     private fun videoAskOver(s: Session) = memberAnswersVideo(s, accept = false)
 
-    /** (GC #21537) A second inbound video stream that lasts [CallTimings.videoStreamWindow] ends the call. */
-    private fun onVideoStreams(s: Session, count: Int) {
+    /**
+     * (GC #21537, the pair on #473) A second inbound video stream receiving at the same time as another, for
+     * [CallTimings.videoStreamWindow], ends the call; a stream that ended (no new packets) does not count.
+     */
+    private fun onVideoStreams(s: Session, packets: Map<Long, Long>) {
+        val count = packets.count { (ssrc, n) -> n > (s.videoPacketsSeen[ssrc] ?: 0L) }
+        s.videoPacketsSeen = packets
         if (count <= 1) {
             s.secondVideoSinceMs = null
             return

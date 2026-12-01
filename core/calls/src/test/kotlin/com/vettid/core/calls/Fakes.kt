@@ -119,8 +119,8 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     var streams = 1
 
-    /** (C4) How many video streams the stack reports receiving. */
-    var videoStreams = 0
+    /** (C4) The video streams the stack reports, by SSRC: packets received so far. */
+    val videoPackets = mutableMapOf<Long, Long>()
 
     /** The candidate pair the stack reports: relayed, direct, or none yet (null). */
     var relayed: Boolean? = null
@@ -128,7 +128,8 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
     override suspend fun diagnostics(): MediaDiagnostics? = MediaDiagnostics(
         packetsSent = 1,
         inboundAudioStreams = streams,
-        inboundVideoStreams = videoStreams,
+        inboundVideoStreams = videoPackets.size,
+        inboundVideoPackets = videoPackets.toMap(),
         local = relayed?.let { CandidateInfo(if (it) "relay" else "host", "udp", "wifi") },
         remote = relayed?.let { CandidateInfo("host", "udp", "") },
     )

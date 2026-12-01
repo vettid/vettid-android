@@ -58,6 +58,17 @@ internal class CallCamera(
         }
     }
 
+    /** Whether the phone has a camera this call can use: without one the engine offers and takes no video. */
+    val available: Boolean by lazy { context?.let { runCatching { Camera2Enumerator(it).deviceNames.isNotEmpty() }.getOrDefault(false) } ?: false }
+
+    /**
+     * (The pair on #473) The answering device's hold until its first decrypted frame covers the camera too: the track is
+     * disabled (the stack's black frames, still encrypted) while held.
+     */
+    fun setHeld(held: Boolean) {
+        videoTrack?.setEnabled(!held)
+    }
+
     /**
      * The member's camera on (or off: black frames). Applied only when [active] (the call has a live video section with
      * this camera's track); else only kept, for the next one.

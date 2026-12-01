@@ -10456,11 +10456,9 @@ class VaultDeviceTest {
             d.handle(v.seal("call.offer", offer("audio", sdp + videoSection)))
             val mismatched = d.awaitEvent("call.offer")
             assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(mismatched, peer.pinned) } }
-            d.handle(v.seal("call.offer", offer("video", sdp + videoSection)))
-            val video = d.awaitEvent("call.offer")
-            assertThrows("not rung before part 3 (ii)", CallMessageException::class.java) {
-                runBlocking { api.callIncoming(video, peer.pinned) }
-            }
+            d.handle(v.seal("call.offer", offer("video", sdp)))
+            val noVideo = d.awaitEvent("call.offer")
+            assertThrows("video over an audio SDP", CallMessageException::class.java) { runBlocking { api.callIncoming(noVideo, peer.pinned) } }
         }
     }
 }

@@ -146,7 +146,7 @@ class WebRtcMediaEngine private constructor(
 
     override val suites: List<MediaSuite> = SUITES
     override val events: Flow<MediaEvent> = channel.receiveAsFlow()
-    override val video: Boolean get() = appContext != null && egl != null
+    override val video: Boolean get() = appContext != null && egl != null && camera.available
 
     private var connection: PeerConnection? = null
     private var source: AudioSource? = null
@@ -399,6 +399,8 @@ class WebRtcMediaEngine private constructor(
             requireVideoNotMoved(pc)
             requireAllMediaEncrypted(pc)
             if (!withVideo) liveVideo(pc)?.let(::stopVideo)
+            // The other side dropped video: the camera off here too.
+            settleVideo(pc)
             addHeldRemote(pc)
         }
         val answer = on {
@@ -461,6 +463,8 @@ class WebRtcMediaEngine private constructor(
             }
             else -> Unit // already stable: nothing to undo
         }
+        // Whatever the rollback restored: a section no longer live takes the camera with it.
+        on { settleVideo(pc) }
     }
 
     override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) =
@@ -532,7 +536,10 @@ class WebRtcMediaEngine private constructor(
 
     override fun setHeld(held: Boolean) {
         this.held = held
-        onWorker { track?.setEnabled(!wantMuted && !this.held) }
+        onWorker {
+            track?.setEnabled(!wantMuted && !this.held)
+            camera.setHeld(this.held)
+        }
     }
 
     override suspend fun diagnostics(): MediaDiagnostics? {

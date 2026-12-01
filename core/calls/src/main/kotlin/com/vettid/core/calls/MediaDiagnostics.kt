@@ -30,6 +30,8 @@ data class MediaDiagnostics(
      * nobody announced) ends the call as not encrypted, as for audio (the lead's note GC #21537).
      */
     val inboundVideoStreams: Int = 0,
+    /** (C4) Each inbound video stream's packets received so far, by its SSRC: which are still receiving. */
+    val inboundVideoPackets: Map<Long, Long> = emptyMap(),
     val sendCodec: String = "",
     val receiveCodec: String = "",
     val local: CandidateInfo? = null,
@@ -79,6 +81,9 @@ data class MediaDiagnostics(
                 packetsReceived = inbound.number("packetsReceived").toLong(),
                 inboundAudioStreams = entries.count { it.type == "inbound-rtp" && it.text("kind") == "audio" },
                 inboundVideoStreams = entries.count { it.type == "inbound-rtp" && it.text("kind") == "video" },
+                inboundVideoPackets = entries.filter { it.type == "inbound-rtp" && it.text("kind") == "video" }
+                    .mapNotNull { e -> (e.members["ssrc"] as? Number)?.toLong()?.let { it to e.number("packetsReceived").toLong() } }
+                    .toMap(),
                 sendCodec = outbound?.let { byId[it.text("codecId")] }?.text("mimeType").orEmpty(),
                 receiveCodec = inbound?.let { byId[it.text("codecId")] }?.text("mimeType").orEmpty(),
                 local = candidate("localCandidateId"),
