@@ -1908,6 +1908,11 @@ internal class CallMachine(
     private fun memberSetsVideo(s: Session, on: Boolean) {
         val engine = s.engine ?: return
         if (!updatable(s) || on && !engine.video) return
+        if (on && s.videoAsk != null) {
+            // (GC #21826 F11.1) Video tapped while the other side's ask is open: the member's yes to it.
+            memberAnswersVideo(s, accept = true)
+            return
+        }
         val changed = if (on) memberAddsVideo(s) else memberDropsVideo(s)
         if (!changed) return
         s.memberChange = true
@@ -2012,6 +2017,11 @@ internal class CallMachine(
     /** An own offer failed (rolled back): a member's change is counted once; adding video then ends, a drop stays pending. */
     private fun changeFailed(s: Session) {
         if (!s.memberChange) return
+        if (!s.dropPending && s.videoWanted == s.videoOn) {
+            // (GC #21826 F11.2) The member's wish is already met (a lost glare answered with video): not a failure.
+            changeDone(s)
+            return
+        }
         if (!s.memberChangeCounted) changeFailuresFlow.update { it + 1 }
         s.memberChangeCounted = true
         if (!s.dropPending) {
@@ -2040,8 +2050,12 @@ internal class CallMachine(
         s.videoAsk = null
         cancelTimer(s, TimerKind.VIDEO_ASK)
         publish(s)
-        // The member's tap: the camera starts with the call's video, once this answer is applied ([applyCamera]).
-        if (accept && !s.dropPending) s.cameraChoice = true
+        // The member's tap: the camera starts with the call's video, once this answer is applied ([applyCamera]); and the
+        // member now wants video, so a Voice only before the answer lands is a drop (GC #21826 F11.3).
+        if (accept && !s.dropPending) {
+            s.cameraChoice = true
+            s.videoWanted = true
+        }
         answerUpdate(s, engine, u, at, acceptVideo = accept)
         updateWork(s)
     }

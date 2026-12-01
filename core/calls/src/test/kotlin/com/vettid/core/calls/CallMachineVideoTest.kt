@@ -854,5 +854,107 @@ class CallMachineVideoTest {
         advanceTimeBy(60_000)
         assertEquals("no duplicate after the answer either", listOf("updateOffer(1, video)"), updatesSent())
     }
+
+    // --- (GC #21826) Fable's four ---
+
+    /** (A6) An audio call's caller never has video set by an answer, whatever its SDP carries. */
+    @Test
+    fun anAudioCallsAnswerNeverSetsVideo() = runTest {
+        val m = machine()
+        callerActive(m, video = false, answeredVideo = true)
+        assertFalse(live(m).video)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.declinedAsk(byTap: Boolean): FakeEngine {
+        val m = machine()
+        val engine = callerActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        if (byTap) m.answerVideoOffer(false) else advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(live(m).video)
+        return engine
+    }
+
+    /** (A8) Declining the other side's ask never turns the camera on. */
+    @Test
+    fun aDeclinedAskNeverStartsTheCamera() = runTest {
+        assertTrue(declinedAsk(byTap = true).cameraOn != true)
+    }
+
+    /** (A8) Nor does its exp - 5 s audio answer. */
+    @Test
+    fun anAskTimedOutNeverStartsTheCamera() = runTest {
+        assertTrue(declinedAsk(byTap = false).cameraOn != true)
+    }
+
+    /** (A9) An update committed while a drop is pending does not turn video back on. */
+    @Test
+    fun aCommitDuringAPendingDropKeepsVideoOff() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO)) // a restart of the video call
+        runCurrent()
+        m.setVideo(false) // the member drops while that answer is being committed
+        runCurrent()
+        commit.trySend(Unit)
+        runCurrent()
+        assertFalse("video back on after a commit during the drop", live(m).video)
+        assertTrue(engine.cameraOn != true)
+    }
+
+    /** (F11.1) Video tapped while the other side's ask is open: that is the member's yes to it, nothing dropped or sent twice. */
+    @Test
+    fun aVideoTapDuringThePeersAskAcceptsIt() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        assertFalse(live(m).videoAsked)
+        assertTrue(live(m).video)
+        advanceTimeBy(60_000)
+        assertEquals("one answer, no pointless offer", listOf("updateAnswer(1, video)"), updatesSent())
+        assertEquals(0, m.changeFailures.value)
+    }
+
+    /** (F11.3) Voice only while the accepted ask's answer is on its way: a drop once it lands. */
+    @Test
+    fun voiceOnlyWhileTheAcceptIsOutIsADrop() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.answerVideoOffer(true)
+        runCurrent()
+        m.setVideo(false)
+        runCurrent()
+        commit.trySend(Unit)
+        runCurrent()
+        assertFalse("dropped", live(m).video)
+        advanceTimeBy(5_000)
+        assertTrue("the drop's audio offer goes: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(") && it.endsWith("audio)") })
+    }
+
+    /** (F11.2) A lost glare answered with video: the owed resend failing is not "couldn't change the call", the wish is met. */
+    @Test
+    fun aResendFailingAfterTheWishIsMetIsNotCounted() = runTest {
+        val m = machine()
+        calleeActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO)) // the caller's video wins the glare
+        runCurrent()
+        assertTrue(live(m).video)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        advanceTimeBy(120_000)
+        assertTrue(live(m).video)
+        assertEquals("no failure told for a wish already met", 0, m.changeFailures.value)
+    }
 }
 
