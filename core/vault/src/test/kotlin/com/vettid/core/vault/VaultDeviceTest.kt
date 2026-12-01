@@ -10361,6 +10361,13 @@ class VaultDeviceTest {
             val now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
             d.handle(v.seal("call.update", JsonBuilder().string("exp", ts(now.plusSeconds(30))).string("now", ts(now)).build(), re = up.id, status = Inner.STATUS_OK))
             assertEquals(java.time.Duration.ofSeconds(30), offering.await().lasts)
+            // (GC #21779) This device's own update: one whose SDP does not match its media is refused, nothing deposited.
+            val video = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n"
+            val refused = assertThrows(CallMessageException::class.java) {
+                runBlocking { api.callUpdateOffer(u, 2, "audio", sdp + video, emptyList(), java.time.Duration.ofSeconds(10)) }
+            }
+            assertEquals("call: sdp", refused.message)
+            assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
 
             // The callee's answer: checked on arrival; one signed for another seq is refused.
             d.handle(v.seal("call.update", peerUpdate(peer, callId, 1, "answer", p)))
@@ -10443,18 +10450,37 @@ class VaultDeviceTest {
                 runBlocking { api.callStart("conn-1", sdp + videoSection, MediaSuite.entries, media = "audio", peerIk = peer.vault.publicKey) }
             }
             assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
-            // call.offer: refused before anything else is read, so no signature is needed to show it.
-            fun offer(media: String, body: String) = JsonBuilder().string("call_id", Ulid.new()).string("connection_id", "conn-1")
-                .string("media", media).string("sdp", body).build()
-            d.handle(v.seal("call.offer", offer("audio", sdp + videoSection)))
+            // call.offer, each fully signed (GC #21779), so that only the tie can refuse it: the matching one rings.
+            d.handle(v.seal("call.offer", v.signedOffer(peer, "audio", sdp)))
+            val call = api.callIncoming(d.awaitEvent("call.offer"), peer.pinned)
+            d.handle(v.seal("call.offer", v.signedOffer(peer, "audio", sdp + videoSection)))
             val mismatched = d.awaitEvent("call.offer")
-            assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(mismatched, peer.pinned) } }
-            d.handle(v.seal("call.offer", offer("video", sdp + videoSection)))
+            val e1 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(mismatched, peer.pinned) } }
+            assertEquals("an open video section under media audio", "call: sdp", e1.message)
+            d.handle(v.seal("call.offer", v.signedOffer(peer, "video", sdp + videoSection)))
             val video = d.awaitEvent("call.offer")
-            assertThrows("not rung before part 3 (ii)", CallMessageException::class.java) {
-                runBlocking { api.callIncoming(video, peer.pinned) }
-            }
+            val e2 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(video, peer.pinned) } }
+            assertEquals("not rung before part 3 (ii)", "call: video calls come with C4 part 3 (ii)", e2.message)
+            // This device's own answer (GC #21779): one whose SDP does not match the call's media is refused, nothing deposited.
+            val e3 = assertThrows(CallMessageException::class.java) { runBlocking { api.callAnswer(call, sdp + videoSection) } }
+            assertEquals("call: sdp", e3.message)
+            assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
         }
+    }
+
+    /** A call.offer from [peer] to this vault, fully signed (both forms) for [media] over [sdpBody], as a ringing test sends it. */
+    private fun FakeVault.signedOffer(peer: CallPeer, media: String, sdpBody: String) = run {
+        val callId = Ulid.new()
+        val ek = CallWire.newOfferKey().publicKey.bytes()
+        val parties = CallWire.Parties(peer.vault.publicKey, ik.publicKey)
+        val exp = Instant.now().plusSeconds(45).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+        val m2 = CallWire.offerMessage2(callId, media, listOf(1), parties, ek)
+        peer.vouched(
+            ice(JsonBuilder().string("call_id", callId).string("connection_id", "conn-1").string("media", media)
+                .string("sdp", CallMedia.sdpWithOffer(sdpBody, listOf(1))).base64("ek", ek).string("exp", ts(exp)), callId),
+            CallWire.shareMessage("offer", callId, media, ek),
+        ).raw("suites", "[1]").base64("device_sig2", CallWire.signShare(peer.device, m2))
+            .base64("vault_sig2", peer.vault.sign(CallWire.LABEL_VOUCH, CallWire.vouchMessage(peer.device.publicKey, m2))).build()
     }
 }
 

@@ -165,8 +165,8 @@ class WebRtcMediaEngine private constructor(
     /** Cryptors of video transceivers since stopped: kept enabled on them, and released at [close]. */
     private val oldVideoCryptors = mutableListOf<FrameCryptor>()
 
-    /** Every SSRC video has been sent under in this call, by sender id ("Nonce uniqueness of video"). */
-    private val videoSsrcs = mutableMapOf<String, Long>()
+    /** ("Nonce uniqueness of video") The video SSRCs of this call's own senders, checked on each local description. */
+    private val ssrcs = VideoSsrcs()
 
     /** Whether the call has had a video section: it is then in every later SDP ("Sections"). */
     private var videoExisted = false
@@ -210,7 +210,13 @@ class WebRtcMediaEngine private constructor(
         val created = CompletableDeferred<SessionDescription>()
         pc.createOffer(describing(created), MediaConstraints())
         created
-    }.await().also { onWorker { pendingOffer = it } }.description.let { announced(it, media(video)) }
+    }.await().also {
+        // ("Nonce uniqueness of video") Checked before it is announced or applied.
+        on {
+            ssrcs.check(it.description)
+            pendingOffer = it
+        }
+    }.description.let { announced(it, media(video)) }
 
     /** The other side's SDP as the stack gets it: without `a=ssrc` lines (rule 2 of CALL-MEDIA.md §7). */
     private fun remote(sdp: String): String = if (faults.keepRemoteSsrc) sdp else CallMedia.sdpWithoutSsrc(sdp)
@@ -244,8 +250,6 @@ class WebRtcMediaEngine private constructor(
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), offer)
             set
         }.await()
-        // The caller's first video sender: its SSRC is recorded now, against any later sender ("Nonce uniqueness of video").
-        on { checkVideoSsrc(checkNotNull(connection) { "no offer" }) }
     }
 
     override suspend fun acceptAnswer(sdp: String) = acceptAnswer(sdp, CallWire.MEDIA_AUDIO)
@@ -313,11 +317,11 @@ class WebRtcMediaEngine private constructor(
             created
         }.await()
         on {
+            ssrcs.check(answer.description) // before it is applied or announced
             val set = CompletableDeferred<Unit>()
             pc.setLocalDescription(Sdp(onSet = { set.complete(Unit) }, onError = { set.completeExceptionally(MediaException(it)) }), answer)
             set
         }.await()
-        on { checkVideoSsrc(pc) }
         return announced(answer.description, media(withVideo))
     }
 
@@ -360,8 +364,8 @@ class WebRtcMediaEngine private constructor(
             pc.createOffer(describing(created), constraints)
             created
         }.await()
+        on { ssrcs.check(offer.description) } // before it is applied or announced
         setLocal(pc, offer)
-        on { checkVideoSsrc(pc) }
         return announced(offer.description, media(video))
     }
 
@@ -407,6 +411,7 @@ class WebRtcMediaEngine private constructor(
             created
         }.await()
         on {
+            ssrcs.check(answer.description) // before it is announced (and applied at its commit)
             preparedAnswer = answer
             preparedMedia = media(withVideo)
         }
@@ -435,7 +440,6 @@ class WebRtcMediaEngine private constructor(
         setLocal(pc, answer)
         on {
             updateAdded = null
-            checkVideoSsrc(pc)
             settleVideo(pc)
         }
     }
@@ -703,26 +707,6 @@ class WebRtcMediaEngine private constructor(
     /** After a description: a video section the other side rejected turns the camera off here too. */
     private fun settleVideo(pc: PeerConnection) {
         if (videoSenderId != null && liveVideo(pc) == null) camera.stop()
-    }
-
-    /**
-     * ("Nonce uniqueness of video") A newly created video sender's SSRC differs from every SSRC video was sent under in
-     * this call; the same sender keeps its own. Otherwise the call ends as not encrypted.
-     */
-    private fun checkVideoSsrc(pc: PeerConnection) {
-        val t = liveVideo(pc) ?: return
-        val id = t.sender.id()
-        // After a local description a sender has its SSRC: none is not taken as "new" (fail closed).
-        val ssrc = t.sender.parameters.encodings.firstOrNull()?.ssrc
-        val known = videoSsrcs[id]
-        val wrong = when {
-            ssrc == null -> "a video sender without an SSRC"
-            known == null && ssrc in videoSsrcs.values -> "a video sender reuses an SSRC"
-            known != null && known != ssrc -> "a video sender changed its SSRC"
-            else -> null
-        }
-        if (wrong != null || ssrc == null) throw MediaNotEncryptedException(wrong ?: "a video sender without an SSRC")
-        videoSsrcs[id] = ssrc
     }
 
     /** VP8 first, then H.264, with the stack's repair and redundancy formats; never anything else (GC #21242). */

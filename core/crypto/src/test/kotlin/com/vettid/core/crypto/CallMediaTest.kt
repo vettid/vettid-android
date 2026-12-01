@@ -349,16 +349,30 @@ class CallMediaTest {
     /** (The pair on #473) The stack reads `port 0` with `a=bundle-only` as open: refused anywhere, matched as an attribute. */
     @Test
     fun bundleOnlyIsRefused() {
+        // On a rejected section, under media audio (each passes without it).
+        for (sdp in listOf(audio + rejected + "a=bundle-only\r\n", audio + rejected + "a=bundle-only \r\n")) {
+            CallMedia.requireSections(audio + rejected, CallWire.MEDIA_AUDIO, videoExisted = null)
+            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_AUDIO, videoExisted = null) }
+        }
+        // In an open video section and at session level, under media video (GC #21779: each passes without it).
+        CallMedia.requireSections(audio + video, CallWire.MEDIA_VIDEO, videoExisted = null)
         for (sdp in listOf(
-            audio + rejected + "a=bundle-only\r\n",
             audio + video + "a=bundle-only\r\n",
             audio.replace("t=0 0\r\n", "t=0 0\r\na=bundle-only\r\n") + video,
-            audio + rejected + "a=bundle-only \r\n",
         )) {
-            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_AUDIO, videoExisted = null) }
+            assertThrows(CryptoException.Protocol::class.java) { CallMedia.requireSections(sdp, CallWire.MEDIA_VIDEO, videoExisted = null) }
         }
         // Only the attribute itself.
         CallMedia.requireSections(audio + rejected + "a=bundle-onlyx\r\n", CallWire.MEDIA_AUDIO, videoExisted = true)
+    }
+
+    /** (GC #21779) `port 00` is not `port 0`: the stack opens it, so under media audio it is refused. */
+    @Test
+    fun portDoubleZeroIsNotRejected() {
+        CallMedia.requireSections(audio + video.replace("m=video 9", "m=video 0"), CallWire.MEDIA_AUDIO, videoExisted = true)
+        assertThrows(CryptoException.Protocol::class.java) {
+            CallMedia.requireSections(audio + video.replace("m=video 9", "m=video 00"), CallWire.MEDIA_AUDIO, videoExisted = true)
+        }
     }
 
     /** A second section that is audio, or a data channel, is refused whatever the media. */
