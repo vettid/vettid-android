@@ -23,6 +23,7 @@ import java.time.Duration
  * network, one open offer at a time, the caller winning a glare, `busy` and a stale `seq`, the offerer's rollback at
  * its window's end, and the answerer setting its answer only after its vault's `{}`.
  */
+@Suppress("LargeClass") // One class: every test shares the fakes and the helpers below.
 @OptIn(ExperimentalCoroutinesApi::class)
 class CallMachineUpdateTest {
     private val signalling = FakeSignalling()
@@ -433,17 +434,19 @@ class CallMachineUpdateTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
         runCurrent()
         assertTrue(engine.calls.contains("rollbackUpdate"))
-        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+        // (C4) An engine without video answers the video offer audio (its section rejected), then its owed change goes.
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
     @Test
-    fun videoIsNotTakenUpBeforeTheMediaPart() = runTest {
+    fun anEngineWithoutVideoAnswersVideoAudio() = runTest {
         val m = machine()
         val engine = calleeActive(m)
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
         runCurrent()
-        assertEquals(emptyList<String>(), updatesSent())
-        assertFalse(engine.calls.contains("prepareUpdateAnswer"))
+        // ("Media in an update") No video here: answered audio, its section rejected; nothing is asked of the member.
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        assertTrue(engine.calls.contains("prepareUpdateAnswer"))
 
         // A video answer to this device's audio offer is not used.
         m.networkChanged()
@@ -693,7 +696,8 @@ class CallMachineUpdateTest {
         val four = listOf(e.sendKey!!, e.receiveKey!!, e.sendVideoKey!!, e.receiveVideoKey!!)
         assertEquals(4, four.map { it.toList() }.toSet().size)
         assertEquals("one hand-over", 1, e.calls.count { it == "setKeys" })
-        assertTrue("wiped after", listOf(handed.send, handed.receive, handed.sendVideo!!, handed.receiveVideo!!).all { k -> k.all { it == 0.toByte() } })
+        val wiped = listOf(handed.send, handed.receive, handed.sendVideo!!, handed.receiveVideo!!).all { k -> k.all { it == 0.toByte() } }
+        assertTrue("wiped after", wiped)
     }
 
     /** (GC #21468) The machine's form 2 is the answer's: a call placed in form 2 and answered in form 1 is not updated. */

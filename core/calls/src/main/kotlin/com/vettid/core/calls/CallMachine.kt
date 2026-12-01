@@ -1756,6 +1756,7 @@ internal class CallMachine(
      */
     val changeFailures: StateFlow<Int> = changeFailuresFlow.asStateFlow()
 
+    @Suppress("ReturnCount") // no engine, not updatable, nothing to change
     private fun memberSetsVideo(s: Session, on: Boolean) {
         val engine = s.engine ?: return
         if (!updatable(s) || on && !engine.video) return

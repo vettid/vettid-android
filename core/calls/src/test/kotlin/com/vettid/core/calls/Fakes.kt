@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import java.time.Instant
 
 const val CALL_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T50"
+
+/** (C4) An open video section, as an SDP with video carries it. */
+const val VIDEO_SECTION = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n"
 const val GLARE_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T4Z"
 const val OTHER_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T4Y"
 val T0: Instant = Instant.parse("2026-10-12T10:00:00Z")
@@ -116,12 +119,16 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     var streams = 1
 
+    /** (C4) How many video streams the stack reports receiving. */
+    var videoStreams = 0
+
     /** The candidate pair the stack reports: relayed, direct, or none yet (null). */
     var relayed: Boolean? = null
 
     override suspend fun diagnostics(): MediaDiagnostics? = MediaDiagnostics(
         packetsSent = 1,
         inboundAudioStreams = streams,
+        inboundVideoStreams = videoStreams,
         local = relayed?.let { CandidateInfo(if (it) "relay" else "host", "udp", "wifi") },
         remote = relayed?.let { CandidateInfo("host", "udp", "") },
     )
@@ -138,6 +145,53 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     /** What preparing an update answer does (throw: an offer that cannot be answered). */
     var onPrepareUpdateAnswer: () -> Unit = {}
+
+    // (C4) Video: off unless the test turns it on. What was asked of video is recorded apart from [calls].
+
+    /** Whether this engine has video. */
+    var videoCapable = false
+    override val video: Boolean get() = videoCapable
+
+    /** The video asked for, in order: "offer", "answer(accept)", "answer(decline)", "update(video)", "update(audio)". */
+    val videoCalls = mutableListOf<String>()
+
+    /** The member's camera, as last set. */
+    var cameraOn: Boolean? = null
+
+    override suspend fun createOffer(suite: MediaSuite, video: Boolean): String {
+        if (video) videoCalls += "offer"
+        val sdp = createOffer(suite)
+        return if (video) sdp + VIDEO_SECTION else sdp
+    }
+
+    override suspend fun acceptOffer(
+        sdp: String,
+        servers: List<CallWire.IceServer>,
+        suite: MediaSuite,
+        offerMedia: String,
+        acceptVideo: Boolean,
+    ): String {
+        if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        return acceptOffer(sdp, servers, suite)
+    }
+
+    override suspend fun acceptAnswer(sdp: String, offerMedia: String) = acceptAnswer(sdp)
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
+        videoCalls += if (video) "update(video)" else "update(audio)"
+        return createUpdateOffer(iceRestart)
+    }
+
+    override suspend fun acceptUpdateAnswer(sdp: String, media: String) = acceptUpdateAnswer(sdp)
+
+    override suspend fun prepareUpdateAnswer(sdp: String, offerMedia: String, acceptVideo: Boolean): String {
+        if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        return prepareUpdateAnswer(sdp)
+    }
+
+    override fun setCameraOn(on: Boolean) {
+        cameraOn = on
+    }
 
     override suspend fun createUpdateOffer(iceRestart: Boolean): String {
         calls += "updateOffer(restart=$iceRestart)"
