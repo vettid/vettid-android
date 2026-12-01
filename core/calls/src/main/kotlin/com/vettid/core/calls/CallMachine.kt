@@ -1053,6 +1053,8 @@ internal class CallMachine(
         s.answeredAtMs = elapsedMs()
         s.keysSet = true
         s.keys = e.keys
+        // (GC #21468) The call is in form 2 as its answer is: the one source the signalling's updates use too.
+        s.formTwo = e.formTwo
         // The keys first, then the answer: no frame is ever sent or played without them.
         s.lane.trySend {
             handKeys(engine, e.keys)

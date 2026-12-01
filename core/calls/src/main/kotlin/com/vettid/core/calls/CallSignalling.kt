@@ -74,7 +74,8 @@ sealed interface SignalEvent {
     data class Ringing(val callId: String) : SignalEvent
 
     /** The callee answered: its SDP and this call's keys. */
-    class Answer(val callId: String, val sdp: String, val keys: MediaKeys) : SignalEvent
+    /** [formTwo]: (C4, the lead's note GC #21468) the answer was in form 2, so the call can be updated. */
+    class Answer(val callId: String, val sdp: String, val keys: MediaKeys, val formTwo: Boolean = false) : SignalEvent
 
     /** An answer arrived that does not verify: the call must not go on. */
     data class AnswerRejected(val callId: String) : SignalEvent

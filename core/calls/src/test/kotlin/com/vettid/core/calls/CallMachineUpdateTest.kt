@@ -40,7 +40,7 @@ class CallMachineUpdateTest {
         signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), formTwo) }
         m.call("conn-1")
         runCurrent()
-        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys()))
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = formTwo))
         runCurrent()
         val engine = engines.last
         engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
@@ -522,7 +522,7 @@ class CallMachineUpdateTest {
             signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
             m.call("conn-1")
             runCurrent()
-            signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys()))
+            signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
             runCurrent()
             engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
             runCurrent()
@@ -693,6 +693,22 @@ class CallMachineUpdateTest {
         assertEquals(4, four.map { it.toList() }.toSet().size)
         assertEquals("one hand-over", 1, e.calls.count { it == "setKeys" })
         assertTrue("wiped after", listOf(handed.send, handed.receive, handed.sendVideo!!, handed.receiveVideo!!).all { k -> k.all { it == 0.toByte() } })
+    }
+
+    /** (GC #21468) The machine's form 2 is the answer's: a call placed in form 2 and answered in form 1 is not updated. */
+    @Test
+    fun theFormIsTheAnswers() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = false))
+        runCurrent()
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
     }
 }
 

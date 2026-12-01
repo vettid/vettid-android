@@ -186,7 +186,7 @@ internal class VaultCallSignalling(
         return try {
             val accepted = gateway.accept(call, e.message, identity(call.connectionId))
             accepted.updates?.let { u -> synchronized(lock) { keepUpdatable(u, call.connectionId) } }
-            SignalEvent.Answer(accepted.callId, accepted.sdp, handOver(accepted.keys))
+            SignalEvent.Answer(accepted.callId, accepted.sdp, handOver(accepted.keys), formTwo = accepted.updates != null)
         } catch (x: CancellationException) {
             throw x
         } catch (@Suppress("TooGenericExceptionCaught") x: Exception) {
