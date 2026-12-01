@@ -169,6 +169,7 @@ internal class VaultCallSignalling(
         }
         return SignalEvent.Offer(
             call.callId, call.connectionId, call.sdp, call.exp, call.ringFor, call.ice.servers, call.negotiated.chosen, call.formTwo,
+            call.media,
         )
     }
 

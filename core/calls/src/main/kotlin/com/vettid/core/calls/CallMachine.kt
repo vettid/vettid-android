@@ -1,5 +1,6 @@
 package com.vettid.core.calls
 
+import com.vettid.core.crypto.call.CallMedia
 import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.vault.CallCandidate
 import com.vettid.core.vault.CallLimits
@@ -138,8 +139,17 @@ internal class CallMachine(
     private val endedOtherEnds = HashMap<String, SignalEvent.End>()
 
     private sealed interface Msg {
-        data class Call(val connectionId: String) : Msg
-        data object Answer : Msg
+        data class Call(val connectionId: String, val video: Boolean = false) : Msg
+        data class Answer(val video: Boolean = false) : Msg
+
+        /** (C4) How many video streams the stack receives now. */
+        class VideoStreams(val seq: Int, val count: Int) : Msg
+
+        /** (C4) The member adds video ([on]) or drops it, in an active call. */
+        data class SetVideo(val on: Boolean) : Msg
+
+        /** (C4) The member's answer to the other side's offer to add video. */
+        data class AnswerVideo(val accept: Boolean) : Msg
         data object Decline : Msg
         data object StopRinging : Msg
         data class HangUp(val reason: CallEnd) : Msg
@@ -202,6 +212,7 @@ internal class CallMachine(
 
     private enum class TimerKind {
         RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY, UPDATE_ANSWER_WINDOW,
+        MAX_CALL, VIDEO_ASK,
     }
 
     /** One call's working state. Touched only by the loop, except [lane], which is a queue. */
@@ -319,6 +330,43 @@ internal class CallMachine(
         /** An update is owed once the one in flight is done (a network change during another update, a glare lost). */
         var updateOwed = false
 
+        // (C4) Video.
+
+        /** The call's signed `media` at its start. */
+        var media: String = CallWire.MEDIA_AUDIO
+
+        /** The call carries video now. */
+        var videoOn = false
+
+        /** The member wants video (an update offers it unless a drop is pending). */
+        var videoWanted = false
+
+        /**
+         * (GC #21315, #21537 item 1) The member dropped video: it took effect here at once; every offer carries `audio`
+         * until one is answered and applied, and an offer to add video is answered `audio` without asking meanwhile.
+         */
+        var dropPending = false
+
+        /** The next own offer restarts ICE (a change of network). */
+        var restartIce = false
+
+        /** The `media` of this device's answer under way. */
+        var answerMedia: String = CallWire.MEDIA_AUDIO
+
+        /** The own offer's `media`, and its answer's. */
+        var ownUpdateMedia: String = CallWire.MEDIA_AUDIO
+        var ownAnswerMedia: String = CallWire.MEDIA_AUDIO
+
+        /** The other side's offer to add video, waiting for the member's choice (with when it came). */
+        var videoAsk: Pair<ReceivedUpdate, Long>? = null
+
+        /** (GC #21537 item 8) A change the member asked for is under way; counted once ([memberChangeCounted]) if it fails. */
+        var memberChange = false
+        var memberChangeCounted = false
+
+        /** Since when a second inbound video stream is seen ([CallTimings.videoStreamWindow]). */
+        var secondVideoSinceMs: Long? = null
+
         /**
          * The other side's offer not yet answered, with when it came ([elapsedMs]): it waits for what is in hand (see
          * [servePeerOffer]) and goes only when answered or when its window is over.
@@ -350,10 +398,16 @@ internal class CallMachine(
     private val closed: Boolean get() = !vaultOpen()
 
     /** Calls [connectionId]. Ignored while a call is live, and while the vault is locking or locked ([closed]). */
-    fun call(connectionId: String) = post(Msg.Call(connectionId))
+    fun call(connectionId: String, video: Boolean = false) = post(Msg.Call(connectionId, video))
 
     /** Answers the ringing call. */
-    fun answer() = post(Msg.Answer)
+    fun answer(withVideo: Boolean = false) = post(Msg.Answer(withVideo))
+
+    /** (C4) The member adds video to the call ([on]) or drops it. Dropping takes effect here at once (GC #21315). */
+    fun setVideo(on: Boolean) = post(Msg.SetVideo(on))
+
+    /** (C4) The member's answer to the other side's offer to add video ([CallState.Live.videoAsked]). */
+    fun answerVideoOffer(accept: Boolean) = post(Msg.AnswerVideo(accept))
 
     /** Declines the ringing call. */
     fun decline() = post(Msg.Decline)
@@ -397,10 +451,13 @@ internal class CallMachine(
     private fun handle(m: Msg) {
         val s = session
         when (m) {
-            is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId)
+            is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId, m.video)
             // Not answered while the vault is not open: the lock's hang-up behind this (the hook's, or the one the
             // controller posts at every close, a lock an unlock overtook included) declines the call.
-            Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed) answerIncoming(s)
+            is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed) answerIncoming(s, m.video)
+            is Msg.SetVideo -> if (s != null) memberSetsVideo(s, m.on)
+            is Msg.AnswerVideo -> if (s != null) memberAnswersVideo(s, m.accept)
+            is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.count)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
             Msg.Decline -> if (s != null && s.phase == CallPhase.INCOMING) {
                 s.memberEnded = true
@@ -533,7 +590,7 @@ internal class CallMachine(
     }
 
     @Suppress("ReturnCount")
-    private fun startOutgoing(connectionId: String) {
+    private fun startOutgoing(connectionId: String, video: Boolean = false) {
         val s = newSession(connectionId, CallDirection.OUTGOING)
         publish(s)
         if (!openEngine(s)) return
@@ -545,8 +602,13 @@ internal class CallMachine(
             finish(s, CallEnd.NOT_ENCRYPTED, null)
             return
         }
+        // (C4) A video call only from an engine that has video; its camera is the member's own choice (this call).
+        val withVideo = video && engine.video
+        s.media = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
+        s.videoOn = withVideo
+        s.videoWanted = withVideo
         s.lane.trySend {
-            val sdp = engine.createOffer(offered.first())
+            val sdp = engine.createOffer(offered.first(), withVideo)
             // The loop decides whether `call.start` goes: not for a call ended while its offer was made (a hang-up, a lock).
             post(Msg.Offered(s.seq, connectionId, sdp, offered))
         }
@@ -686,7 +748,7 @@ internal class CallMachine(
     }
 
     @Suppress("ReturnCount")
-    private fun answerIncoming(s: Session) {
+    private fun answerIncoming(s: Session, withVideo: Boolean = false) {
         val offer = s.offer ?: return
         cancelTimer(s, TimerKind.RING_IN)
         s.phase = CallPhase.CONNECTING
@@ -706,10 +768,15 @@ internal class CallMachine(
             engine.setHeld(true)
             publish(s) // the screen shows the wait from the answer on
         }
+        // (C4) A video call is answered with video only by the member's choice and an engine that has video.
+        s.media = offer.media
+        s.videoOn = offer.media == CallWire.MEDIA_VIDEO && withVideo && engine.video
+        s.videoWanted = s.videoOn
+        timer(s, TimerKind.MAX_CALL, timings.maxCall)
         // The callee gathers no address before the member answers (CALLS-PLAN §2 step 6).
         s.lane.trySend {
             // The cryptors are made for the suite chosen when the offer was checked, the one the keys will be for.
-            val sdp = engine.acceptOffer(offer.sdp, offer.servers, offer.suite)
+            val sdp = engine.acceptOffer(offer.sdp, offer.servers, offer.suite, offer.media, s.videoOn)
             post(Msg.Gathering(s.seq))
             // Not cancellable between the answer's return and the keys' hand-over: a hang-up at that instant must
             // not leave the keys with nobody to wipe them.
@@ -1055,13 +1122,18 @@ internal class CallMachine(
         s.keys = e.keys
         // (GC #21468) The call is in form 2 as its answer is: the one source the signalling's updates use too.
         s.formTwo = e.formTwo
+        // (C4) A video call answered without video is a voice call: no one-way video.
+        s.videoOn = s.media == CallWire.MEDIA_VIDEO && CallMedia.mediaOf(e.sdp) == CallWire.MEDIA_VIDEO
+        s.videoWanted = s.videoOn
         // The keys first, then the answer: no frame is ever sent or played without them.
         s.lane.trySend {
             handKeys(engine, e.keys)
-            engine.acceptAnswer(e.sdp)
+            engine.acceptAnswer(e.sdp, s.media)
         }
         applyRemote(s)
         timer(s, TimerKind.CONNECT, timings.connect)
+        // ("Nonce uniqueness of video") Every call ends 12 hours after its answer.
+        timer(s, TimerKind.MAX_CALL, timings.maxCall)
         startDiagnostics(s)
         publish(s)
     }
@@ -1176,8 +1248,11 @@ internal class CallMachine(
             TimerKind.ICE_FLUSH -> flush(s)
             TimerKind.NET_SETTLE -> {
                 s.updateOwed = true
+                s.restartIce = true
                 updateWork(s)
             }
+            TimerKind.MAX_CALL -> hangUp(s, CallEnd.HUNG_UP)
+            TimerKind.VIDEO_ASK -> videoAskOver(s)
             // The change refused busy goes again, unless it went meanwhile. Its entry goes first, so that the change
             // is not held back by its own timer.
             TimerKind.UPDATE_RETRY -> {
@@ -1237,6 +1312,9 @@ internal class CallMachine(
                 // A second audio stream is RTP on an SSRC nobody announced, in the one section the call has: its
                 // frames go through the same decryption and are dropped, and the call does not go on beside it.
                 if (media.inboundAudioStreams > 1) post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
+                // (C4, the lead's note GC #21537) A second video stream likewise, once it has lasted the window (a
+                // re-added sender's new stream can overlap the old one's last packets for a moment).
+                post(Msg.VideoStreams(s.seq, media.inboundVideoStreams))
             }
         }
     }
@@ -1278,9 +1356,15 @@ internal class CallMachine(
         s.ownUpdate = seq
         s.ownUpdateOpen = false
         s.ownUpdateAnswered = false
+        // (C4) Video while the member wants it, never while a drop is pending (GC #21315); an ICE restart after a change of
+        // network only.
+        val video = s.videoWanted && !s.dropPending
+        s.ownUpdateMedia = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
+        val restart = s.restartIce
+        s.restartIce = false
         s.lane.trySend {
             val made = try {
-                Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(iceRestart = true))
+                Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(restart, video))
             } catch (e: CancellationException) {
                 throw e
             } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
@@ -1292,7 +1376,8 @@ internal class CallMachine(
 
     /** An offer of this device's own, an answer, the other side's offer waiting, or a `busy` retry pending. */
     private fun updateInHand(s: Session): Boolean =
-        s.ownUpdate != null || s.answeringUpdate != null || s.peerOffer != null || TimerKind.UPDATE_RETRY in s.timers
+        s.ownUpdate != null || s.answeringUpdate != null || s.peerOffer != null || s.videoAsk != null ||
+            TimerKind.UPDATE_RETRY in s.timers
 
     /**
      * After every step of an update: the other side's pending offer is served first ([servePeerOffer]), then a change
@@ -1361,7 +1446,7 @@ internal class CallMachine(
         }
         s.launch {
             val sent = try {
-                Msg.UpdateSent(s.seq, m.update, signalling.updateOffer(callId, m.update, CallWire.MEDIA_AUDIO, sdp), null)
+                Msg.UpdateSent(s.seq, m.update, signalling.updateOffer(callId, m.update, s.ownUpdateMedia, sdp), null)
             } catch (e: CancellationException) {
                 throw e
             } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
@@ -1429,6 +1514,7 @@ internal class CallMachine(
      */
     private fun rollBackOwn(s: Session) {
         val seq = s.ownUpdate ?: return
+        changeFailed(s)
         // Candidates gathered for an offer the other side never saw are of no use.
         if (!s.ownUpdateOpen) s.pendingLocal.clear()
         if (s.ownUpdateAnswered) s.updateOwed = true
@@ -1481,16 +1567,17 @@ internal class CallMachine(
                     s.ownUpdateOpen = true
                     ownOfferAccepted(s, u.seq)
                 }
-                if (u.media == CallWire.MEDIA_VIDEO) {
+                if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
                     // A video answer to this audio offer is not used: rolled back (the other side applied it, so a
                     // restoring offer follows), the call as it was.
                     rollBackOwn(s)
                     updateWork(s)
                     return
                 }
+                s.ownAnswerMedia = u.media
                 s.lane.trySend {
                     val ok = try {
-                        engine.acceptUpdateAnswer(u.sdp)
+                        engine.acceptUpdateAnswer(u.sdp, u.media)
                         true
                     } catch (e: CancellationException) {
                         throw e
@@ -1519,19 +1606,29 @@ internal class CallMachine(
      * `{}` asks for a restoring offer.
      */
     @Suppress("ReturnCount") // video, no window, a window already over
-    private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate, receivedAtMs: Long) {
-        // Video comes with C4's media part: an offer that adds video is not answered here yet (the offerer rolls back
-        // at its window's end; the camera never turns on by itself).
-        if (u.media == CallWire.MEDIA_VIDEO) return
+    private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate, receivedAtMs: Long, acceptVideo: Boolean? = null) {
+        // (C4) An offer with video: answered `audio` without asking while a drop is pending (GC #21315) or with no video
+        // here; with video, without asking, while the call has video (an ICE restart); else the member chooses first:
+        // the camera never turns on by itself.
+        val withVideo = when {
+            u.media != CallWire.MEDIA_VIDEO || s.dropPending || !engine.video -> false
+            acceptVideo != null -> acceptVideo
+            s.videoOn -> true
+            else -> {
+                askVideo(s, u, receivedAtMs)
+                return
+            }
+        }
         val window = u.window ?: return
         val left = window.lasts.minusMillis(elapsedMs() - receivedAtMs)
         if (left.isNegative || left.isZero) return
         s.answeringUpdate = u.seq
         s.answerExpired = null
+        s.answerMedia = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
         timer(s, TimerKind.UPDATE_ANSWER_WINDOW, left)
         s.lane.trySend {
             val sdp = try {
-                engine.prepareUpdateAnswer(u.sdp)
+                engine.prepareUpdateAnswer(u.sdp, u.media, withVideo)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: MediaNotEncryptedException) {
@@ -1557,7 +1654,7 @@ internal class CallMachine(
         }
         s.launch {
             val ok = try {
-                signalling.updateAnswer(callId, m.update, CallWire.MEDIA_AUDIO, sdp, m.window)
+                signalling.updateAnswer(callId, m.update, s.answerMedia, sdp, m.window)
                 true
             } catch (e: CancellationException) {
                 throw e
@@ -1611,6 +1708,12 @@ internal class CallMachine(
     private fun onUpdateCommitted(s: Session, m: Msg.UpdateCommitted) {
         if (s.answeringUpdate != m.update) return
         if (!m.ok) s.updateOwed = true
+        // (C4) The call carries what this answer said.
+        if (m.ok) {
+            s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO
+            s.videoWanted = s.videoOn
+            publish(s)
+        }
         updateAnswerDone(s)
     }
 
@@ -1633,13 +1736,106 @@ internal class CallMachine(
         s.ownUpdate = null
         s.ownUpdateOpen = false
         s.ownUpdateAnswered = false
+        // (C4) The call now carries what both said: video only if both did. An audio offer answered and applied ends a
+        // pending drop (GC #21537 item 1); the member's change, if any, is done.
+        s.videoOn = s.ownUpdateMedia == CallWire.MEDIA_VIDEO && s.ownAnswerMedia == CallWire.MEDIA_VIDEO
+        if (s.ownUpdateMedia == CallWire.MEDIA_AUDIO) s.dropPending = false
+        if (!s.videoOn && !s.dropPending) s.videoWanted = false
+        changeDone(s)
+        publish(s)
         updateWork(s)
+    }
+
+    // --- (C4) video: the member's changes, the other side's offers to add video, the streams ---
+
+    private val changeFailuresFlow = MutableStateFlow(0)
+
+    /**
+     * (GC #21537 item 8) Changes the member asked for (adding or dropping video) that did not go through, counted once
+     * each (a drop's retries once): part 4's "Couldn't change the call. It's still going."
+     */
+    val changeFailures: StateFlow<Int> = changeFailuresFlow.asStateFlow()
+
+    private fun memberSetsVideo(s: Session, on: Boolean) {
+        val engine = s.engine ?: return
+        if (!updatable(s) || on && !engine.video) return
+        if (on) {
+            if (s.videoOn && !s.dropPending) return
+            s.dropPending = false
+            s.videoWanted = true
+        } else {
+            if (!s.videoOn && !s.videoWanted) return
+            // (GC #21315) It takes effect here at once: the camera off; the section stops with the offer.
+            s.dropPending = true
+            s.videoWanted = false
+            s.videoOn = false
+            engine.setCameraOn(false)
+            publish(s)
+        }
+        s.memberChange = true
+        s.memberChangeCounted = false
+        s.updateOwed = true
+        updateWork(s)
+    }
+
+    /** The member's change went through. */
+    private fun changeDone(s: Session) {
+        s.memberChange = false
+    }
+
+    /** An own offer failed (rolled back): a member's change is counted once; adding video then ends, a drop stays pending. */
+    private fun changeFailed(s: Session) {
+        if (!s.memberChange) return
+        if (!s.memberChangeCounted) changeFailuresFlow.update { it + 1 }
+        s.memberChangeCounted = true
+        if (!s.dropPending) {
+            s.memberChange = false
+            s.videoWanted = s.videoOn
+        }
+    }
+
+    /** The other side offers to add video: the member is asked, within the offer's window. */
+    private fun askVideo(s: Session, u: ReceivedUpdate, receivedAtMs: Long) {
+        val left = (u.window ?: return).lasts.minusMillis(elapsedMs() - receivedAtMs)
+        if (left.isNegative || left.isZero) return
+        s.videoAsk = u to receivedAtMs
+        timer(s, TimerKind.VIDEO_ASK, left)
+        publish(s)
+    }
+
+    private fun memberAnswersVideo(s: Session, accept: Boolean) {
+        val (u, at) = s.videoAsk ?: return
+        val engine = s.engine ?: return
+        s.videoAsk = null
+        cancelTimer(s, TimerKind.VIDEO_ASK)
+        publish(s)
+        answerUpdate(s, engine, u, at, acceptVideo = accept)
+        updateWork(s)
+    }
+
+    /** No choice by the offer's window: it is let go unanswered (the offerer rolls back); nothing turned on. */
+    private fun videoAskOver(s: Session) {
+        if (s.videoAsk == null) return
+        s.videoAsk = null
+        publish(s)
+        peerOfferHandled(s)
+        updateWork(s)
+    }
+
+    /** (GC #21537) A second inbound video stream that lasts [CallTimings.videoStreamWindow] ends the call. */
+    private fun onVideoStreams(s: Session, count: Int) {
+        if (count <= 1) {
+            s.secondVideoSinceMs = null
+            return
+        }
+        val since = s.secondVideoSinceMs ?: elapsedMs().also { s.secondVideoSinceMs = it }
+        if (elapsedMs() - since >= timings.videoStreamWindow.toMillis()) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
     }
 
     private fun publish(s: Session) {
         stateFlow.value = CallState.Live(
             s.connectionId, s.direction, s.phase, s.callId, s.muted, s.activeSince, s.reconnecting, s.keysSet, s.formTwo,
-            s.heldForDecrypt,
+            s.heldForDecrypt, video = s.videoOn, videoAsked = s.videoAsk != null,
         )
     }
 

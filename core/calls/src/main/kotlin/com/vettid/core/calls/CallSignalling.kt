@@ -65,6 +65,8 @@ sealed interface SignalEvent {
         val suite: MediaSuite,
         /** (C2) The offer carried form 2, so this device answers in form 2 (and holds its media until a frame decrypts). */
         val formTwo: Boolean = false,
+        /** (C4) The offer's signed `media`: a video call may be answered with or without video (the member's choice). */
+        val media: String = CallWire.MEDIA_AUDIO,
     ) : SignalEvent {
         /** No SDP (it holds addresses) and no server credentials. */
         override fun toString(): String = "Offer($callId)"
