@@ -6,11 +6,14 @@ import org.junit.Test
 
 /** ("Nonce uniqueness of video") A new video sender never reuses an SSRC of the call; the current one keeps its own. */
 class VideoSsrcsTest {
-    private val audio = "v=0\r\ns=-\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=ssrc:1 cname:x\r\n"
+    private val audio = "v=0\r\ns=-\r\n" +
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=ssrc:1 cname:x\r\n"
 
     private fun video(mid: String, ssrc: Long, rtx: Long? = null, port: String = "9"): String =
         audio + "m=video $port UDP/TLS/RTP/SAVPF 96 97\r\na=mid:$mid\r\n" +
-            (rtx?.let { "a=ssrc-group:FID $ssrc $it\r\n" } ?: "") + "a=ssrc:$ssrc cname:x\r\n" + (rtx?.let { "a=ssrc:$it cname:x\r\n" } ?: "")
+            (rtx?.let { "a=ssrc-group:FID $ssrc $it\r\n" } ?: "") +
+            "a=ssrc:$ssrc cname:x\r\n" +
+            (rtx?.let { "a=ssrc:$it cname:x\r\n" } ?: "")
 
     @Test
     fun theSameSenderKeepsItsSsrcAndANewOneGetsANewSsrc() {

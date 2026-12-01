@@ -21,13 +21,18 @@ internal class VideoSsrcs {
             current = null // no video sent now: the next sender is a new one
             return
         }
-        val mid = attr(section, "mid") ?: throw MediaNotEncryptedException("a video section without a mid")
-        val ssrc = primarySsrc(section) ?: throw MediaNotEncryptedException("a video sender without an SSRC")
+        val mid = attr(section, "mid")
+        val ssrc = primarySsrc(section)
         val now = current
-        when {
-            now != null && now.first == mid && now.second != ssrc -> throw MediaNotEncryptedException("a video sender changed its SSRC")
-            (now == null || now.first != mid) && ssrc in used -> throw MediaNotEncryptedException("a video sender reuses an SSRC")
+        val sameSender = now != null && now.first == mid
+        val wrong = when {
+            mid == null -> "a video section without a mid"
+            ssrc == null -> "a video sender without an SSRC"
+            sameSender && now?.second != ssrc -> "a video sender changed its SSRC"
+            !sameSender && ssrc in used -> "a video sender reuses an SSRC"
+            else -> null
         }
+        if (wrong != null || mid == null || ssrc == null) throw MediaNotEncryptedException(wrong ?: "a video sender without an SSRC")
         used += ssrc
         current = mid to ssrc
     }
