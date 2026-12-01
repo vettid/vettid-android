@@ -200,7 +200,9 @@ internal class CallMachine(
         class UpdateAnswered(val seq: Int, val update: Int, val ok: Boolean) : Msg
     }
 
-    private enum class TimerKind { RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY, UPDATE_ANSWER_WINDOW }
+    private enum class TimerKind {
+        RING_OUT, RING_IN, GATHER, CONNECT, DECRYPT, ICE_FLUSH, NET_SETTLE, UPDATE_ROLLBACK, UPDATE_RETRY, UPDATE_ANSWER_WINDOW,
+    }
 
     /** One call's working state. Touched only by the loop, except [lane], which is a queue. */
     private class Session(
@@ -1280,6 +1282,7 @@ internal class CallMachine(
         }
     }
 
+    @Suppress("CyclomaticComplexMethod") // the vault's answers, one branch each
     private fun onUpdateSent(s: Session, m: Msg.UpdateSent) {
         if (s.ownUpdate != m.update) return
         val window = m.window
@@ -1417,6 +1420,7 @@ internal class CallMachine(
      * by the offer's window (counted from receipt) it is rolled back, and the one resend that follows decides: a late
      * `{}` asks for a restoring offer.
      */
+    @Suppress("ReturnCount") // video, no window, a window already over
     private fun answerUpdate(s: Session, engine: MediaEngine, u: ReceivedUpdate, receivedAtMs: Long) {
         // Video comes with C4's media part: an offer that adds video is not answered here yet (the offerer rolls back
         // at its window's end; the camera never turns on by itself).

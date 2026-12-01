@@ -22,7 +22,7 @@ internal object IceUfrags {
 
     /** Candidates kept for a remote description not applied yet. Not thread-safe: the engine's worker uses it. */
     class Held {
-        private val held = ArrayDeque<CallCandidate>()
+        private val kept = ArrayDeque<CallCandidate>()
 
         /**
          * Of [candidates], those to add now against a remote description with [remote] ufrags: a candidate naming no
@@ -34,21 +34,21 @@ internal object IceUfrags {
                 if (u == null || u in remote) {
                     true
                 } else {
-                    held.addLast(c)
-                    while (held.size > MAX_HELD) held.removeFirst()
+                    kept.addLast(c)
+                    while (kept.size > MAX_HELD) kept.removeFirst()
                     false
                 }
             }
 
         /** After a new remote description: the kept candidates that now match it (removed from the kept ones). */
         fun release(remote: Set<String>): List<CallCandidate> {
-            val now = held.filter { c -> ofCandidate(c.candidate)?.let { it in remote } == true }
-            held.removeAll(now.toSet())
+            val now = kept.filter { c -> ofCandidate(c.candidate)?.let { it in remote } == true }
+            kept.removeAll(now.toSet())
             return now
         }
 
-        fun clear() = held.clear()
+        fun clear() = kept.clear()
 
-        val size: Int get() = held.size
+        val size: Int get() = kept.size
     }
 }

@@ -289,12 +289,17 @@ class CallMachineUpdateTest {
     fun aHighestThatRaisesNothingIsNotTriedAgain() = runTest {
         val m = machine()
         callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        // seq 2 refused with a `highest` this device has reached already: not tried again (no loop).
         signalling.updateOfferResult = {
-            throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 0) })
+            throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 1) })
         }
         m.networkChanged()
         advanceTimeBy(60_000)
-        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
     @Test
