@@ -440,6 +440,7 @@ class CallMachineVideoTest {
         runCurrent()
         advanceTimeBy(30_001 * 10)
         assertEquals("the first and five more", 6, updatesSent().size)
+        assertEquals("one failed drop counts once, whatever its retries", 1, m.changeFailures.value)
     }
 
     /** (The lead's ruling on #474) A re-add while the drop's audio offer is out goes once it is applied. */
@@ -538,5 +539,53 @@ class CallMachineVideoTest {
         runCurrent()
         assertEquals(true, engine.cameraOn)
     }
-}
 
+    /** (Mutant S03) A second stream for 2 s, gone, then back for 2 s: the window starts again, the call goes on. */
+    @Test
+    fun aSecondStreamsWindowStartsAgainWhenItEnds() = runTest {
+        val m = machine(CallTimings(diagnosticsEvery = Duration.ofSeconds(1)))
+        val engine = callerActive(m, video = true)
+        var a = 0L
+        var b = 0L
+        fun look(second: Boolean) {
+            a += 100
+            if (second) b += 100
+            engine.videoPackets[1L] = a
+            engine.videoPackets[2L] = b
+        }
+        repeat(2) { look(true); advanceTimeBy(1_000) }
+        repeat(2) { look(false); advanceTimeBy(1_000) }
+        repeat(2) { look(true); advanceTimeBy(1_000) }
+        repeat(1) { look(false); advanceTimeBy(1_000) }
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Mutant T02) The callee's side ends the call too, 12 h after its answer, with a hang-up. */
+    @Test
+    fun theCalleeEndsTheCallTwelveHoursAfterItsAnswer() = runTest {
+        val m = machine(CallTimings(maxCall = Duration.ofMinutes(5), diagnosticsEvery = Duration.ofHours(1)))
+        calleeActive(m, CallWire.MEDIA_VIDEO, withVideo = true)
+        advanceTimeBy(Duration.ofMinutes(5).toMillis() - 10)
+        assertTrue(m.state.value is CallState.Live)
+        advanceTimeBy(20)
+        assertEquals(CallEnd.HUNG_UP, (m.state.value as CallState.Ended).reason)
+        assertTrue(signalling.sent.toString(), signalling.sent.contains("end($CALL_ID, hangup)"))
+    }
+
+    /** (Mutant W01) The other side's no ends the member's wish: a later restart carries audio, and video is not asked again. */
+    @Test
+    fun theOtherSidesNoEndsTheWish() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        advanceTimeBy(60_000)
+        assertEquals("nothing re-sent", listOf("updateOffer(1, video)"), updatesSent())
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, video)", "updateOffer(2, audio)"), updatesSent())
+        assertFalse(live(m).video)
+    }
+}

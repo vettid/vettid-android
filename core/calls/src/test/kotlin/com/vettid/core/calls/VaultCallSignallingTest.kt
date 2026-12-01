@@ -843,5 +843,41 @@ class VaultCallSignallingTest {
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
         assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
     }
-}
 
+    /** (Mutant K03) The video keys reach the machine with audio's, from the answer here and from the other side's. */
+    @Test
+    fun theVideoKeysAreHandedOverWithAudios() = runTest {
+        val s = signalling()
+        gateway.incoming = { incomingCall() }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        gateway.answerKeys = videoKeys()
+        val handed = s.answer(CALL_ID, "v=0", listOf(s1))
+        assertTrue(handed.sendVideo!!.all { it == 7.toByte() } && handed.receiveVideo!!.all { it == 8.toByte() })
+
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", videoKeys(), null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        val answer = out.filterIsInstance<SignalEvent.Answer>().single()
+        assertTrue(answer.keys.sendVideo!!.all { it == 7.toByte() } && answer.keys.receiveVideo!!.all { it == 8.toByte() })
+    }
+
+    /** (Mutant F02) A form 1 answer (no updates) to this device's form 2 offer: not form 2 for the machine, never updatable. */
+    @Test
+    fun aFormOneAnswerIsNotUpdatable() = runTest {
+        val s = signalling(c2 = true, keys = mapOf("conn-1" to ByteArray(32) { 2 }))
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", keys(), null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        assertFalse((out.filterIsInstance<SignalEvent.Answer>().single()).formTwo)
+        assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") } }
+    }
+
+    private fun videoKeys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+}

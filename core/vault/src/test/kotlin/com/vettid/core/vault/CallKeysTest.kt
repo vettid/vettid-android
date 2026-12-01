@@ -38,4 +38,16 @@ class CallKeysTest {
         assertThrows(IllegalStateException::class.java) { keys.sendVideo() }
         assertThrows(IllegalStateException::class.java) { keys.receiveVideo() }
     }
+
+    /** (Mutant K04) `destroy` zeroes both video keys, not only audio's. */
+    @Test
+    @OptIn(MadeByCallApi::class)
+    fun destroyZeroesTheVideoKeys() {
+        val sendVideo = ByteArray(32) { 7 }
+        val receiveVideo = ByteArray(32) { 8 }
+        val keys = CallKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 }, sendVideo, receiveVideo)
+        keys.destroy()
+        assertTrue(sendVideo.all { it == 0.toByte() })
+        assertTrue(receiveVideo.all { it == 0.toByte() })
+    }
 }

@@ -249,4 +249,28 @@ class GatewayFaultsTest {
             """"visibility_timeout_seconds":60,"max_token_lifetime_seconds":1,"open_token_max_lifetime_seconds":1,""" +
             """"max_claim_bytes":1,"claim_ttl_seconds":1}}"""
     }
+
+    /** (Mutant V04) `call.start`'s `media` is what its SDP carries: each SDP passes the vault client's tie and goes on. */
+    @Test
+    fun callOpsStartTakesItsMediaFromTheSdp() = kotlinx.coroutines.runBlocking {
+        val relay = okhttp3.Interceptor { chain ->
+            val registered = chain.request().url.encodedPath == "/v1/register"
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if (registered) 201 else 500).message("test")
+                .body((if (registered) REGISTERED else "{}").toResponseBody("application/json".toMediaType())).build()
+        }
+        val cfg = com.vettid.core.vault.DeviceConfig(
+            name = "phone", relayUrl = "http://relay.test", http = okhttp3.OkHttpClient.Builder().addInterceptor(relay).build(),
+            store = com.vettid.core.vault.InMemoryDeviceStateStore(),
+        )
+        val api = VaultApi(com.vettid.core.vault.VaultDevice.create(cfg, com.vettid.core.vault.DeviceSecrets.generate()))
+        val audio = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+        for (sdp in listOf(audio, audio + VIDEO_SECTION)) {
+            val e = runCatching {
+                CallOps().start({ api }, "conn-1", sdp, MediaSuite.DEFAULT, null, CallShareFaults.NONE, false, {}, { false })
+            }.exceptionOrNull()
+            // Past the tie (a wrong media is refused there), to the point where an unwanted call sends nothing.
+            assertEquals("$e", VaultDevice.CODE_NOT_SENT, (e as? com.vettid.core.vault.VaultStateException)?.code)
+        }
+    }
 }
