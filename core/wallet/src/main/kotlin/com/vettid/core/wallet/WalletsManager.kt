@@ -509,20 +509,29 @@ class WalletsManager(
      * address type): shown at once, and every list read that began before it is dropped when it ends, since its list is older
      * than this change. Not before the first list was read: that read is what marks the wallets as listed ([listRead]).
      */
-    private fun showLocal(change: (List<VaultWallet>) -> List<VaultWallet>) = synchronized(lock) {
+    private fun showLocal(sentAt: Long? = null, change: (List<VaultWallet>) -> List<VaultWallet>) = synchronized(lock) {
         // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
         if (listRead) listShown = listReads + 1 else changedAt = listReads
-        showChanged(change)
+        showChanged(sentAt ?: ++walletReads, change)
     }
 
-    /** Shows [change] and marks each wallet it changed (added, removed or different) as shown now ([walletAt]). Under [lock]. */
-    private fun showChanged(change: (List<VaultWallet>) -> List<VaultWallet>) {
+    /**
+     * (GC #20070) The number of a change made here, taken before its request is sent ([showLocal]'s `sentAt`): a reload sent
+     * after it reads the vault after the change, so its answer is newer and is not dropped for it.
+     */
+    private fun sending(): Long = synchronized(lock) { ++walletReads }
+
+    /**
+     * Shows [change] and marks each wallet it changed (added, removed or different) with [at] ([walletAt]). A wallet that shows a
+     * read begun after [at] (a reload sent after this change's request: it already holds the change) is kept as shown, so an
+     * older patch never puts its version back. Under [lock].
+     */
+    private fun showChanged(at: Long, change: (List<VaultWallet>) -> List<VaultWallet>) {
         val before = walletsFlow.value.associateBy { it.id }
-        val after = change(walletsFlow.value)
+        val after = change(walletsFlow.value).map { w -> before[w.id]?.takeIf { (walletAt[w.id] ?: 0L) > at } ?: w }
         walletsFlow.value = after
         val now = after.associateBy { it.id }
-        val at = ++walletReads
-        for (id in before.keys + now.keys) if (before[id] != now[id]) walletAt[id] = at
+        for (id in before.keys + now.keys) if (before[id] != now[id]) walletAt[id] = maxOf(walletAt[id] ?: 0L, at)
     }
 
     /**
@@ -577,7 +586,7 @@ class WalletsManager(
         listShown = seq
         walletsFlow.value = list
         // What of each wallet is shown now is this read's, begun at [at]: a reload begun before it is older ([reload]).
-        for (w in list) walletAt[w.id] = maxOf(walletAt[w.id] ?: 0L, at)
+        for (w in list) walletAt[w.id] = at
         listedFlow.value = true
         listFailureFlow.value = null
         listRead = true
@@ -642,6 +651,7 @@ class WalletsManager(
         val g = openGen()
         settleFirst(walletId)
         val before = walletsFlow.value.firstOrNull { it.id == walletId }?.addressType
+        var sentAt = sending()
         val version = try {
             updateType(walletId, type)
         } catch (e: VaultFailure) {
@@ -652,10 +662,11 @@ class WalletsManager(
             val now = walletsFlow.value.firstOrNull { it.id == walletId }?.addressType
             if (now == type) return
             if (now != before) throw e
+            sentAt = sending()
             updateType(walletId, type)
         }
         publish(g) {
-            showLocal { l -> l.map { if (it.id == walletId) it.copy(addressType = type, version = version) else it } }
+            showLocal(sentAt) { l -> l.map { if (it.id == walletId) it.copy(addressType = type, version = version) else it } }
         }
     }
 
@@ -686,7 +697,7 @@ class WalletsManager(
      * older than its answer and are dropped when they end; those begun after it are not. Under [lock].
      */
     private fun showReload(w: VaultWallet, at: Long, listAt: Long) {
-        if ((walletAt[w.id] ?: 0L) > at) return
+        if ((walletAt[w.id] ?: 0L) > at || walletsFlow.value.none { it.id == w.id }) return
         if (listRead) listShown = maxOf(listShown, listAt + 1) else changedAt = maxOf(changedAt, listAt)
         walletsFlow.update { l -> l.map { if (it.id == w.id) w else it } }
         walletAt[w.id] = at
@@ -712,12 +723,13 @@ class WalletsManager(
         // (#17921) The wallet the vault made, its chosen limit kept on this phone and the wallet shown, as one step that a
         // cancelled caller (a tap that pops the flow) does not cut: else the vault's wallet would be left without its limit.
         val (wallet, saved, kept) = withContext(NonCancellable) {
+            val sentAt = sending()
             val wallet = walletRead { ops().create(name, network.vaultName, password) }
             val saved = keepCaps(wallet.id, caps, g, hold = true)
             // The limit was chosen (or No limit) on the step before: a reset later does not ask this wallet's question again.
             flags.clearAskCaps(wallet.id)
             val kept = publish(g) {
-                showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
+                showLocal(sentAt) { l -> l.filterNot { it.id == wallet.id } + wallet }
                 listedFlow.value = true
             }
             Triple(wallet, saved, kept)
@@ -764,6 +776,7 @@ class WalletsManager(
         val g = openGen()
         // (#17921) As a new wallet's: the vault's wallet, its limit kept, its flags and its showing in one uncut step.
         val imported = withContext(NonCancellable) {
+            val sentAt = sending()
             val wallet = walletRead { ops().create(name, network.vaultName, password, WalletImport(words, passphrase)) }
             val saved = keepCaps(wallet.id, caps, g, hold = false)
             flags.clearAskCaps(wallet.id)
@@ -771,7 +784,7 @@ class WalletsManager(
             val recorded = flags.setBackedUp(wallet.id) || flags.setBackedUp(wallet.id)
             flagsChangedFlow.update { it + 1 }
             val kept = publish(g) {
-                showLocal { l -> l.filterNot { it.id == wallet.id } + wallet }
+                showLocal(sentAt) { l -> l.filterNot { it.id == wallet.id } + wallet }
                 listedFlow.value = true
             }
             ImportStep(wallet, saved, recorded, kept)
@@ -827,8 +840,10 @@ class WalletsManager(
             val g = openGen()
             if (synchronized(lock) { pendingUnknown }) loadPending(g)
             val caps = synchronized(lock) { pendingMap[walletId] } ?: return
+            var sentAt = 0L
             val version = try {
-                sendPending(walletId, caps, g)
+                // Its number is taken at each send: a resend after a conflict's reload is newer than that reload.
+                sendPending(walletId, caps, g) { sentAt = sending() }
             } catch (e: VaultFailure) {
                 // The vault holds another copy of this wallet (`duplicate_wallet`): the limit stays pending, Receive stays off, and the
                 // screens say why. Not retried here; the next Try again or unlock sends it once more.
@@ -838,7 +853,7 @@ class WalletsManager(
             markDuplicate(walletId, false)
             withContext(NonCancellable) {
                 if (version != null) {
-                    publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
+                    publish(g) { showLocal(sentAt) { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
                 }
                 done(walletId, g)
             }
@@ -853,10 +868,11 @@ class WalletsManager(
 
     /** The wallet's new version after `wallet.caps.set`; null when the wallet already has limits as strict as [caps]. */
     @Suppress("ThrowsCount", "NestedBlockDepth")
-    private suspend fun sendPending(walletId: String, caps: WalletCaps, g: Long): Long? {
+    private suspend fun sendPending(walletId: String, caps: WalletCaps, g: Long, onSend: () -> Unit): Long? {
         var reloaded = false
         while (true) {
             try {
+                onSend()
                 return sendCaps(walletId, caps, g)
             } catch (e: VaultFailure) {
                 val retry = e.kind == FailureKind.CONFLICT && !reloaded
@@ -925,13 +941,14 @@ class WalletsManager(
         // (#17921) The send and the publish of what the vault answered are not cancelled with the caller (a leave from Spending
         // limits opened over Send): a lowered limit is always shown as the vault holds it.
         withContext(NonCancellable) {
+            val sentAt = sending()
             val version = try {
                 send()
             } catch (e: VaultFailure) {
                 if (e.kind == FailureKind.CONFLICT) reload(walletId, g)
                 throw e
             }
-            publish(g) { showLocal { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
+            publish(g) { showLocal(sentAt) { l -> l.map { if (it.id == walletId) withCaps(it, caps, version) else it } } }
         }
     }
 
@@ -995,6 +1012,7 @@ class WalletsManager(
         password: CharArray,
         g: Long,
     ) {
+        val sentAt = sending()
         val version = try {
             vaultGuard { ops().capsRaise(walletId, seen.version, perTx, perPeriod, pin, password) }
         } catch (e: VaultFailure) {
@@ -1002,7 +1020,7 @@ class WalletsManager(
             throw e
         }
         publish(g) {
-            showLocal { l ->
+            showLocal(sentAt) { l ->
                 l.map {
                     if (it.id != walletId) {
                         it
@@ -1077,9 +1095,10 @@ class WalletsManager(
         // Not cancelled partway: once the request is sent, the vault's answer and what is kept here are taken in together
         // (a caller that leaves must not leave the deleted wallet shown).
         withContext(NonCancellable) {
+            val sentAt = sending()
             vaultGuard { ops().delete(walletId, password) }
             publish(g) {
-                showLocal { l -> l.filterNot { it.id == walletId } }
+                showLocal(sentAt) { l -> l.filterNot { it.id == walletId } }
                 lookupsFlow.update { it - walletId }
                 transactionsFlow.update { it - walletId }
                 checked.keys.removeAll { it.first == walletId }

@@ -130,6 +130,7 @@ internal class FakeWalletOps : WalletOps {
         }
         // The wallets as they are when the read begins (as a vault answers), even if a gate holds the answer.
         val atStart = wallets.values.toList()
+        listBegun?.complete(Unit)
         listGate?.await()
         if (unsupported) refuse("wallet.list", "unsupported_type")
         if (listFails) refuse("wallet.list", "internal")
@@ -138,6 +139,9 @@ internal class FakeWalletOps : WalletOps {
     }
 
     var gets = 0
+
+    /** Completed when a `wallet.list` read has taken its answer (the vault's state as it began). */
+    var listBegun: CompletableDeferred<Unit>? = null
 
     /** When set, the next `wallet.get` answers the wallet as it was when it began, after this completes (a slow answer). */
     var slowGet: CompletableDeferred<Unit>? = null
