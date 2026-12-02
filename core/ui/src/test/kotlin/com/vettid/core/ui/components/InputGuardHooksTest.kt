@@ -16,4 +16,25 @@ class InputGuardHooksTest {
         val fixture = File("src/testFixtures/kotlin/com/vettid/core/ui/components/InputGuardTesting.kt").readText()
         assertTrue(fixture.contains("fun InputGuard.openWindowThatNeverShows()"))
     }
+
+    /**
+     * The hook could come back into the app through a build file: a test-fixtures dependency on a configuration the app's
+     * code compiles against. Every `testFixtures(` dependency in the repository is on a test configuration.
+     */
+    @Test
+    fun testFixturesAreDependedOnByTestsOnly() {
+        val root = File("../..").canonicalFile
+        val builds = root.walk()
+            .onEnter { it.name != "build" && it.name != ".gradle" && it.name != ".git" }
+            .filter { it.isFile && it.name.endsWith(".gradle.kts") }
+            .toList()
+        assertTrue("build files read", builds.size > 10)
+        val tests = listOf("testImplementation(", "androidTestImplementation(", "testFixturesImplementation(", "testFixturesApi(")
+        val wrong = builds.flatMap { f ->
+            f.readLines().map { it.trim() }
+                .filter { "testFixtures(" in it && tests.none { t -> it.startsWith(t) } && !it.startsWith("//") }
+                .map { "${f.relativeTo(root)}: $it" }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
 }
