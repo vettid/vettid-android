@@ -1996,24 +1996,29 @@ internal class CallMachine(
             s.updateOwed = true
             acceptUndone(s)
         }
-        if (m.ok) clearUndoneAdds(s, m.update)
-        // (C4) The call carries what this answer said; a drop the member made meanwhile wins (its offer is owed). An answer
-        // without video to the other side's offer (it dropped video, or the member said no) ends the wish.
-        if (m.ok) {
-            // The wish ends only when this answer ended video (the other side dropped it) or turned a video offer down;
-            // an audio ICE restart of an audio call leaves the member's own add as it is.
-            val endsVideo = s.videoOn || s.answeringOfferMedia == CallWire.MEDIA_VIDEO
-            // ("{First} switched to a voice call.") The other side dropped the video the call had.
-            if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) line(s, CallNotice.SWITCHED_TO_VOICE)
-            s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
-            if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
-            if (s.answeringOfferMedia == CallWire.MEDIA_AUDIO && s.answerMedia == CallWire.MEDIA_AUDIO) {
-                dropApplied(s) // the other side's audio offer, answered and applied: both sides agree on audio
-                updateWork(s) // a re-add held back goes
-            }
-            publish(s)
-        }
+        if (m.ok) answerCommitted(s, m.update)
         updateAnswerDone(s)
+    }
+
+    /**
+     * (C4) The answer to the other side's offer [update] is set: the call carries what it said; a drop the member made
+     * meanwhile wins (its offer is owed). An answer without video to the other side's offer (it dropped video, or the
+     * member said no) ends the wish.
+     */
+    private fun answerCommitted(s: Session, update: Int) {
+        clearUndoneAdds(s, update)
+        // The wish ends only when this answer ended video (the other side dropped it) or turned a video offer down; an
+        // audio ICE restart of an audio call leaves the member's own add as it is.
+        val endsVideo = s.videoOn || s.answeringOfferMedia == CallWire.MEDIA_VIDEO
+        // ("{First} switched to a voice call.") The other side dropped the video the call had.
+        if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) line(s, CallNotice.SWITCHED_TO_VOICE)
+        s.videoOn = s.answerMedia == CallWire.MEDIA_VIDEO && !s.dropPending
+        if (s.answerMedia == CallWire.MEDIA_AUDIO && endsVideo) s.videoWanted = false
+        if (s.answeringOfferMedia == CallWire.MEDIA_AUDIO && s.answerMedia == CallWire.MEDIA_AUDIO) {
+            dropApplied(s) // the other side's audio offer, answered and applied: both sides agree on audio
+            updateWork(s) // a re-add held back goes
+        }
+        publish(s)
     }
 
     /**
