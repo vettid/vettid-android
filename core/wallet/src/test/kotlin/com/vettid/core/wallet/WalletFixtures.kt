@@ -118,8 +118,13 @@ internal class FakeWalletOps : WalletOps {
     /** The slow read is answered `unsupported_type` instead. */
     var slowReadRefuses = false
 
+    /** `wallet.list` calls from this number on (1-based) are refused `internal`. */
+    var failListFrom = Int.MAX_VALUE
+    private var lists = 0
+
     override suspend fun list(): List<VaultWallet> {
         calls += "list"
+        val n = ++lists
         slowRead?.let { gate ->
             val asItWas = wallets.values.toList()
             slowRead = null
@@ -130,17 +135,48 @@ internal class FakeWalletOps : WalletOps {
         }
         // The wallets as they are when the read begins (as a vault answers), even if a gate holds the answer.
         val atStart = wallets.values.toList()
+        listBegun?.complete(Unit)
         listGate?.await()
         if (unsupported) refuse("wallet.list", "unsupported_type")
-        if (listFails) refuse("wallet.list", "internal")
+        if (listFails || n >= failListFrom) refuse("wallet.list", "internal")
         if (noCaps) return atStart.map { withoutCaps(it) }
         return atStart
     }
 
     var gets = 0
 
+    /** Completed when a `wallet.list` read has taken its answer (the vault's state as it began). */
+    var listBegun: CompletableDeferred<Unit>? = null
+
+    /** When set, the next `wallet.get` answers the wallet as it was when it began, after this completes (a slow answer). */
+    var slowGet: CompletableDeferred<Unit>? = null
+    val slowGetStarted = CompletableDeferred<Unit>()
+
+    /** When set, the next `wallet.get` waits here before it reads the wallet ([getEntered] completed first). */
+    var getHold: CompletableDeferred<Unit>? = null
+    val getEntered = CompletableDeferred<Unit>()
+
+    /** Holds for the next `wallet.get`s, in order: each completes its first when the get has begun, then waits for its second. */
+    val getHolds = ArrayDeque<Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
+
     override suspend fun get(walletId: String): VaultWallet {
         gets++
+        synchronized(getHolds) { getHolds.removeFirstOrNull() }?.let { (entered, release) ->
+            entered.complete(Unit)
+            release.await()
+        }
+        getHold?.let { hold ->
+            getHold = null
+            getEntered.complete(Unit)
+            hold.await()
+        }
+        slowGet?.let { gate ->
+            val asItWas = wallets[walletId] ?: refuse("wallet.get", "not_found")
+            slowGet = null
+            slowGetStarted.complete(Unit)
+            gate.await()
+            return asItWas
+        }
         val w = wallets[walletId] ?: refuse("wallet.get", "not_found")
         return if (noCaps) withoutCaps(w) else w
     }
@@ -191,8 +227,17 @@ internal class FakeWalletOps : WalletOps {
     /** When set, completed once a limit change reached the fake vault (before it waits for [capsGate]). */
     var capsReached: CompletableDeferred<Unit>? = null
 
+    /** When set, `wallet.caps.set` waits here before the vault applies it ([capsEntered] completed first). */
+    var capsHold: CompletableDeferred<Unit>? = null
+    val capsEntered = CompletableDeferred<Unit>()
+
     override suspend fun capsSet(walletId: String, version: Long, perTx: Long?, perPeriod: Long?): Long {
         calls += "caps.set:$perTx:$perPeriod"
+        capsHold?.let { hold ->
+            capsHold = null
+            capsEntered.complete(Unit)
+            hold.await()
+        }
         capsSetFails?.let { refuse("wallet.caps.set", it) }
         val w = wallets.getValue(walletId)
         if (version != w.version) refuse("wallet.caps.set", "conflict")
@@ -243,6 +288,9 @@ internal class FakeWalletOps : WalletOps {
     var newGate: CompletableDeferred<Unit>? = null
     val newStarted = CompletableDeferred<Unit>()
 
+    /** (Tests of equal versions) An address issued leaves the wallet's version as it is. */
+    var addressKeepsVersion = false
+
     override suspend fun newAddress(walletId: String): WalletAddress {
         calls += "new"
         newStarted.complete(Unit)
@@ -254,7 +302,7 @@ internal class FakeWalletOps : WalletOps {
             list += it
             // The vault's version and next index move with every address it issues.
             wallets[walletId] = w.copy(
-                version = w.version + 1,
+                version = if (addressKeepsVersion) w.version else w.version + 1,
                 accounts = w.accounts.map { a -> if (a.type == chain.type) a.copy(nextReceive = list.size) else a },
             )
         }

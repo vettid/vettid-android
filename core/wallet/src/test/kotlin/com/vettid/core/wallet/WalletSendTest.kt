@@ -59,7 +59,11 @@ class WalletSendTest {
         ops.vaultClock = now
     }
 
-    private fun manager() = WalletsManager(
+    /**
+     * The list's read again after a membership change or an event waits [eventDebounceMs]: long here by default, so the
+     * exact `ops.calls` these tests assert are not raced by it (GC #22591); a test of that read passes the real wait.
+     */
+    private fun manager(eventDebounceMs: Long = QUIET_MS) = WalletsManager(
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
         { ops },
         { n -> chain.open(n) },
@@ -79,6 +83,7 @@ class WalletSendTest {
             window = false
         },
         settleMs = 0,
+        eventDebounceMs = eventDebounceMs,
     )
 
     private fun withWallet(): VaultWallet {
@@ -1421,3 +1426,6 @@ class WalletSendTest {
         return -1
     }
 }
+
+/** A debounce no test waits out (GC #22591). */
+private const val QUIET_MS = 600_000L

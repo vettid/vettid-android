@@ -62,6 +62,8 @@ class WalletLifecycleTest {
         val m = manager()
         m.follow(open, events)
         eventually("first read") { m.listed.value }
+        // The events flow keeps nothing for a late collector: emit only once `follow` collects it (GC #22591).
+        eventually("events collected") { events.subscriptionCount.value >= 1 }
         val w = WalletFixtures.wallet()
         ops.wallets[w.id] = w
         events.emit("sync.event" to syncEvent("wallet.changed", w.id))
