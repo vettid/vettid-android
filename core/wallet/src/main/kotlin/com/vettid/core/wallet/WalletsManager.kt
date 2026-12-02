@@ -302,9 +302,10 @@ class WalletsManager(
     /**
      * Each `wallet.list` read takes a number when it starts ([listReads]); a read whose number is below [listShown] is dropped
      * when it ends. [listShown] is the number of the read whose list is shown, or one past every read begun before a wallet was
-     * created, imported or deleted here, or deleted by the event ([showLocal]'s membership). So a slow read never puts an older list back over a newer one, nor a
-     * deleted wallet back or a new one away; an older limit in a list is kept out per wallet by the version ([showList]). Reads
-     * are ordered by when they began, which assumes the vault answers them in the order they were sent. Under [lock].
+     * created, imported or deleted here, or deleted by the event ([showLocal]'s membership). So a slow read never puts an older
+     * list back over a newer one, nor a deleted wallet back or a new one away; an older limit in a list is kept out per wallet
+     * by the version ([showList]). Reads are ordered by when they began, which assumes the vault answers them in the order they
+     * were sent. Under [lock].
      */
     private var listReads = 0L
     private var listShown = 0L
