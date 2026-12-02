@@ -318,6 +318,17 @@ class WalletsManager(
      */
     private var changedAt = 0L
 
+    /**
+     * (GC #20070) The order of what is shown of one wallet: a `wallet.get` reload ([reload]), a list read ([refresh]) and a change
+     * made here ([showLocal]) each take a number from [walletReads] (a reload and a list read when they begin, a change when it
+     * is shown), and [walletAt] keeps, per wallet, the number of what is shown of it. A reload's answer is shown only if nothing
+     * of that wallet newer than its start is shown: a reload begun before a limit lowered here, or before a list read that was
+     * shown, never puts the older, higher limit back. As for lists, this assumes the vault answers in the order it was asked.
+     * Under [lock].
+     */
+    private var walletReads = 0L
+    private val walletAt = HashMap<String, Long>()
+
     /** (wallet, network) pairs whose addresses were checked against the vault's this session, with the app's derivation. */
     private val checked = HashMap<Pair<String, Network>, Wallet>()
     private var pendingRefresh: Job? = null
@@ -416,6 +427,7 @@ class WalletsManager(
             walletsFlow.value = emptyList()
             listRead = false
             changedAt = 0L
+            walletAt.clear()
             lookupsFlow.value = emptyMap()
             transactionsFlow.value = emptyMap()
             checked.clear()
@@ -500,7 +512,17 @@ class WalletsManager(
     private fun showLocal(change: (List<VaultWallet>) -> List<VaultWallet>) = synchronized(lock) {
         // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
         if (listRead) listShown = listReads + 1 else changedAt = listReads
-        walletsFlow.update(change)
+        showChanged(change)
+    }
+
+    /** Shows [change] and marks each wallet it changed (added, removed or different) as shown now ([walletAt]). Under [lock]. */
+    private fun showChanged(change: (List<VaultWallet>) -> List<VaultWallet>) {
+        val before = walletsFlow.value.associateBy { it.id }
+        val after = change(walletsFlow.value)
+        walletsFlow.value = after
+        val now = after.associateBy { it.id }
+        val at = ++walletReads
+        for (id in before.keys + now.keys) if (before[id] != now[id]) walletAt[id] = at
     }
 
     /**
@@ -509,7 +531,7 @@ class WalletsManager(
      * thrown and changes nothing: the next read (Try again, an event, the next open) asks again.
      */
     suspend fun refresh() {
-        val (g, seq) = synchronized(lock) { if (!open) return else generation to ++listReads }
+        val (g, seq, at) = synchronized(lock) { if (!open) return else Triple(generation, ++listReads, ++walletReads) }
         val list = try {
             walletRead { ops().list() }
         } catch (e: VaultFailure) {
@@ -527,7 +549,7 @@ class WalletsManager(
         var shown: Boolean?
         do {
             if (stale) attempt { refresh() }
-            shown = showList(g, seq, list, stale)
+            shown = showList(g, seq, at, list, stale)
             if (shown == null) stale = true
         } while (shown == null)
         // A reset that came before the wallets were listed asks the ones listed now (and no wallet made after it).
@@ -548,12 +570,14 @@ class WalletsManager(
      * since its stale check makes this first list stale now ([stale] false only). One check and one write under the lock:
      * no later read can be shown between them.
      */
-    private fun showList(g: Long, seq: Long, list: List<VaultWallet>, stale: Boolean): Boolean? = synchronized(lock) {
+    private fun showList(g: Long, seq: Long, at: Long, list: List<VaultWallet>, stale: Boolean): Boolean? = synchronized(lock) {
         if (g != generation || seq < listShown) return@synchronized false
         if (!stale && !listRead && seq <= changedAt) return@synchronized null
         changedAt = 0L
         listShown = seq
         walletsFlow.value = list
+        // What of each wallet is shown now is this read's, begun at [at]: a reload begun before it is older ([reload]).
+        for (w in list) walletAt[w.id] = maxOf(walletAt[w.id] ?: 0L, at)
         listedFlow.value = true
         listFailureFlow.value = null
         listRead = true
@@ -646,12 +670,26 @@ class WalletsManager(
      * address just issued. Best effort: a failed read leaves what was there.
      */
     private suspend fun reload(walletId: String, g: Long) {
+        // Its number, and the list reads begun so far, taken before it is sent: what it reads is newer than both.
+        val (at, listAt) = synchronized(lock) { ++walletReads to listReads }
         try {
             val w = walletRead { ops().get(walletId) }
-            publish(g) { showLocal { l -> l.map { if (it.id == walletId) w else it } } }
+            publish(g) { showReload(w, at, listAt) }
         } catch (_: VaultFailure) {
             // Kept as it was.
         }
+    }
+
+    /**
+     * (GC #20070) Shows a reload's answer [w], begun at [at] after the list reads up to [listAt] began, unless something newer of
+     * that wallet is shown (a change made here, a list read or a reload begun after it). The list reads begun before it are
+     * older than its answer and are dropped when they end; those begun after it are not. Under [lock].
+     */
+    private fun showReload(w: VaultWallet, at: Long, listAt: Long) {
+        if ((walletAt[w.id] ?: 0L) > at) return
+        if (listRead) listShown = maxOf(listShown, listAt + 1) else changedAt = maxOf(changedAt, listAt)
+        walletsFlow.update { l -> l.map { if (it.id == w.id) w else it } }
+        walletAt[w.id] = at
     }
 
     /** The phrase checked: "Backed up". False if the flag could not be written (it shows "Not backed up" again). */
