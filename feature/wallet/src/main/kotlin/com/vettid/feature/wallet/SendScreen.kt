@@ -38,6 +38,7 @@ import com.vettid.core.chain.AddressFamily
 import com.vettid.core.chain.ChainServer
 import com.vettid.core.chain.Network
 import com.vettid.core.data.vault.messageRes
+import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.FormScaffold
@@ -87,6 +88,9 @@ data class SendActions(
     val onDone: () -> Unit = {},
     val onAcknowledgeRecent: () -> Unit = {},
     val onDismissRecentNote: () -> Unit = {},
+    /** (Owner b, GC #20067) The leave question's Discard (leaves) and Cancel (stays). */
+    val onLeaveDiscard: () -> Unit = {},
+    val onCancelLeave: () -> Unit = {},
 )
 
 /** A payment typed and not sent: the daily owner check waits for it (VAULT-MESSAGING §3.6.5). */
@@ -101,6 +105,16 @@ private val SendUiState.holdsInput: Boolean
 fun SendScreen(state: SendUiState, actions: SendActions, modifier: Modifier = Modifier, secure: Boolean = true) {
     HoldsInput(state.holdsInput)
     if (secure) SecureWindow()
+    SendStepShown(state, actions, modifier)
+    // Not over a call's screen (the shell's question waits there too).
+    if (state.leaveAsk && !LocalCallScreenShown.current) {
+        SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
+    }
+}
+
+/** The step on screen. */
+@Composable
+private fun SendStepShown(state: SendUiState, actions: SendActions, modifier: Modifier) {
     when {
         state.closed || state.loading && state.block == null && state.network == null -> FormScaffold(
             title = stringResource(R.string.wallet_send),

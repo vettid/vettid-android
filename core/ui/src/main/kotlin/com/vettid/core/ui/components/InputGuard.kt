@@ -1,6 +1,5 @@
 package com.vettid.core.ui.components
 
-import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -36,17 +35,6 @@ class InputGuard {
     internal fun windowOpening() { opening += 1 }
 
     internal fun windowReady() { opening = (opening - 1).coerceAtLeast(0) }
-
-    /**
-     * Tests only: a shell window that opened and whose content never runs, so that the check's bound on the wait
-     * ([WINDOW_WAIT_MS]) can be held to. The call returned is the window's end.
-     */
-    @VisibleForTesting
-    fun openWindowThatNeverShows(): () -> Unit {
-        val report = WindowReport(this)
-        report.opening()
-        return report::ready
-    }
 
     internal fun acquire() { holders += 1 }
 

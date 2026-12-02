@@ -34,6 +34,7 @@ import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
 import com.vettid.core.ui.components.LocalInputGuard
 import com.vettid.core.ui.components.SecretField
+import com.vettid.core.ui.components.openWindowThatNeverShows
 import com.vettid.feature.onboarding.OwnerCheckMode
 import org.junit.Assert.assertEquals
 import org.junit.Rule
