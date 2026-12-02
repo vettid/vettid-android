@@ -220,17 +220,28 @@ internal class VaultCallSignalling(
     private fun updatableCall(callId: String): CallUpdates =
         synchronized(lock) { updatable[callId]?.first } ?: throw CallNotUpdatableException(callId)
 
-    /** This device's own SDP refused against its media by the vault's checks: not secure, as at `call.start` (GC #21889). */
-    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow = try {
-        gateway.updateOffer(updatableCall(callId), seq, media, sdp)
-    } catch (e: CallMessageException) {
-        throw CallSecurityException("call.update", e)
+    /**
+     * (GC #21941 item 3) This device's own SDP against its media, checked here before anything goes: a failure is not
+     * secure. The gateway's own refusals (a malformed vault reply, the SDP's size) stay ordinary failures.
+     */
+    private fun ownUpdateSdp(sdp: String, media: String) {
+        try {
+            com.vettid.core.crypto.call.CallMedia.requireSections(sdp, media, videoExisted = null)
+        } catch (e: com.vettid.core.crypto.CryptoException) {
+            throw CallSecurityException("call.update sdp", e)
+        }
     }
 
-    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) = try {
-        gateway.updateAnswer(updatableCall(callId), seq, media, sdp, window)
-    } catch (e: CallMessageException) {
-        throw CallSecurityException("call.update", e)
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow {
+        val u = updatableCall(callId)
+        ownUpdateSdp(sdp, media)
+        return gateway.updateOffer(u, seq, media, sdp)
+    }
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) {
+        val u = updatableCall(callId)
+        ownUpdateSdp(sdp, media)
+        gateway.updateAnswer(u, seq, media, sdp, window)
     }
 
     /** Tests: the copies a failed hand-over made, after it wiped them. */

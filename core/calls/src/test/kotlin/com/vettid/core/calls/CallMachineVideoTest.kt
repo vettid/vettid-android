@@ -1131,9 +1131,9 @@ class CallMachineVideoTest {
         assertTrue(m.state.value is CallState.Live)
     }
 
-    /** (Item 2) A newer offer accepted clears the mark: a late answer to the undone add no longer ends the call. */
+    /** (GC #21941 item 4) A newer own offer answered and applied clears the mark; merely accepted, it does not. */
     @Test
-    fun aNewerAcceptedOfferClearsTheMark() = runTest {
+    fun aNewerCompletedExchangeClearsTheMark() = runTest {
         val m = machine()
         callerActive(m)
         m.setVideo(true)
@@ -1141,7 +1141,10 @@ class CallMachineVideoTest {
         advanceTimeBy(60_000) // the add's window: undone, marked
         m.setVideo(false)
         m.networkChanged()
-        advanceTimeBy(2_001) // a newer own offer, accepted by its vault (its window)
+        advanceTimeBy(2_001) // a newer own offer, accepted by its vault (its window): not yet a completed exchange
+        runCurrent()
+        val newer = updatesSent().last { it.startsWith("updateOffer(") }.substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, newer, CallWire.MEDIA_AUDIO)) // answered and applied
         runCurrent()
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
         runCurrent()
@@ -1237,6 +1240,131 @@ class CallMachineVideoTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    // --- (GC #21941) ---
+
+    /** The peer's offer of [media] at [seq] answered here, its window passing unanswered, then the vault's {} after all. */
+    private fun kotlinx.coroutines.test.TestScope.answerUndoneThenAccepted(seq: Int, media: String) {
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, seq, media))
+        runCurrent()
+        advanceTimeBy(31_000)
+        g.trySend(Unit)
+        runCurrent()
+    }
+
+    /** (Item 1, p1) A pending drop: the other side's video restart is no add (both still have the section). */
+    @Test
+    fun aRestartDuringAPendingDropIsNoAdd() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(false) // Voice only: videoOn false at once, the drop pending (its offer refused)
+        runCurrent()
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        answerUndoneThenAccepted(2, CallWire.MEDIA_VIDEO)
+        assertTrue("a healthy call ended: ${m.state.value}", m.state.value is CallState.Live)
+    }
+
+    /** (p7, control) The same restart in a video call with no drop: live too. */
+    @Test
+    fun aRestartOfAVideoCallUndoneIsNoAdd() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        answerUndoneThenAccepted(1, CallWire.MEDIA_VIDEO)
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 6, R11/M15) A video call's restart answered, its commit failing after {}: the call goes on. */
+    @Test
+    fun aVideoRestartsFailedCommitDoesNotEndTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        engine.onCommitUpdateAnswer = { throw IllegalStateException("not set") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 6, R05/M12) The undone add's seq used again: its mark goes, and a late answer to that seq is no evidence. */
+    @Test
+    fun aReusedSeqClearsTheMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") } // may have reached: marked
+        m.setVideo(true)
+        runCurrent()
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        m.setVideo(false)
+        m.networkChanged()
+        advanceTimeBy(2_001) // seq 1 again (never accepted before): a restart
+        assertTrue(updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        advanceTimeBy(60_000) // its window passes: rolled back, no add
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue("the reused seq's mark ended the call", m.state.value is CallState.Live)
+    }
+
+    /** (Item 6, R08/M11) A newer answer committed clears the mark. */
+    @Test
+    fun aCommittedAnswerClearsTheMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000) // undone, marked at 1
+        m.setVideo(false)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO)) // answered and committed
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 4) A newer own offer merely accepted by its vault does not clear the mark. */
+    @Test
+    fun anAcceptedNewerOfferKeepsTheMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000) // undone, marked at 1
+        m.setVideo(false)
+        m.networkChanged()
+        advanceTimeBy(2_001) // seq 2 accepted, not answered
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** (Item 6, M06) An add for a call that cannot be updated never went: no mark. */
+    @Test
+    fun anAddForACallNotUpdatableIsNoMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw CallNotUpdatableException(CALL_ID) }
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 5) A refusal of a resent offer says nothing sure of its first copy: marked, so its answer ends the call. */
+    @Test
+    fun aResentRefusalIsReached() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit", resent = true) }
+        m.setVideo(true)
+        runCurrent()
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
 }
 

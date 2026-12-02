@@ -227,10 +227,22 @@ class WebRtcMediaEngine private constructor(
      */
     private fun announced(sdp: String, media: String = CallWire.MEDIA_AUDIO): String {
         val out = if (faults.misstateOwnSsrc) MediaFaultSdp.misstateSsrc(sdp) else sdp
-        return CallMedia.trimRejectedVideo(out).also { checkSections(it, media) }
+        return CallMedia.trimRejectedVideo(out).also { ownSections(it, media) }
     }
 
-    /** "Sections" for an SDP of [media], against the call's history; a failure is media outside the encryption. */
+    /**
+     * (GC #21941 item 2) "Sections" for this device's own SDP: any failure is media outside the encryption, a history
+     * mismatch included (the split is for the other side's SDP only).
+     */
+    private fun ownSections(sdp: String, media: String) {
+        try {
+            CallMedia.requireSections(sdp, media, videoExisted)
+        } catch (e: com.vettid.core.crypto.CryptoException) {
+            throw MediaNotEncryptedException("sections").apply { initCause(e) }
+        }
+    }
+
+    /** "Sections" for the other side's SDP of [media], against the call's history ([checkSections] in the companion). */
     private fun checkSections(sdp: String, media: String) = checkSections(sdp, media, videoExisted)
 
     private fun media(video: Boolean) = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
@@ -372,6 +384,7 @@ class WebRtcMediaEngine private constructor(
         }
         setRemote(pc, SessionDescription(SessionDescription.Type.ANSWER, remote(sdp)))
         on {
+            updateBegun = false
             updateAdded = null
             requireAllMediaEncrypted(pc)
             settleVideo(pc)
@@ -421,8 +434,12 @@ class WebRtcMediaEngine private constructor(
     private var updateAdded: String? = null
     private var existedBeforeUpdate = false
 
+    /** (GC #21941 nit) An update began and has not been settled: its rollback undoes the SSRC record. */
+    private var updateBegun = false
+
     private fun beginUpdate(added: Boolean) {
         ssrcs.begin()
+        updateBegun = true
         existedBeforeUpdate = videoExisted
         updateAdded = null
         pendingAdd = added
@@ -436,6 +453,7 @@ class WebRtcMediaEngine private constructor(
         val answer = on { checkNotNull(preparedAnswer) { "no prepared answer" }.also { preparedAnswer = null } }
         setLocal(pc, answer)
         on {
+            updateBegun = false
             updateAdded = null
             settleVideo(pc)
         }
@@ -446,7 +464,8 @@ class WebRtcMediaEngine private constructor(
         val state = on {
             // (GC #21889 item 8) Only when there is something to undo: a prepared answer dropped, or a description
             // pending; an already stable connection keeps its current sender.
-            if (preparedAnswer != null || pc.signalingState() != PeerConnection.SignalingState.STABLE) ssrcs.undo()
+            if (updateBegun) ssrcs.undo()
+            updateBegun = false
             preparedAnswer = null
             // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
             // again one that has (or has not) had video, as before the update.

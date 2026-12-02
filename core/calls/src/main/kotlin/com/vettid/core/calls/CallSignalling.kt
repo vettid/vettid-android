@@ -169,7 +169,8 @@ internal interface CallSignalling {
     /**
      * (C4) This device's `call.update` offer for an active form 2 call: the vault's window once it has accepted it,
      * or [VaultOpException] (`not_found`, `bad_request` with `highest`, `busy`, `limit`, `unsupported_type`). A call
-     * that cannot be updated (form 1) throws [CallSecurityException].
+     * that cannot be updated (gone, or form 1) throws [CallNotUpdatableException]; this device's SDP failing its own
+     * check against [media], [CallSecurityException].
      */
     suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
         throw VaultOpException("call.update", "unsupported_type")
