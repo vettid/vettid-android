@@ -267,6 +267,13 @@ class CallsControllerTest {
             state.value = state.value.copy(route = route)
         }
 
+        /** The member's own choices of route ([CallAudio.memberChoseRoute]). */
+        var memberChoices = 0
+
+        override fun memberChoseRoute() {
+            memberChoices++
+        }
+
         override fun stop() {
             on = false
             state.value = AudioState()
@@ -2405,6 +2412,20 @@ class CallsControllerTest {
         val c = videoController()
         videoAdded(c)
         assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /**
+     * (GC #22238) The app's own move to the speaker (video added) is no member's choice: the headsets just added keep
+     * their marks; the member's tap clears them.
+     */
+    @Test
+    fun onlyTheMembersChoiceClearsTheHeadsetMarks() = runTest {
+        val c = videoController()
+        videoAdded(c)
+        assertEquals(AudioRoute.SPEAKER, audio.chosen)
+        assertEquals("the app's move", 0, audio.memberChoices)
+        c.setRoute(AudioRoute.EARPIECE)
+        assertEquals("the member's tap", 1, audio.memberChoices)
     }
 
     /** (Item 3) Voice only keeps the route; added again, it moves again. */
