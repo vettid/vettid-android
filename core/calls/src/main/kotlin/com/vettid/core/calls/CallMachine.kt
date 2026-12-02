@@ -402,6 +402,12 @@ internal class CallMachine(
         /** (GC #21845 item 6) Placed as voice for want of the camera: its line shows once the call has its id. */
         var cameraRefused = false
 
+        /** (GC #21900 item 4) "Your camera stopped." still to be seen: shown when the call screen is seen again. */
+        var cameraStoppedLineOwed = false
+
+        /** When that line was last shown (it shows for [LINE_SHOWN_MS]). */
+        var cameraStoppedLineAtMs: Long? = null
+
         /** (C4) What the engine was last told of the camera ([applyCamera]); null: nothing yet. */
         var cameraApplied: Boolean? = null
 
@@ -581,7 +587,10 @@ internal class CallMachine(
                 // The camera stops in the background only (not for a system dialog or the app switcher: #21334), and comes
                 // back with the member's choice; nothing is sent.
                 inBackground = m.background
-                if (s != null) publish(s) // the camera with it ([applyCamera]), and the self-view
+                if (s != null) {
+                    publish(s) // the camera with it ([applyCamera]), and the self-view
+                    cameraStoppedLineSeen(s, m.background)
+                }
             }
             is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.packets)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
@@ -1320,7 +1329,7 @@ internal class CallMachine(
             MediaEvent.CameraStopped -> if (s.cameraApplied == true) {
                 s.cameraChoice = false
                 publish(s)
-                line(s, CallNotice.CAMERA_STOPPED)
+                cameraStoppedLine(s)
             }
         }
     }
@@ -2276,6 +2285,29 @@ internal class CallMachine(
         if (elapsedMs() - since >= timings.videoStreamWindow.toMillis()) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
     }
 
+    /**
+     * (GC #21900 item 4) "Your camera stopped." while the call screen can be seen; one that came as the member was leaving
+     * (or while away) is held and shown on the return, so the toggle off never comes without its reason.
+     */
+    private fun cameraStoppedLine(s: Session) {
+        if (inBackground) {
+            s.cameraStoppedLineOwed = true
+            return
+        }
+        s.cameraStoppedLineAtMs = elapsedMs()
+        line(s, CallNotice.CAMERA_STOPPED)
+    }
+
+    private fun cameraStoppedLineSeen(s: Session, background: Boolean) {
+        val at = s.cameraStoppedLineAtMs
+        if (background && at != null && elapsedMs() - at < LINE_SHOWN_MS) s.cameraStoppedLineOwed = true
+        if (!background && s.cameraStoppedLineOwed) {
+            s.cameraStoppedLineOwed = false
+            s.cameraStoppedLineAtMs = elapsedMs()
+            line(s, CallNotice.CAMERA_STOPPED)
+        }
+    }
+
     /** A one-time line for [s]'s call (GC #21845 item 6). */
     private fun line(s: Session, notice: CallNotice) {
         noticesFlow.tryEmit(CallLine(notice, s.callId))
@@ -2423,6 +2455,9 @@ internal class CallMachine(
         const val NO_SEQ = -1
 
         const val TAG = "CallMachine"
+
+        /** How long the call screen shows a one-time line (as CallViewModel's NOTICE_MS). */
+        const val LINE_SHOWN_MS = 6_000L
         const val NANOS_PER_MILLI = 1_000_000L
         const val MAX_PENDING_CANDIDATES = 256
 

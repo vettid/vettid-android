@@ -7,7 +7,7 @@ import com.vettid.core.calls.CallLine
 import com.vettid.core.calls.CallNotice
 import com.vettid.core.calls.CallPhase
 import com.vettid.core.calls.CallState
-import com.vettid.core.calls.CallsController
+import com.vettid.core.calls.CallScreenCalls
 import com.vettid.core.calls.CameraRequest
 import com.vettid.core.calls.CameraUse
 import com.vettid.core.calls.MicrophoneRequest
@@ -49,7 +49,7 @@ data class CallUiState(
  */
 @Suppress("TooManyFunctions") // one per button of the call screen
 @HiltViewModel
-class CallViewModel @Inject constructor(private val calls: CallsController) : ViewModel() {
+class CallViewModel @Inject constructor(private val calls: CallScreenCalls) : ViewModel() {
     private val prompt = MutableStateFlow<MicrophoneRequest?>(null)
     private val cameraPrompt = MutableStateFlow<CameraRequest?>(null)
     private val notice = MutableStateFlow<CallLine?>(null)
@@ -78,7 +78,10 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
         // The prompt for answering a call goes when that call does (the caller gave up, or it ended another way).
         viewModelScope.launch { calls.state.collect { call -> prompt.update { p -> p?.takeIf { stillWanted(it, call) } } } }
         // (C4) The camera prompt, as the microphone's: it goes with what it was for.
-        viewModelScope.launch { calls.cameraNeeded.collect { r -> cameraPrompt.value = r } }
+        // (GC #21900 item 1) A request is shown only while what it is for is still there.
+        viewModelScope.launch {
+            calls.cameraNeeded.collect { r -> if (cameraStillWanted(r, calls.state.value)) cameraPrompt.value = r }
+        }
         viewModelScope.launch {
             calls.state.collect { call ->
                 cameraPrompt.value?.let { r -> if (!cameraStillWanted(r, call)) cameraPrompt.value = null }
@@ -148,7 +151,9 @@ class CallViewModel @Inject constructor(private val calls: CallsController) : Vi
         fun stillWanted(request: MicrophoneRequest, call: CallState): Boolean {
             val live = call as? CallState.Live
             // (GC #21845 item 5) An answer holds only for the call it was for, while it rings.
-            return request.call != null || live?.phase == CallPhase.INCOMING && live.callId == request.callId
+            // (GC #21900 item 1) A call to place only while no call is live: one that rings meanwhile wins.
+            if (request.call != null) return live == null
+            return live?.phase == CallPhase.INCOMING && live.callId == request.callId
         }
 
         /**

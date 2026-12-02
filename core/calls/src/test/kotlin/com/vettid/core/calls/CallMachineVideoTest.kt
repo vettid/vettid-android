@@ -1520,5 +1520,29 @@ class CallMachineVideoTest {
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
     }
+
+    /** (GC #21900 item 4) The camera stopping while away: its line waits for the return. */
+    @Test
+    fun aCameraStoppedWhileAwayIsToldOnTheReturn() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        engine.emit(MediaEvent.CameraStopped) // as the member leaves: told now, but not seen
+        runCurrent()
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(1, told.size)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals("told again on the return", listOf(CallNotice.CAMERA_STOPPED, CallNotice.CAMERA_STOPPED), told.map { it.notice })
+        // Seen: a later return says nothing more.
+        advanceTimeBy(10_000)
+        m.appInBackground(true)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(2, told.size)
+    }
 }
 

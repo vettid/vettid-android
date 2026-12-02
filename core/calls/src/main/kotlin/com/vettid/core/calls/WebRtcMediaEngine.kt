@@ -1014,7 +1014,12 @@ class WebRtcMediaEngine private constructor(
             override val suites: List<MediaSuite> = SUITES
 
             // (GC #21845 item 4) Video only on a phone with a usable camera: known before any engine, for the buttons.
-            override val video: Boolean by lazy { CallCamera.hasCamera(context.applicationContext) }
+            // Kept once a camera is found; "none" is asked again (a camera service not ready yet hides nothing for good).
+            @Volatile
+            private var cameraSeen = false
+
+            override val video: Boolean
+                get() = cameraSeen || CallCamera.hasCamera(context.applicationContext).also { if (it) cameraSeen = true }
 
             override fun create(config: MediaConfig): MediaEngine {
                 // The check next to the dangerous code: whatever asked, a build that was not made for the phone

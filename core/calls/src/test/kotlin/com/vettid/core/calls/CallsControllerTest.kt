@@ -208,22 +208,28 @@ class CallsControllerTest {
     }
 
     private class Audio : CallAudio, CallTones {
-        override val state: StateFlow<AudioState> = MutableStateFlow(AudioState())
+        override val state = MutableStateFlow(AudioState())
         var on = false
         var ringBack = false
         var ringtone = false
         var chosen: AudioRoute? = null
 
+        /** The route the phone takes at the start: the earpiece, or a headset when one is connected. */
+        var startRoute = AudioRoute.EARPIECE
+
         override fun start() {
             on = true
+            state.value = AudioState(startRoute, listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER))
         }
 
         override fun setRoute(route: AudioRoute) {
             chosen = route
+            state.value = state.value.copy(route = route)
         }
 
         override fun stop() {
             on = false
+            state.value = AudioState()
         }
 
         override fun ringBack(on: Boolean) {
@@ -2007,9 +2013,14 @@ class CallsControllerTest {
         runCurrent()
         assertEquals(listOf(CameraRequest(CameraUse.CALL, "conn-1")), asked)
         assertTrue("nothing placed before the answer", videoEngines.created.isEmpty())
+        val lines = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { lines += it } }
+        runCurrent()
         c.cameraAnswered(asked.single(), granted = false)
         runCurrent()
         assertEquals(listOf(CallNotice.CAMERA_REFUSED), told)
+        // (GC #21900, M8) The line is the placed call's.
+        assertEquals(listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), lines)
         val engine = videoEngines.created.single() as FakeEngine
         assertTrue("a voice call", engine.videoCalls.isEmpty())
     }
@@ -2220,6 +2231,88 @@ class CallsControllerTest {
         c.answerVideoOffer(true)
         runCurrent()
         assertTrue(asked.isEmpty())
+    }
+
+    /** (Owner decision a, GC #21901) A video call goes to the speaker; a headset keeps the audio; voice stays on the earpiece. */
+    @Test
+    fun aVideoCallGoesToTheSpeaker() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        val e = videoEngines.created.last() as FakeEngine
+        e.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        e.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertTrue((c.state.value as CallState.Live).video)
+        assertEquals(AudioRoute.SPEAKER, audio.chosen)
+        // The member's own choice after that stands.
+        c.setRoute(AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.EARPIECE, audio.state.value.route)
+    }
+
+    @Test
+    fun aHeadsetKeepsAVideoCallsAudio() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(null, audio.chosen)
+    }
+
+    @Test
+    fun aVoiceCallStaysOnTheEarpiece() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = true) // answered voice only
+        assertEquals(null, audio.chosen)
+    }
+
+    /** (GC #21900, M18) A camera answer for another call than the live one does nothing. */
+    @Test
+    fun aCameraAnswerForAnotherCallDoesNothing() = runTest {
+        val c = videoController()
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        liveVideoCall(c, active = false)
+        c.cameraAnswered(CameraRequest(CameraUse.ANSWER, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T99"), granted = false)
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
+        assertTrue(told.isEmpty())
+    }
+
+    /** (GC #21900, m3/m4) Without a camera: Video sends nothing, and an accept is answered audio, nothing asked. */
+    @Test
+    fun withoutACameraVideoSendsNothingAndAnAcceptIsAudio() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        liveVideoCall(c, active = true)
+        val engine = videoEngines.created.last() as FakeEngine
+        val before = engine.videoCalls.toList()
+        c.setVideo(true)
+        runCurrent()
+        assertEquals("nothing sent", before, engine.videoCalls)
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertTrue(asked.isEmpty())
+    }
+
+    /** (Item 1) A call or a video call asked for while a call is live is not placed. */
+    @Test
+    fun noCallIsPlacedOverALiveOne() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        val made = videoEngines.created.size
+        camera = true
+        c.callVideo("conn-2")
+        c.call("conn-2")
+        runCurrent()
+        assertEquals(made, videoEngines.created.size)
     }
 }
 

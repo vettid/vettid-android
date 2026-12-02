@@ -240,7 +240,7 @@ class CallsController(
     private val testLog: (String) -> Unit = {},
     /** (C4) Whether the camera permission is granted: asked only when video is first used (ANDROID-PLAN 0.1.148). */
     private val cameraGranted: () -> Boolean = { false },
-) : CallAccess, CallServiceHost {
+) : CallAccess, CallServiceHost, CallScreenCalls {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
         check(config.plain) { "no test configuration by default" }
@@ -320,7 +320,7 @@ class CallsController(
             }
         }
     }
-    val audioState: StateFlow<AudioState> = audio.state
+    override val audioState: StateFlow<AudioState> = audio.state
 
     private val availabilityFlow = MutableStateFlow(CallAvailability.CLOSED)
     override val availability: StateFlow<CallAvailability> = availabilityFlow.asStateFlow()
@@ -352,7 +352,7 @@ class CallsController(
     private val cameraFlow = MutableSharedFlow<CameraRequest>(extraBufferCapacity = 1)
 
     /** (C4) A use of the camera waits for its permission: ask for it (the rationale, then the system), then [cameraAnswered]. */
-    val cameraNeeded: SharedFlow<CameraRequest> = cameraFlow.asSharedFlow()
+    override val cameraNeeded: SharedFlow<CameraRequest> = cameraFlow.asSharedFlow()
 
     private val noticeFlow = MutableSharedFlow<CallLine>(extraBufferCapacity = 4)
 
@@ -361,7 +361,7 @@ class CallsController(
      * member's own that failed ("Couldn't change the call. It's still going.", once per failed change), and a refused
      * camera.
      */
-    val notices: SharedFlow<CallLine> = noticeFlow.asSharedFlow()
+    override val notices: SharedFlow<CallLine> = noticeFlow.asSharedFlow()
 
     /** (C4, GC #21845 item 4) Whether this phone can make video calls (a usable camera): the video buttons show only then. */
     override val videoCalls: Boolean get() = engines.video
@@ -369,7 +369,7 @@ class CallsController(
     private val microphoneFlow = MutableSharedFlow<MicrophoneRequest>(extraBufferCapacity = 1)
 
     /** A call or an answer was held back for the microphone permission: ask for it, then call [call] or [answer] again. */
-    val microphoneNeeded: SharedFlow<MicrophoneRequest> = microphoneFlow.asSharedFlow()
+    override val microphoneNeeded: SharedFlow<MicrophoneRequest> = microphoneFlow.asSharedFlow()
 
     /**
      * Whether an offer may ring: the vault is open on this phone, at once or within [UNLOCK_WAIT] (the vault's events
@@ -445,6 +445,22 @@ class CallsController(
             }
         }
         scope.launch { machine.state.collect { around(it) } }
+        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a headset or
+        // Bluetooth has the audio (they keep it); dropping video leaves the route as it is. Once per time video comes on,
+        // so the member's own choice after that stands.
+        scope.launch {
+            var moved: String? = null
+            combine(machine.state, audio.state) { s, a -> s to a.route }.collect { (s, route) ->
+                val live = s as? CallState.Live
+                val video = live?.video == true
+                if (!video) {
+                    moved = null
+                } else if (moved != live?.callId && route != null) {
+                    moved = live?.callId
+                    if (route == AudioRoute.EARPIECE) audio.setRoute(AudioRoute.SPEAKER)
+                }
+            }
+        }
         // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
         scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
         // The calls known to have ended are kept across a lock of the vault, never into another vault.
@@ -487,7 +503,8 @@ class CallsController(
     // --- the member ---
 
     override fun call(connectionId: String) {
-        if (availabilityFlow.value != CallAvailability.READY) return
+        // (GC #21900 item 1) Never over a live call: a prompt answered late places nothing.
+        if (availabilityFlow.value != CallAvailability.READY || machine.state.value is CallState.Live) return
         if (microphoneGranted()) machine.call(connectionId) else microphoneFlow.tryEmit(MicrophoneRequest(connectionId))
     }
 
@@ -496,7 +513,7 @@ class CallsController(
      * camera it goes out as a voice call ([cameraAnswered]).
      */
     override fun callVideo(connectionId: String) {
-        if (availabilityFlow.value != CallAvailability.READY) return
+        if (availabilityFlow.value != CallAvailability.READY || machine.state.value is CallState.Live) return
         when {
             // No usable camera here (the button is hidden then): a voice call, the camera never asked for.
             !engines.video -> call(connectionId)
@@ -510,7 +527,7 @@ class CallsController(
      * Answers the ringing call; (C4) [withVideo] by the member's "Answer with video" only. The call notification's answer
      * has no room for the choice: voice only (ANDROID-PLAN 0.1.148), so the camera never starts from a notification.
      */
-    fun answer(withVideo: Boolean = false) {
+    override fun answer(withVideo: Boolean) {
         when {
             !microphoneGranted() ->
                 microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo && engines.video, callId = liveCallId()))
@@ -521,7 +538,7 @@ class CallsController(
     }
 
     /** (C4) "Video" ([on]) or "Voice only". Adding asks for the camera first if it is needed; dropping takes effect at once. */
-    fun setVideo(on: Boolean) {
+    override fun setVideo(on: Boolean) {
         when {
             on && !engines.video -> Unit // no usable camera: the button is hidden
             on && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ADD, callId = liveCallId()))
@@ -530,7 +547,7 @@ class CallsController(
     }
 
     /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer; turning on asks for the camera first. */
-    fun answerVideoOffer(accept: Boolean) {
+    override fun answerVideoOffer(accept: Boolean) {
         when {
             accept && !engines.video -> machine.answerVideoOffer(false) // no usable camera: answered audio
             accept && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT, callId = liveCallId()))
@@ -539,10 +556,10 @@ class CallsController(
     }
 
     /** (C4) "Camera": the member's own camera on or off, with no update (black frames while off). */
-    fun setCameraOn(on: Boolean) = machine.setCameraOn(on)
+    override fun setCameraOn(on: Boolean) = machine.setCameraOn(on)
 
     /** (C4) "Switch camera". */
-    fun switchCamera() = machine.switchCamera()
+    override fun switchCamera() = machine.switchCamera()
 
     /**
      * (C4) The member answered the camera prompt and the system's. With the permission, what waited goes on with video;
@@ -550,7 +567,7 @@ class CallsController(
      * offer of video is answered audio, and an add sends nothing; the member sees "The camera isn't allowed. This is a
      * voice call." The permission is read again here, whatever the screen said.
      */
-    fun cameraAnswered(request: CameraRequest, granted: Boolean) {
+    override fun cameraAnswered(request: CameraRequest, granted: Boolean) {
         val camera = granted && cameraGranted()
         val live = machine.state.value as? CallState.Live
         // A request for a live call that has gone (or been replaced) does nothing; a call to place needs calls open.
@@ -578,7 +595,7 @@ class CallsController(
     private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId
 
 
-    fun decline() = machine.decline()
+    override fun decline() = machine.decline()
 
     override fun hangUp() = machine.hangUp()
 
@@ -594,32 +611,32 @@ class CallsController(
      */
     fun appInBackground(background: Boolean) = machine.appInBackground(background)
 
-    fun setMuted(muted: Boolean) {
+    override fun setMuted(muted: Boolean) {
         note("set mute=$muted")
         machine.setMuted(muted)
     }
 
-    fun setRoute(route: AudioRoute) {
+    override fun setRoute(route: AudioRoute) {
         note("set route=$route")
         audio.setRoute(route)
     }
 
     /** A tap on one of the call screen's toggles ([what]: mute or speaker), before anything is decided of it. */
-    fun tapped(what: String) = note("tap $what")
+    override fun tapped(what: String) = note("tap $what")
 
     private fun note(line: String) {
         if (testBuild) testLog(line)
     }
 
-    fun dismiss() = machine.dismiss()
+    override fun dismiss() = machine.dismiss()
 
     override fun displayName(connectionId: String): String? = vault.notificationName(connectionId)
 
     /** The connection's name for the call screens. */
-    fun screenName(connectionId: String): String? = vault.name(connectionId)
+    override fun screenName(connectionId: String): String? = vault.name(connectionId)
 
     /** The connection's first name for the call screens' lines that use it. */
-    fun screenFirstName(connectionId: String): String? = vault.firstName(connectionId)
+    override fun screenFirstName(connectionId: String): String? = vault.firstName(connectionId)
 
     // --- the vault ---
 

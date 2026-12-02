@@ -69,10 +69,21 @@ internal class CallCamera(
     }
 
     /** Whether the phone has a camera this call can use: without one the engine offers and takes no video. */
-    val available: Boolean by lazy { context?.let { facings(it).isNotEmpty() } ?: false }
+    val available: Boolean get() = knownFacings().isNotEmpty()
 
     /** (GC #21845 item 4) Whether the phone has a camera facing each way: Switch camera is offered only then. */
-    val canSwitch: Boolean by lazy { context?.let { facings(it).size == 2 } ?: false }
+    val canSwitch: Boolean get() = knownFacings().size == 2
+
+    /** The cameras' facings, kept once found; an empty answer (the camera service not ready) is asked again (GC #21900). */
+    @Volatile
+    private var facingsSeen: Set<Boolean>? = null
+
+    private fun knownFacings(): Set<Boolean> =
+        facingsSeen ?: context?.let { facings(it) }?.takeIf { it.isNotEmpty() }?.also { facingsSeen = it } ?: emptySet()
+
+    /** Bumped at each start of capture: a camera event from before it is stale (GC #21900 nit). */
+    @Volatile
+    private var captureGen = 0
 
     /**
      * (The pair on #473) The answering device's hold until its first decrypted frame covers the camera too: the track is
@@ -97,9 +108,15 @@ internal class CallCamera(
      * that is not running). [done] is told the camera in use once the stack has switched; a failure (one camera, a
      * switch already going) changes nothing.
      */
+    @Suppress("ReturnCount") // no camera, not running, no context, no camera the other way
     fun switch(done: (Boolean) -> Unit) {
         val cam = capturer ?: return
         if (!capturing) return
+        // (GC #21900 item 2) The first camera facing the other way: the stack's own switch cycles through every camera
+        // (a second rear one included), so a tap could seem to do nothing.
+        val ctx = context ?: return
+        val cameras = Camera2Enumerator(ctx)
+        val other = runCatching { cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) != front } }.getOrNull() ?: return
         cam.switchCamera(
             object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
@@ -107,8 +124,9 @@ internal class CallCamera(
                     done(isFrontCamera)
                 }
 
-                override fun onCameraSwitchError(errorDescription: String?) = Unit
+                override fun onCameraSwitchError(errorDescription: String?) = post { onFacing(front) } // as it is
             },
+            other,
         )
     }
 
@@ -145,7 +163,13 @@ internal class CallCamera(
         front = cameras.isFrontFacing(name)
         onFacing(front)
         var made: CameraVideoCapturer? = null
-        made = cameras.createCapturer(name, events { post { if (capturer === made) failed() } })
+        made = cameras.createCapturer(
+            name,
+            events {
+                val gen = captureGen // read where the event fires: a capture started after it is not stopped by it
+                post { if (capturer === made && gen == captureGen) failed() }
+            },
+        )
         return made
     }
 
@@ -163,8 +187,10 @@ internal class CallCamera(
         if (wanted) {
             stopBlack()
             if (!capturing) {
+                captureGen++
                 cam.startCapture(WIDTH, HEIGHT, FPS)
                 capturing = true
+                onFacing(front) // as it reopens (after a failed switch too)
             }
         } else {
             if (capturing) runCatching { cam.stopCapture() }

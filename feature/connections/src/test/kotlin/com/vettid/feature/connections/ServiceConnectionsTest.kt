@@ -3,6 +3,8 @@
 
 package com.vettid.feature.connections
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -10,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.SavedStateHandle
 import com.vettid.core.data.social.ConnectionInfo
@@ -152,11 +155,29 @@ class ServiceConnectionsTest {
 
     // --- the detail ---
 
-    private fun detail(c: ConnectionInfo, canCall: Boolean = true) = rule.setContent {
+    private fun detail(c: ConnectionInfo, canCall: Boolean = true, videoCalls: Boolean = true) = rule.setContent {
         ConnectionDetailScreen(
-            ConnectionDetailUiState(c.id, c, null, loading = false, canCall = canCall),
+            ConnectionDetailUiState(c.id, c, null, loading = false, canCall = canCall, videoCalls = videoCalls),
             DetailActions(),
         )
+    }
+
+    /** (C4, GC #21900 m11) The pill's "Video call" beside Call, only on a phone with a usable camera. */
+    @Test
+    fun theVideoCallPillOnlyWithACamera() {
+        var camera by androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            ConnectionDetailScreen(
+                ConnectionDetailUiState(person().id, person(), null, loading = false, canCall = true, videoCalls = camera),
+                DetailActions(),
+            )
+        }
+        rule.onNodeWithContentDescription("Video call").assertExists()
+        rule.onNodeWithContentDescription("Call").assertExists()
+        camera = false
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Video call").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Call").assertExists()
     }
 
     @Test

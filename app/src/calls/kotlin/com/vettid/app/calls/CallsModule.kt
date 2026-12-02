@@ -15,6 +15,7 @@ import com.vettid.core.calls.AndroidCallTones
 import com.vettid.core.calls.CallGateway
 import com.vettid.core.calls.CallService
 import com.vettid.core.calls.CallVault
+import com.vettid.core.calls.CallScreenCalls
 import com.vettid.core.calls.CallsController
 import com.vettid.core.calls.MediaConfig
 import com.vettid.core.calls.VaultCallGateway
@@ -239,4 +240,8 @@ object CallsModule {
 
     @Provides
     fun callAccess(controller: CallsController): CallAccess = controller
+
+    /** The call screen's view of the calls (GC #21900 item 5: an interface, so the screen's view model is testable). */
+    @Provides
+    fun callScreenCalls(controller: CallsController): CallScreenCalls = controller
 }
