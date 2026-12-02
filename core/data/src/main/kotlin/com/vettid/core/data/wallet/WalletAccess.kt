@@ -22,6 +22,12 @@ interface WalletAccess {
      * ("Bitcoin wallet: <name>", ANDROID-PLAN §4 "The wallet's item elsewhere").
      */
     val wallets: StateFlow<List<WalletLabel>>
+
+    /**
+     * (Owner b, GC #20067) Send holds a payment typed and not signed: a way out of it the shell takes (the drawer, a notification,
+     * the approvals indicator) asks first, since it would pop Send and drop the payment. Never in a build without the wallet.
+     */
+    val sendDraft: StateFlow<Boolean>
 }
 
 /** A wallet as other screens name it: its id and the name the member gave it. Prints its type name only. */
@@ -34,4 +40,6 @@ object NoWalletAccess : WalletAccess {
     override val shown: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
     override val wallets: StateFlow<List<WalletLabel>> = MutableStateFlow(emptyList<WalletLabel>()).asStateFlow()
+
+    override val sendDraft: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 }
