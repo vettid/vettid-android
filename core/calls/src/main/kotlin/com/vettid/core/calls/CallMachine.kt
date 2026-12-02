@@ -1701,11 +1701,14 @@ internal class CallMachine(
         updateWork(s)
     }
 
-    /** The own offer [seq] is known accepted by its vault (its window, or the other side's answer to it). */
-    private fun ownOfferAccepted(s: Session, seq: Int) {
-        // (GC #21959 item 2) The seq used again, and this copy accepted: the undone add's mark at that seq goes. A stale
-        // refusal of the reuse keeps it (its first copy was accepted).
-        if (s.undoneOwnAdd == seq) s.undoneOwnAdd = null
+    /**
+     * The own offer [seq] is known accepted by its vault (its window, or the other side's answer to it: [byVault] false).
+     */
+    private fun ownOfferAccepted(s: Session, seq: Int, byVault: Boolean = true) {
+        // (GC #21959 item 2) The seq used again, and this copy accepted by its vault: the undone add's mark at that seq
+        // goes. A stale refusal of the reuse keeps it (its first copy was accepted). (GC #21986) An answer alone may be
+        // the first copy's: the mark then waits for that answer to apply ([onUpdateApplied]).
+        if (byVault && s.undoneOwnAdd == seq) s.undoneOwnAdd = null
         s.updateHighest = maxOf(s.updateHighest, seq)
         s.iceMessages = 0 // an accepted offer starts the call's 256 count again
         scheduleFlush(s, timings.iceBatch)
@@ -1838,13 +1841,10 @@ internal class CallMachine(
                 s.ownUpdateAnswered = true
                 if (!s.ownUpdateOpen) {
                     s.ownUpdateOpen = true
-                    ownOfferAccepted(s, u.seq)
+                    ownOfferAccepted(s, u.seq, byVault = false)
                 }
                 if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
-                    // A video answer to this audio offer is not used: rolled back (the other side applied it, so a
-                    // restoring offer follows), the call as it was.
-                    rollBackOwn(s)
-                    updateWork(s)
+                    videoAnswerToAudio(s, u.seq)
                     return
                 }
                 s.ownAnswerMedia = u.media
@@ -2057,8 +2057,37 @@ internal class CallMachine(
         updateWork(s)
     }
 
+    /**
+     * A video answer to this device's audio offer [seq]: not used, rolled back (the other side applied it, so a restoring
+     * offer follows), the call as it was. (GC #21986) At the undone add's seq while its reuse is out, it is the first
+     * copy's answer: the other side applied the add, and the call ends.
+     */
+    private fun videoAnswerToAudio(s: Session, seq: Int) {
+        if (s.undoneOwnAdd == seq) {
+            endForAnUndoneAdd(s)
+            return
+        }
+        rollBackOwn(s)
+        updateWork(s)
+    }
+
+    /**
+     * (GC #21986) The undone add's mark at [m]'s seq waits for that answer to apply: applied, it was the reuse's own
+     * answer and the mark goes; not applied, it was the first copy's (the add was applied there), and the call ends.
+     * Whether the call ended.
+     */
+    private fun undoneAddAnswerSettled(s: Session, m: Msg.UpdateApplied): Boolean {
+        val ends = s.undoneOwnAdd == m.update && !m.ok
+        when {
+            s.undoneOwnAdd != m.update -> Unit
+            m.ok -> s.undoneOwnAdd = null
+            else -> endForAnUndoneAdd(s)
+        }
+        return ends
+    }
+
     private fun onUpdateApplied(s: Session, m: Msg.UpdateApplied) {
-        if (s.ownUpdate != m.update) return
+        if (s.ownUpdate != m.update || undoneAddAnswerSettled(s, m)) return
         if (!m.ok) {
             // Not usable here, but the other side applied it: rolled back, and a restoring offer follows.
             rollBackOwn(s)

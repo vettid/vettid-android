@@ -1780,5 +1780,57 @@ class CallMachineVideoTest {
         assertFalse(live(m).cameraRunning)
         assertEquals(listOf(CallNotice.CAMERA_STOPPED), told)
     }
+
+    // --- (GC #21986) the first copy's answer while its seq's reuse is out ---
+
+    /** The undone add at seq 1, then an audio restart reusing seq 1 still at the vault (its response held). */
+    private fun kotlinx.coroutines.test.TestScope.reuseOut(m: CallMachine): FakeEngine {
+        val engine = callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") } // may have reached: marked at 1
+        m.setVideo(true)
+        runCurrent()
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.updateGate = gate() // the reuse's response from the vault waits
+        m.setVideo(false)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 again", updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        return engine
+    }
+
+    /** The first copy's answer (a video answer: our add) arrives first: the add was applied, the call ends. */
+    @Test
+    fun theFirstCopysAnswerDuringTheReuseEndsTheCall() = runTest {
+        val m = machine()
+        reuseOut(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** The first copy's answer that does not apply to the reuse: ends too. */
+    @Test
+    fun anAnswerThatDoesNotApplyDuringTheReuseEndsTheCall() = runTest {
+        val m = machine()
+        val engine = reuseOut(m)
+        engine.onUpdateAnswer = { throw IllegalStateException("not this offer's") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** The reuse's own answer applies: the mark goes, and the call stays live. */
+    @Test
+    fun theReusesOwnAnswerAppliesAndStaysLive() = runTest {
+        val m = machine()
+        reuseOut(m)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+        // A late answer at that seq afterwards is no evidence any more.
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
 }
 
