@@ -89,7 +89,8 @@ class RouteRequestTest {
         // (GC #22027 item 1) Earbuds already connected: a headset added keeps the speaker unless it is the route preferred.
         val earbuds = listOf(AudioRoute.BLUETOOTH, AudioRoute.EARPIECE, AudioRoute.SPEAKER)
         assertEquals("a wired headset added, not listed yet: the speaker stays", null, to(AudioRoute.SPEAKER, earbuds, wired))
-        assertEquals("listed, but the earbuds are preferred: the speaker stays", null, to(AudioRoute.SPEAKER, earbuds + AudioRoute.WIRED, wired))
+        val listed = earbuds + AudioRoute.WIRED
+        assertEquals("listed, but the earbuds are preferred: the speaker stays", null, to(AudioRoute.SPEAKER, listed, wired))
         assertEquals("a Bluetooth headset added takes it", AudioRoute.BLUETOOTH, to(AudioRoute.SPEAKER, earbuds, bt))
     }
 

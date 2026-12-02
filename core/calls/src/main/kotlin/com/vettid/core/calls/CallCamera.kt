@@ -227,12 +227,9 @@ internal class CallCamera(
      */
     private fun openInitialized(ctx: Context, helper: SurfaceTextureHelper, s: VideoSource): CameraVideoCapturer? {
         val made = open(ctx) ?: return null
-        try {
-            made.initialize(helper, ctx, s.capturerObserver)
-        } catch (e: RuntimeException) {
-            runCatching { made.dispose() }
-            throw e
-        }
+        runCatching { made.initialize(helper, ctx, s.capturerObserver) }
+            .onFailure { runCatching { made.dispose() } }
+            .getOrThrow()
         onFacing(front)
         return made
     }
