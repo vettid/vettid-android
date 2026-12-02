@@ -48,6 +48,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.VerbatimTtsAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -116,6 +121,15 @@ fun PairScreen(state: PairUiState, actions: PairActions, modifier: Modifier = Mo
     DisposableEffect(Unit) { onDispose { PairingClipboard.ended(context) } }
     LaunchedEffect(stage) {
         if (stage !is PairingStage.Code && stage !is PairingStage.Creating) PairingClipboard.ended(context)
+    }
+    // Another pairing's code shown (Show a link instead: the short code's pairing was rejected): the copied one is worthless.
+    val shownId = (stage as? PairingStage.Code)?.code?.pairingId
+    var lastShown by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(shownId) {
+        if (shownId != null) {
+            if (lastShown != null && lastShown != shownId) PairingClipboard.ended(context)
+            lastShown = shownId
+        }
     }
     when {
         stage is PairingStage.Code -> CodeStep(stage.code, state, actions, now, modifier, desktop)
@@ -333,8 +347,10 @@ private fun ShortCode(shown: String, relay: String?) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(Spacing.m)
-                    .semantics { contentDescription = shortCodeSpoken(shown) }
-                    .testTag("pair_short_code"),
+                    .clearAndSetSemantics {
+                        text = shortCodeSpoken(shown)
+                        testTag = "pair_short_code"
+                    },
             )
         }
     }
@@ -349,9 +365,19 @@ private fun ShortCode(shown: String, relay: String?) {
     }
 }
 
-/** The short code for a screen reader: its symbols one by one, the hyphen left out ("7 K 3 Q, M 9 P 2"). */
-internal fun shortCodeSpoken(shown: String): String =
-    shown.split("-").joinToString(", ") { half -> half.toList().joinToString(" ") }
+/**
+ * The short code for a screen reader: its symbols one by one, each half a verbatim span (so a letter is read as a letter, never
+ * as a word: "A" is not the article), the hyphen left out ("7 K 3 Q, M 9 P 2").
+ */
+internal fun shortCodeSpoken(shown: String): AnnotatedString = buildAnnotatedString {
+    shown.split("-").forEachIndexed { n, half ->
+        if (n > 0) append(", ")
+        val spaced = half.toList().joinToString(" ")
+        pushTtsAnnotation(VerbatimTtsAnnotation(half))
+        append(spaced)
+        pop()
+    }
+}
 
 @Composable
 private fun CreateFailed(state: PairUiState, actions: PairActions, modifier: Modifier, title: Int) {

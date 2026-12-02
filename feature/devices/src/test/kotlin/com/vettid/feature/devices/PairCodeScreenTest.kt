@@ -48,7 +48,8 @@ class PairCodeScreenTest {
     fun theCodeIsShownInTwoHalvesWithTheApprovedBodyAndNoQr() {
         show(short())
         rule.onNodeWithText("Type this code into the agent on your computer. It works once and expires in 10 minutes.").assertIsDisplayed()
-        rule.onNodeWithTag("pair_short_code").assertTextEquals("7K3Q-M9P2")
+        // Drawn as `shown` (7K3Q-M9P2, PairingCode's own test); its semantics are what TalkBack reads.
+        rule.onNodeWithTag("pair_short_code").assertTextEquals("7 K 3 Q, M 9 P 2")
         rule.onNodeWithTag("pair_qr").assertDoesNotExist()
         rule.onNodeWithTag("pair_link").assertDoesNotExist()
         // The built-in relay: no relay line.
@@ -73,9 +74,12 @@ class PairCodeScreenTest {
     @Test
     fun talkBackReadsTheCodeSymbolBySymbol() {
         show(short())
-        val said = rule.onNodeWithTag("pair_short_code").fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
-        assertEquals(listOf("7 K 3 Q, M 9 P 2"), said)
-        assertEquals("A B C D, E F G H", shortCodeSpoken("ABCD-EFGH"))
+        val said = rule.onNodeWithTag("pair_short_code").fetchSemanticsNode().config[SemanticsProperties.Text]
+        assertEquals(listOf("7 K 3 Q, M 9 P 2"), said.map { it.text })
+        val spoken = shortCodeSpoken("ABCD-EFGH")
+        assertEquals("A B C D, E F G H", spoken.text)
+        // Each half is read verbatim, symbol by symbol.
+        assertEquals(listOf("ABCD", "EFGH"), spoken.getTtsAnnotations(0, spoken.length).map { (it.item as androidx.compose.ui.text.VerbatimTtsAnnotation).verbatim })
     }
 
     @Test
@@ -83,6 +87,24 @@ class PairCodeScreenTest {
         show(short())
         rule.onNodeWithText("Show a link instead").performScrollTo().performClick()
         assertEquals(listOf("link"), calls)
+    }
+
+    /** A copied short code is cleared from the clipboard once another pairing's code is shown (Show a link instead). */
+    @Test
+    fun aCopiedCodeIsClearedWhenTheLinkReplacesIt() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+        val link = InviteQr(InviteKind.AGENT, "https://relay.vettid.test", "abcdefghijklmnopqrstuvwxyz", ByteArray(32) { 1 }, ByteArray(32) { 2 }, exp.epochSecond).link()
+        val stage = androidx.compose.runtime.mutableStateOf<PairingStage>(PairingStage.Code(short()))
+        rule.setContent { PairScreen(PairUiState(PairingState(stage.value)), PairActions(), now = { now }) }
+        rule.onNodeWithTag("pair_copy").performScrollTo().performClick()
+        assertEquals("7K3Q-M9P2", cm.primaryClip?.getItemAt(0)?.text?.toString())
+        stage.value = PairingStage.Creating
+        rule.waitForIdle()
+        assertEquals("not while the link is made", "7K3Q-M9P2", cm.primaryClip?.getItemAt(0)?.text?.toString())
+        stage.value = PairingStage.Code(PairingCode("p2", link, exp))
+        rule.waitForIdle()
+        assertEquals(null, cm.primaryClip?.getItemAt(0)?.text?.toString())
     }
 
     @Test

@@ -50,8 +50,13 @@ class PairingCodeFormTest {
         val queue = ArrayDeque(answers.toList())
         val calls: MutableList<String> = CopyOnWriteArrayList()
 
+        /** Runs before the answer of each create returns (its number, from 1). */
+        var beforeAnswer: (Int) -> Unit = {}
+        private var creates = 0
+
         override suspend fun create(role: PairRole, code: Boolean): JsonObject {
             calls += if (code) "create:code" else "create:link"
+            beforeAnswer(++creates)
             return when (val a = queue.removeFirst()) {
                 is JsonObject -> a
                 else -> throw VaultOpException("device.pair.create", a as String)
@@ -119,7 +124,7 @@ class PairingCodeFormTest {
     }
 
     @Test
-    fun aCodeOrRelayThatDoesNotReadIsNeverShownAndIsRejected() = runTest {
+    fun aCodeOrRelayThatDoesNotReadIsNeverShownAndTheLinkIsMade() = runTest {
         val badCodes = listOf("7K3QM9P", "7K3QM9P22", "7k3qm9p2", "7K3QM9P0", "7K3QM9P1", "7K3QM9PO", "7K3QM9PI", "7K3QM9PL", "7K3Q-M9P")
         val badRelays = listOf(
             "http://relay.example.org", "https://relay.example.org/", "https://Relay.example.org", "https://relay.example.org:443",
@@ -129,11 +134,13 @@ class PairingCodeFormTest {
         )
         val cases = badCodes.map { coded("p1", code = it) } + badRelays.map { coded("p1", r = it) }
         for (answer in cases) {
-            val ops = Ops(answer)
+            // Never shown, its pairing rejected; the link is made, so the member is not left without a way to pair.
+            val ops = Ops(answer, linked("p2"))
             val m = manager(ops)
             m.start(PairRole.AGENT, Any())
             runCurrent()
-            assertEquals("$answer ${m.state.value} ${ops.calls}", FailureKind.OTHER, m.state.value.error)
+            assertEquals("$answer ${m.state.value} ${ops.calls}", "p2", m.code().pairingId)
+            assertTrue(m.code().link != null)
             pump { "reject:p1" in ops.calls }
             m.clear()
         }
@@ -235,6 +242,36 @@ class PairingCodeFormTest {
         assertTrue(m.state.value.stage is PairingStage.Idle)
         assertTrue(m.state.value.error != null)
         assertEquals(listOf("create:code", "create:code"), ops.calls.filter { it.startsWith("create") })
+        // The code-less pairing is rejected however the re-ask ends.
+        pump { "reject:p1" in ops.calls }
+    }
+
+    /**
+     * A start superseded while its code-less answer comes back (here a lock) asks nothing more: a second code request would
+     * cancel the code another start shows. Its code-less pairing is rejected.
+     */
+    @Test
+    fun aSupersededStartAsksNoMore() = runTest {
+        val ops = Ops(codeless("p1"), coded("p2"), linked("p3"))
+        val m = manager(ops)
+        ops.beforeAnswer = { n -> if (n == 1) m.clear() }
+        m.start(PairRole.AGENT, Any())
+        runCurrent()
+        pump { "reject:p1" in ops.calls }
+        assertEquals(listOf("create:code"), ops.calls.filter { it.startsWith("create") })
+        assertTrue(m.state.value.stage is PairingStage.Idle)
+    }
+
+    /** The same when the re-ask is refused `limit`: superseded meanwhile, no link is asked for. */
+    @Test
+    fun aSupersededStartMakesNoLink() = runTest {
+        val ops = Ops(codeless("p1"), "limit", linked("p3"))
+        val m = manager(ops)
+        ops.beforeAnswer = { n -> if (n == 2) m.clear() }
+        m.start(PairRole.AGENT, Any())
+        runCurrent()
+        pump { "reject:p1" in ops.calls }
+        assertEquals(listOf("create:code", "create:code"), ops.calls.filter { it.startsWith("create") })
     }
 
     @Test
@@ -247,7 +284,8 @@ class PairingCodeFormTest {
         runCurrent()
         assertEquals("p2", m.code().pairingId)
         assertTrue(m.code().link != null)
-        pump { "reject:p1" in ops.calls }
+        // The code is rejected first, then the link is asked for.
+        assertTrue(ops.calls.indexOf("reject:p1") in 0 until ops.calls.indexOf("create:link"))
         // New code on the link screen: a link (no form).
         expire()
         m.start(PairRole.AGENT, screen)
