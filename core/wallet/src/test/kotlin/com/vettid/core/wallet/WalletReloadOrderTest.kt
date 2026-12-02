@@ -166,6 +166,26 @@ class WalletReloadOrderTest {
         assertEquals(100_000L, shown(m, w.id).perTxSats)
     }
 
+    /**
+     * A list read numbered after a lower was sent but answered before the vault applied it does not hide the lower: the vault's
+     * version decides, not the numbers.
+     */
+    @Test
+    fun aLaterReadAnsweredBeforeTheChangeDoesNotHideIt() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val hold = CompletableDeferred<Unit>()
+        ops.capsHold = hold
+        val lower = CoroutineScope(Dispatchers.Default).async { m.lowerCaps(w.id, 100_000, null) }
+        withTimeout(WAIT_MS) { ops.capsEntered.await() }
+        m.refresh()
+        hold.complete(Unit)
+        lower.await()
+        assertEquals(100_000L, shown(m, w.id).perTxSats)
+        assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
+    }
+
     /** One wallet's change does not drop another wallet's reload. */
     @Test
     fun aChangeToAnotherWalletLetsAReloadLand() = runBlocking {

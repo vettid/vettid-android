@@ -523,12 +523,16 @@ class WalletsManager(
 
     /**
      * Shows [change] and marks each wallet it changed (added, removed or different) with [at] ([walletAt]). A wallet that shows a
-     * read begun after [at] (a reload sent after this change's request: it already holds the change) is kept as shown, so an
+     * read begun after [at] and at a version no older than the change's (it already holds the change) is kept as shown, so an
      * older patch never puts its version back. Under [lock].
      */
     private fun showChanged(at: Long, change: (List<VaultWallet>) -> List<VaultWallet>) {
         val before = walletsFlow.value.associateBy { it.id }
-        val after = change(walletsFlow.value).map { w -> before[w.id]?.takeIf { (walletAt[w.id] ?: 0L) > at } ?: w }
+        val after = change(walletsFlow.value).map { w ->
+            // The vault's version decides: a read numbered later may still have been answered before the change was applied
+            // (a request retried after a stale credential, or sent later than its number), and then it does not hold it.
+            before[w.id]?.takeIf { (walletAt[w.id] ?: 0L) > at && it.version >= w.version } ?: w
+        }
         walletsFlow.value = after
         val now = after.associateBy { it.id }
         for (id in before.keys + now.keys) if (before[id] != now[id]) walletAt[id] = maxOf(walletAt[id] ?: 0L, at)

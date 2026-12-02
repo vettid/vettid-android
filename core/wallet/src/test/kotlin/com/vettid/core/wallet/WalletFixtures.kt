@@ -206,8 +206,17 @@ internal class FakeWalletOps : WalletOps {
     /** When set, completed once a limit change reached the fake vault (before it waits for [capsGate]). */
     var capsReached: CompletableDeferred<Unit>? = null
 
+    /** When set, `wallet.caps.set` waits here before the vault applies it ([capsEntered] completed first). */
+    var capsHold: CompletableDeferred<Unit>? = null
+    val capsEntered = CompletableDeferred<Unit>()
+
     override suspend fun capsSet(walletId: String, version: Long, perTx: Long?, perPeriod: Long?): Long {
         calls += "caps.set:$perTx:$perPeriod"
+        capsHold?.let { hold ->
+            capsHold = null
+            capsEntered.complete(Unit)
+            hold.await()
+        }
         capsSetFails?.let { refuse("wallet.caps.set", it) }
         val w = wallets.getValue(walletId)
         if (version != w.version) refuse("wallet.caps.set", "conflict")
