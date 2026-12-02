@@ -400,7 +400,7 @@ internal fun rememberOwnerCheckMode(
         val (g, list, a) = now
         ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
     }) { latched = true }
-    val member = askedCover(asked, latched, guard)
+    val member = askedCover(asked, latched, settled, guard)
     GuardCoversWhileLatched(latched || member.mode != null, guard)
     val undecided = wantsCover || member.waiting || firstFrameDue(gate, mark.passed, latched, settled)
     return OwnerCheckCover(
@@ -422,15 +422,17 @@ private class AskedCover(val mode: OwnerCheckMode?, val waiting: Boolean)
 
 /**
  * (GC #20021) The check the member asked for ([asked]: VOLUNTARY, HOLD_OFF), shown or not. It covers the shell as a due one
- * does, so it wipes the secrets first, while the dialogs still compose (VAULT-MESSAGING §3.6.5), and shows only then. Shown is
+ * does, so it wipes the secrets first, while the dialogs still compose (VAULT-MESSAGING §3.6.5), and shows only then; in a new
+ * composition, as a due one, not before its first frame ([settled]), so a dialog of that composition has reported its window
+ * and registered its wipe. Shown is
  * kept across a state restore (the guard covers again at once, so a dialog's field that registers late is blanked) and
  * through a due check latched over it (that check wiped already), so neither brings the dialogs back for a frame.
  */
 @Composable
-private fun askedCover(asked: OwnerCheckMode?, latched: Boolean, guard: InputGuard): AskedCover {
+private fun askedCover(asked: OwnerCheckMode?, latched: Boolean, settled: Boolean, guard: InputGuard): AskedCover {
     var covered by rememberSaveable { mutableStateOf(false) }
     val now by rememberUpdatedState(asked)
-    CoverWhenWanted(asked != null && !latched && !covered, guard, stillWanted = { now != null }) { covered = true }
+    CoverWhenWanted(asked != null && !latched && !covered && settled, guard, stillWanted = { now != null }) { covered = true }
     SideEffect {
         if (asked == null) covered = false else if (latched) covered = true
     }
@@ -439,9 +441,9 @@ private fun askedCover(asked: OwnerCheckMode?, latched: Boolean, guard: InputGua
 }
 
 /**
- * (#17918) The guard covers exactly while the check covers the shell ([latched]: a due check, also one restored from saved
- * state; or (GC #20021) one the member asked for, once shown), and lets go when it ends however it comes (a pass, `gated`
- * false for long enough, the member's check closed).
+ * (#17918) The guard covers exactly while the check covers the shell, and lets go when it ends however it comes (a pass, `gated`
+ * false for long enough, the member's check closed). [latched] here means "covers": a due check latched (also one restored from
+ * saved state), or (GC #20021) one the member asked for, once shown.
  */
 @Composable
 private fun GuardCoversWhileLatched(latched: Boolean, guard: InputGuard) {

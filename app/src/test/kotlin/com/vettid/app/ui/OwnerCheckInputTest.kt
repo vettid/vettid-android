@@ -339,6 +339,69 @@ class OwnerCheckInputTest {
         assertEquals("", pin)
     }
 
+    /**
+     * (GC #20021) A new composition (a rotation's restore) with the member's check asked and not yet shown: it waits for the
+     * composition's first frame as a due one does, so the PIN of a dialog that runs late is wiped before it shows.
+     */
+    @Test
+    fun `a new composition with the member's check asked wipes a dialog's PIN before it shows`() = askedWipesFirst(Screen.SECRET_DIALOG)
+
+    @Test
+    fun `a new composition with the member's check asked wipes a sheet's PIN before it shows`() = askedWipesFirst(Screen.SECRET_SHEET)
+
+    @Test
+    fun `a new composition with the member's check asked wipes a date picker's PIN before it shows`() =
+        askedWipesFirst(Screen.SECRET_DATE)
+
+    private fun askedWipesFirst(window: Screen) {
+        screen = window
+        pin = "1234"
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.mainClock.autoAdvance = false
+        show()
+        rule.mainClock.advanceTimeBy(WINDOW_WAIT_MS / 2)
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("", pin)
+        rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
+        assertEquals(true, shellGuard!!.covering)
+    }
+
+    /** (GC #20021) "Check now" over a screen's own PIN field (the banner's, not a dialog): wiped too, as a due check wipes it. */
+    @Test
+    fun `a check the member asks for wipes a PIN typed in the screen`() {
+        screen = Screen.CREDENTIAL_PROMPT
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("", pin)
+    }
+
+    /** (GC #20021) A due check latching over the member's check already shown: it takes over, then the member's shows again. */
+    @Test
+    fun `a due check over the member's shown check takes over and gives it back`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        val frames = dialogFrames
+        due(overdue = true)
+        rule.waitForIdle()
+        checkShown()
+        assertEquals(OwnerCheckMode.GATED, cover!!.mode)
+        assertEquals(true, shellGuard!!.covering)
+        passCheck()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog never came back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
+    }
+
     /** (GC #20021) The member's check asked for under a due one: when the due one lets go, it shows at once. */
     @Test
     fun `a member's check under a due one shows when the due one lets go`() {
@@ -353,6 +416,7 @@ class OwnerCheckInputTest {
         asked = OwnerCheckMode.VOLUNTARY
         rule.waitForIdle()
         val frames = dialogFrames
+        // `gated` false long enough lets the due one go (the unlatch path); the member's is still asked.
         passCheck()
         rule.onNodeWithTag("asked").assertExists()
         assertEquals("the dialog did not come back", frames, dialogFrames)
