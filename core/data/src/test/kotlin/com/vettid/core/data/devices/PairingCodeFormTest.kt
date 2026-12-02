@@ -204,7 +204,12 @@ class PairingCodeFormTest {
         runCurrent()
         assertEquals("p2", m.code().pairingId)
         assertEquals("7K3QM9P2", m.code().short)
-        // The cached copy's pairing is the same request's: nothing to reject when the code came.
+        // The re-ask's pairing replaced the code-less one: nothing is rejected (given time to arrive, on the request thread).
+        val end = System.nanoTime() + 500_000_000
+        while (System.nanoTime() < end) {
+            runCurrent()
+            Thread.sleep(5)
+        }
         assertEquals(listOf("create:code", "create:code"), ops.calls)
     }
 
