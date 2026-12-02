@@ -521,6 +521,25 @@ class OwnerCheckInputTest {
         checkShown()
     }
 
+    /**
+     * (GC #20021) The member's check waits for a window that never shows, as a due one does, and meanwhile the shell counts as
+     * coming (what is shown once is not taken as seen), then it shows.
+     */
+    @Test
+    fun `the member's check waits for an opening window, coming meanwhile`() {
+        screen = Screen.STUCK_WINDOW
+        rule.mainClock.autoAdvance = false
+        show()
+        rule.mainClock.advanceTimeBy(100)
+        asked = OwnerCheckMode.VOLUNTARY
+        Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(500)
+        assertEquals(null, cover!!.mode)
+        assertEquals("coming while it waits", true, cover!!.coming)
+        rule.mainClock.advanceTimeBy(700)
+        assertEquals(OwnerCheckMode.VOLUNTARY, cover!!.mode)
+    }
+
     /** (#17918) Once a check has passed, a PIN typed in a window that opens then is the member's: it is kept. */
     @Test
     fun `a PIN in a window opened after a passed check is kept`() {
