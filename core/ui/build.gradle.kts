@@ -10,6 +10,9 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+    // The test fixtures are compiled with the Compose plugin: they need its runtime (through compose-ui).
+    testFixturesImplementation(platform(libs.androidx.compose.bom))
+    testFixturesImplementation(libs.androidx.compose.ui)
     testImplementation(libs.junit)
     // SecretFieldAutofillTest: Compose semantics and the host view under Robolectric.
     testImplementation(libs.robolectric)
@@ -19,6 +22,8 @@ dependencies {
 }
 
 android {
+    // (GC #20071) Test-only hooks (InputGuardTesting.kt) live in the test fixtures, out of the app's code.
+    testFixtures.enable = true
     testOptions.unitTests {
         isIncludeAndroidResources = true
         // Robolectric's API 36 runtime reaches into the JDK's file descriptor internals.

@@ -1212,6 +1212,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // TagColorsViewModelTest: the in-memory tags and owner check (TEST ONLY).
     testImplementation(projects.core.testing)
+    // (GC #20071) InputGuard's test-only window hook (OwnerCheckInputTest).
+    testImplementation(testFixtures(projects.core.ui))
     // The account sheet rendered under Robolectric (as :core:ui's FormScaffoldHeaderTest).
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.androidx.compose.bom))
