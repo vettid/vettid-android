@@ -457,8 +457,10 @@ class DeviceAsksScreenTest {
     /** The list row says the length as the screen offers it. */
     @Test
     fun theRowOfARequestNotInWholeMinutesSaysItRoundedDown() {
-        list(session(seconds = 5_430))
-        rule.onNodeWithText("Agent · for 90 minutes · Waiting for 8 more minutes").assertIsDisplayed()
+        list(session(seconds = 3_630), session(seconds = 30).copy(id = "s30"))
+        // 3,630 s is the 1-hour row (not "60 minutes"); 30 s is "1 minute" (not "30 seconds").
+        rule.onNodeWithText("Agent · for 1 hour · Waiting for 8 more minutes").assertIsDisplayed()
+        rule.onNodeWithText("Agent · for 1 minute · Waiting for 8 more minutes").assertIsDisplayed()
     }
 
     @Test
