@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +68,13 @@ class OwnerCheckInputTest {
 
     private var cover: OwnerCheckCover? = null
 
+    /** (GC #20021) A check the member asked for ("Check now", or the hold's), as AppShell passes it. */
+    private var asked by mutableStateOf<OwnerCheckMode?>(null)
+    private var shellGuard: InputGuard? = null
+
+    /** How many times the dialog's content was composed: a dialog that comes back for a frame counts. */
+    private var dialogFrames = 0
+
     private fun due(overdue: Boolean = false, deadline: Instant? = null) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = deadline)
         // With the clock held by hand nothing else tells the composition that state changed.
@@ -86,7 +94,8 @@ class OwnerCheckInputTest {
     @Composable
     private fun Shell() {
         val guard = remember { InputGuard() }
-        val covering = rememberOwnerCheckMode(gate, onList = screen == Screen.DRAWER, guard = guard, asked = null, holds = { tickShowing })
+        shellGuard = guard
+        val covering = rememberOwnerCheckMode(gate, onList = screen == Screen.DRAWER, guard = guard, asked = asked, holds = { tickShowing })
         cover = covering
         val mode = covering.mode
         Box {
@@ -110,7 +119,10 @@ class OwnerCheckInputTest {
                     Screen.SECRET_DIALOG -> AlertDialog(
                         onDismissRequest = {},
                         confirmButton = {},
-                        text = { SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin")) },
+                        text = {
+                            SideEffect { dialogFrames++ }
+                            SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin"))
+                        },
                     )
                     // The same prompt in a sheet, and in a date picker's body: the shell's other windows.
                     Screen.SECRET_SHEET -> ModalBottomSheet(onDismissRequest = {}) { DialogPin() }
@@ -127,6 +139,7 @@ class OwnerCheckInputTest {
                 }
             }
             if (mode == OwnerCheckMode.GATED) Text("check", Modifier.testTag("check"))
+            if (mode == OwnerCheckMode.VOLUNTARY || mode == OwnerCheckMode.HOLD_OFF) Text("asked", Modifier.testTag("asked"))
             // The call screen is drawn after the shell, above everything in it (CallOverlay).
             if (callUp) Text("call", Modifier.testTag("call"))
         }
@@ -273,6 +286,142 @@ class OwnerCheckInputTest {
         rule.waitForIdle()
         checkShown()
         assertEquals("draft", rule.onNodeWithTag("editor").fetchSemanticsNode().config.editableText())
+    }
+
+    /**
+     * (GC #20021) A check the member asks for covers the shell as a due one does: a PIN typed in a dialog is wiped before the
+     * dialog is hidden, for "Check now" and for the hold's check alike; the guard covers while it shows and lets go after.
+     */
+    @Test
+    fun `a check the member asks for wipes a PIN in a dialog first`() {
+        for (mode in listOf(OwnerCheckMode.VOLUNTARY, OwnerCheckMode.HOLD_OFF)) {
+            asked = null
+            screen = Screen.SECRET_DIALOG
+            pin = "1234"
+            if (mode == OwnerCheckMode.VOLUNTARY) show()
+            rule.waitForIdle()
+            rule.onNodeWithTag("dialog_pin").assertExists()
+            asked = mode
+            rule.waitForIdle()
+            rule.onNodeWithTag("asked").assertExists()
+            assertEquals("$mode: wiped", "", pin)
+            rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
+            assertEquals("$mode: the guard covers while it shows", true, shellGuard!!.covering)
+            assertEquals(mode, cover!!.mode)
+            // The member's check ends: the dialog is back, and what is typed now is kept.
+            asked = null
+            rule.waitForIdle()
+            rule.onNodeWithTag("asked").assertDoesNotExist()
+            assertEquals("$mode: the guard lets go", false, shellGuard!!.covering)
+            rule.onNodeWithTag("dialog_pin").assertExists()
+            pin = "5678"
+            rule.waitForIdle()
+            assertEquals("5678", pin)
+        }
+    }
+
+    /** (GC #20021) A state restore while the member's check shows keeps it shown: the dialog does not come back. */
+    @Test
+    fun `a restore keeps the member's check shown and the dialog away`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        restore.setContent { Shell() }
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        val frames = dialogFrames
+        restore.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog did not come back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
+        assertEquals("", pin)
+    }
+
+    /**
+     * (GC #20021) A new composition (a rotation's restore) with the member's check asked and not yet shown: it waits for the
+     * composition's first frame as a due one does, so the PIN of a dialog that runs late is wiped before it shows.
+     */
+    @Test
+    fun `a new composition with the member's check asked wipes a dialog's PIN before it shows`() = askedWipesFirst(Screen.SECRET_DIALOG)
+
+    @Test
+    fun `a new composition with the member's check asked wipes a sheet's PIN before it shows`() = askedWipesFirst(Screen.SECRET_SHEET)
+
+    @Test
+    fun `a new composition with the member's check asked wipes a date picker's PIN before it shows`() =
+        askedWipesFirst(Screen.SECRET_DATE)
+
+    private fun askedWipesFirst(window: Screen) {
+        screen = window
+        pin = "1234"
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.mainClock.autoAdvance = false
+        show()
+        rule.mainClock.advanceTimeBy(WINDOW_WAIT_MS / 2)
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("", pin)
+        rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
+        assertEquals(true, shellGuard!!.covering)
+    }
+
+    /** (GC #20021) "Check now" over a screen's own PIN field (the banner's, not a dialog): wiped too, as a due check wipes it. */
+    @Test
+    fun `a check the member asks for wipes a PIN typed in the screen`() {
+        screen = Screen.CREDENTIAL_PROMPT
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("", pin)
+    }
+
+    /** (GC #20021) A due check latching over the member's check already shown: it takes over, then the member's shows again. */
+    @Test
+    fun `a due check over the member's shown check takes over and gives it back`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        val frames = dialogFrames
+        due(overdue = true)
+        rule.waitForIdle()
+        checkShown()
+        assertEquals(OwnerCheckMode.GATED, cover!!.mode)
+        assertEquals(true, shellGuard!!.covering)
+        passCheck()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog never came back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
+    }
+
+    /** (GC #20021) The member's check asked for under a due one: when the due one lets go, it shows at once. */
+    @Test
+    fun `a member's check under a due one shows when the due one lets go`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        due(overdue = true)
+        rule.waitForIdle()
+        checkShown()
+        assertEquals("", pin)
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        val frames = dialogFrames
+        // `gated` false long enough lets the due one go (the unlatch path); the member's is still asked.
+        passCheck()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog did not come back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
     }
 
     @Test
@@ -435,6 +584,25 @@ class OwnerCheckInputTest {
         checkNotShown()
         rule.mainClock.advanceTimeBy(400)
         checkShown()
+    }
+
+    /**
+     * (GC #20021) The member's check waits for a window that never shows, as a due one does, and meanwhile the shell counts as
+     * coming (what is shown once is not taken as seen), then it shows.
+     */
+    @Test
+    fun `the member's check waits for an opening window, coming meanwhile`() {
+        screen = Screen.STUCK_WINDOW
+        rule.mainClock.autoAdvance = false
+        show()
+        rule.mainClock.advanceTimeBy(100)
+        asked = OwnerCheckMode.VOLUNTARY
+        Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(500)
+        assertEquals(null, cover!!.mode)
+        assertEquals("coming while it waits", true, cover!!.coming)
+        rule.mainClock.advanceTimeBy(700)
+        assertEquals(OwnerCheckMode.VOLUNTARY, cover!!.mode)
     }
 
     /** (#17918) Once a check has passed, a PIN typed in a window that opens then is the member's: it is kept. */
