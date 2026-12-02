@@ -117,6 +117,24 @@ sealed interface CallState {
         val video: Boolean = false,
         /** (C4) The other side asks to add video: the member chooses ([CallMachine.answerVideoOffer]); the camera waits. */
         val videoAsked: Boolean = false,
+        /**
+         * (C4) Placed or offered as a video call (the call's signed media, kept after a voice-only answer): the incoming
+         * screen offers "Answer with video" and "Voice only". Whether video flows is [video].
+         */
+        val videoCall: Boolean = false,
+        /** (C4) The member asked to add video and the other side has not answered yet ("Asking {First} to turn on video…"). */
+        val askingVideo: Boolean = false,
+        /** (C4) The member's own camera choice while video is on ("Camera"). */
+        val cameraOn: Boolean = true,
+        /** (C4) The front camera is in use (the self-view mirrors it). */
+        val frontCamera: Boolean = true,
+        /**
+         * (C4) The camera runs now (the call's video, the member's choice, no decrypt hold, the app in front): the
+         * self-view is shown, and Switch camera offered, only then.
+         */
+        val cameraRunning: Boolean = false,
+        /** (C4, GC #21845 item 4) The phone has a camera facing each way: Switch camera is offered only then. */
+        val canSwitchCamera: Boolean = false,
     ) : CallState
 
     /** The last call, until it is dismissed or another begins. */
@@ -196,3 +214,27 @@ data class CallTimings(
     /** The pause before the vault's call events are listened to again after the listening ended. */
     val relisten: Duration = Duration.ofSeconds(1),
 )
+
+/** (C4, ANDROID-PLAN 0.1.148) What the other side did with video: one line on the call screen. */
+enum class CallNotice {
+    /** The other side answered this member's ask for video with audio: "{First} kept the call voice only." */
+    KEPT_VOICE_ONLY,
+
+    /** The other side dropped the call's video: "{First} switched to a voice call." */
+    SWITCHED_TO_VOICE,
+
+    /** A change the member asked for did not go through: "Couldn't change the call. It's still going." */
+    CHANGE_FAILED,
+
+    /** The camera permission was refused: "The camera isn't allowed. This is a voice call." */
+    CAMERA_REFUSED,
+
+    /** (Owner decision a, GC #21846) The camera stopped on its own mid-call: "Your camera stopped. The call is still going." */
+    CAMERA_STOPPED,
+}
+
+/**
+ * (C4, GC #21845 item 6) A one-time line and the call it belongs to ([callId]): the screen shows it only for that call,
+ * so a line never reaches the next one.
+ */
+data class CallLine(val notice: CallNotice, val callId: String?)

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.CallMade
 import androidx.compose.material.icons.automirrored.outlined.CallReceived
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
@@ -163,6 +164,7 @@ fun NavGraphBuilder.messagesDestination(chrome: ShellChrome, host: MessagesHost)
                 onDismissError = vm::dismissError,
                 onDetails = { host.onOpenConnection(state.connectionId) },
                 onCall = vm::call,
+                onVideoCall = vm::callVideo,
                 onLoadOlder = vm::loadOlder,
                 photos = PhotoActions(
                     onTakePhoto = vm::startCapture,
@@ -377,6 +379,8 @@ data class ConversationActions(
     val onDetails: () -> Unit = {},
     /** The call button (builds and vaults with calls). */
     val onCall: () -> Unit = {},
+    /** (C4) The video call button, beside the call button. */
+    val onVideoCall: () -> Unit = {},
     /** The list reached its top while older messages remain (§10.5.2). */
     val onLoadOlder: () -> Unit = {},
     /** Photo attachments (ANDROID-PLAN 0.1.39). */
@@ -431,6 +435,18 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
                             .semantics { off?.let { stateDescription = it } },
                     ) {
                         Icon(Icons.Outlined.Call, contentDescription = stringResource(R.string.messages_call))
+                    }
+                    // (GC #21845 item 4) Only on a phone with a usable camera.
+                    if (state.videoCalls) {
+                        IconButton(
+                            onClick = actions.onVideoCall,
+                            enabled = state.callEnabled,
+                            modifier = Modifier
+                                .testTag("conversation_video_call")
+                                .semantics { off?.let { stateDescription = it } },
+                        ) {
+                            Icon(Icons.Outlined.Videocam, contentDescription = stringResource(R.string.messages_video_call))
+                        }
                     }
                 }
                 IconButton(onClick = actions.onDetails) {

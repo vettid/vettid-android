@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -136,7 +137,34 @@ interface CallVault {
 }
 
 /** What was held back for the microphone permission: a call to [call], or (null) the answer to the ringing call. */
-data class MicrophoneRequest(val call: String?)
+data class MicrophoneRequest(
+    val call: String?,
+    /** (C4) The call or answer that waits is a video one: the camera is asked for next. */
+    val video: Boolean = false,
+    /** (GC #21845 item 5) The ringing call an answer is for: a prompt answered after it has gone does nothing to the next. */
+    val callId: String? = null,
+)
+
+/** (C4) What waits for the camera permission ([CallsController.cameraNeeded]). */
+enum class CameraUse {
+    /** Placing a video call ("Video call"). */
+    CALL,
+
+    /** Answering with video ("Answer with video"). */
+    ANSWER,
+
+    /** Adding video to the call ("Video"). */
+    ADD,
+
+    /** Accepting the other side's offer of video ("Turn on video"). */
+    ACCEPT,
+}
+
+/**
+ * (C4) A use of the camera that waits for its permission; [call] is the connection a video call goes to, [callId] the
+ * live call an answer, add or accept is for (a prompt answered after that call has gone does nothing to the next).
+ */
+data class CameraRequest(val use: CameraUse, val call: String? = null, val callId: String? = null)
 
 /**
  * What is known beyond one call, for the diagnostics view and the phone tests: counts, and the call ids of skipped
@@ -188,7 +216,7 @@ data class CallsDiagnostics(
 @Suppress("LongParameterList", "TooManyFunctions")
 class CallsController(
     private val vault: CallVault,
-    engines: MediaEngineFactory,
+    private val engines: MediaEngineFactory,
     private val scope: CoroutineScope,
     private val audio: CallAudio,
     private val tones: CallTones,
@@ -210,7 +238,9 @@ class CallsController(
      * no name, id or address. Ignored unless [testBuild].
      */
     private val testLog: (String) -> Unit = {},
-) : CallAccess, CallServiceHost {
+    /** (C4) Whether the camera permission is granted: asked only when video is first used (ANDROID-PLAN 0.1.148). */
+    private val cameraGranted: () -> Boolean = { false },
+) : CallAccess, CallServiceHost, CallScreenCalls {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
         check(config.plain) { "no test configuration by default" }
@@ -290,7 +320,7 @@ class CallsController(
             }
         }
     }
-    val audioState: StateFlow<AudioState> = audio.state
+    override val audioState: StateFlow<AudioState> = audio.state
 
     private val availabilityFlow = MutableStateFlow(CallAvailability.CLOSED)
     override val availability: StateFlow<CallAvailability> = availabilityFlow.asStateFlow()
@@ -319,10 +349,27 @@ class CallsController(
     private val diagnosticsFlow = MutableStateFlow(CallsDiagnostics())
     val diagnostics: StateFlow<CallsDiagnostics> = diagnosticsFlow.asStateFlow()
 
+    private val cameraFlow = MutableSharedFlow<CameraRequest>(extraBufferCapacity = 1)
+
+    /** (C4) A use of the camera waits for its permission: ask for it (the rationale, then the system), then [cameraAnswered]. */
+    override val cameraNeeded: SharedFlow<CameraRequest> = cameraFlow.asSharedFlow()
+
+    private val noticeFlow = MutableSharedFlow<CallLine>(extraBufferCapacity = 4)
+
+    /**
+     * (C4) The call screen's one-time lines: what the other side did with video ([CallMachine.notices]), a change of the
+     * member's own that failed ("Couldn't change the call. It's still going.", once per failed change), and a refused
+     * camera.
+     */
+    override val notices: SharedFlow<CallLine> = noticeFlow.asSharedFlow()
+
+    /** (C4, GC #21845 item 4) Whether this phone can make video calls (a usable camera): the video buttons show only then. */
+    override val videoCalls: Boolean get() = engines.video
+
     private val microphoneFlow = MutableSharedFlow<MicrophoneRequest>(extraBufferCapacity = 1)
 
     /** A call or an answer was held back for the microphone permission: ask for it, then call [call] or [answer] again. */
-    val microphoneNeeded: SharedFlow<MicrophoneRequest> = microphoneFlow.asSharedFlow()
+    override val microphoneNeeded: SharedFlow<MicrophoneRequest> = microphoneFlow.asSharedFlow()
 
     /**
      * Whether an offer may ring: the vault is open on this phone, at once or within [UNLOCK_WAIT] (the vault's events
@@ -398,6 +445,32 @@ class CallsController(
             }
         }
         scope.launch { machine.state.collect { around(it) } }
+        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a wired or
+        // Bluetooth headset is connected (decided by what is connected, not the route: Bluetooth's route reads the
+        // earpiece while it comes up, GC #21938); dropping video leaves the route as it is. (The lead's ruling GC #21938)
+        // When the last headset leaves during video, the call goes to the speaker, unless the member chose a route since.
+        scope.launch {
+            var moved: String? = null
+            var hadHeadset = false
+            combine(machine.state, audio.state) { s, a -> s to a }.collect { (s, a) ->
+                val live = s as? CallState.Live
+                val headset = AudioRoute.WIRED in a.available || AudioRoute.BLUETOOTH in a.available
+                when {
+                    live?.video != true -> moved = null
+                    a.route == null -> Unit // no call audio yet
+                    moved != live.callId -> {
+                        moved = live.callId
+                        memberRouteChosen = false
+                        if (!headset && a.route != AudioRoute.SPEAKER) audio.setRoute(AudioRoute.SPEAKER)
+                    }
+                    hadHeadset && !headset && !memberRouteChosen && a.route != AudioRoute.SPEAKER -> audio.setRoute(AudioRoute.SPEAKER)
+                }
+                // (GC #21959 item 4) A report with no route says nothing of the headsets: the last known stands.
+                if (a.route != null) hadHeadset = headset
+            }
+        }
+        // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
+        scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
         // The calls known to have ended are kept across a lock of the vault, never into another vault.
         scope.launch { vault.vaultLeft.collect { machine.vaultChanged() } }
         scope.launch { signalling.refused.collect { n -> diagnosticsFlow.update { it.copy(refused = n) } } }
@@ -438,15 +511,99 @@ class CallsController(
     // --- the member ---
 
     override fun call(connectionId: String) {
-        if (availabilityFlow.value != CallAvailability.READY) return
+        // (GC #21900 item 1) Never over a live call: a prompt answered late places nothing.
+        if (availabilityFlow.value != CallAvailability.READY || machine.state.value is CallState.Live) return
         if (microphoneGranted()) machine.call(connectionId) else microphoneFlow.tryEmit(MicrophoneRequest(connectionId))
     }
 
-    fun answer() {
-        if (microphoneGranted()) machine.answer() else microphoneFlow.tryEmit(MicrophoneRequest(null))
+    /**
+     * (C4) A video call to [connectionId]: the microphone, then the camera, are asked for if they are needed. Without the
+     * camera it goes out as a voice call ([cameraAnswered]).
+     */
+    override fun callVideo(connectionId: String) {
+        if (availabilityFlow.value != CallAvailability.READY || machine.state.value is CallState.Live) return
+        when {
+            // No usable camera here (the button is hidden then): a voice call, the camera never asked for.
+            !engines.video -> call(connectionId)
+            !microphoneGranted() -> microphoneFlow.tryEmit(MicrophoneRequest(connectionId, video = true))
+            !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.CALL, connectionId))
+            else -> machine.call(connectionId, video = true)
+        }
     }
 
-    fun decline() = machine.decline()
+    /**
+     * Answers the ringing call; (C4) [withVideo] by the member's "Answer with video" only. The call notification's answer
+     * has no room for the choice: voice only (ANDROID-PLAN 0.1.148), so the camera never starts from a notification.
+     */
+    override fun answer(withVideo: Boolean) {
+        when {
+            !microphoneGranted() ->
+                microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo && engines.video, callId = liveCallId()))
+            withVideo && !engines.video -> machine.answer(withVideo = false)
+            withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER, callId = liveCallId()))
+            else -> machine.answer(withVideo)
+        }
+    }
+
+    /** (C4) "Video" ([on]) or "Voice only". Adding asks for the camera first if it is needed; dropping takes effect at once. */
+    override fun setVideo(on: Boolean) {
+        when {
+            on && !engines.video -> Unit // no usable camera: the button is hidden
+            on && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ADD, callId = liveCallId()))
+            else -> machine.setVideo(on)
+        }
+    }
+
+    /** (C4) "Turn on video" ([accept]) or "Not now" to the other side's offer; turning on asks for the camera first. */
+    override fun answerVideoOffer(accept: Boolean) {
+        when {
+            accept && !engines.video -> machine.answerVideoOffer(false) // no usable camera: answered audio
+            accept && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ACCEPT, callId = liveCallId()))
+            else -> machine.answerVideoOffer(accept)
+        }
+    }
+
+    /** (C4) "Camera": the member's own camera on or off, with no update (black frames while off). */
+    override fun setCameraOn(on: Boolean) = machine.setCameraOn(on)
+
+    /** (C4) "Switch camera". */
+    override fun switchCamera() = machine.switchCamera()
+
+    /**
+     * (C4) The member answered the camera prompt and the system's. With the permission, what waited goes on with video;
+     * without it (a refusal, "Not now"), a voice call: a call placed goes out as voice, an answer goes voice only, an
+     * offer of video is answered audio, and an add sends nothing; the member sees "The camera isn't allowed. This is a
+     * voice call." The permission is read again here, whatever the screen said.
+     */
+    override fun cameraAnswered(request: CameraRequest, granted: Boolean) {
+        val camera = granted && cameraGranted()
+        val live = machine.state.value as? CallState.Live
+        // A request for a live call that has gone (or been replaced) does nothing; a call to place needs calls open.
+        if (!stillThere(request, live)) return
+        // The line belongs to its call: a call placed as voice says it once placed (the machine), the others now.
+        if (!camera && request.use != CameraUse.CALL) noticeFlow.tryEmit(CallLine(CallNotice.CAMERA_REFUSED, request.callId))
+        when (request.use) {
+            CameraUse.CALL -> {
+                val to = checkNotNull(request.call)
+                if (camera) machine.call(to, video = true) else machine.callWithoutCamera(to)
+            }
+            CameraUse.ANSWER -> machine.answer(withVideo = camera)
+            CameraUse.ADD -> if (camera) machine.setVideo(true)
+            CameraUse.ACCEPT -> machine.answerVideoOffer(camera)
+        }
+    }
+
+    /** Whether what [request] waited for is still there: a call to place, or the live call it was for. */
+    private fun stillThere(request: CameraRequest, live: CallState.Live?): Boolean = when (request.use) {
+        // (GC #21845 item 5) A call to place only while no call is live: a call that came meanwhile wins.
+        CameraUse.CALL -> request.call != null && availabilityFlow.value == CallAvailability.READY && live == null
+        else -> live != null && live.callId != null && live.callId == request.callId
+    }
+
+    private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId
+
+
+    override fun decline() = machine.decline()
 
     override fun hangUp() = machine.hangUp()
 
@@ -462,32 +619,37 @@ class CallsController(
      */
     fun appInBackground(background: Boolean) = machine.appInBackground(background)
 
-    fun setMuted(muted: Boolean) {
+    override fun setMuted(muted: Boolean) {
         note("set mute=$muted")
         machine.setMuted(muted)
     }
 
-    fun setRoute(route: AudioRoute) {
+    override fun setRoute(route: AudioRoute) {
         note("set route=$route")
+        memberRouteChosen = true
         audio.setRoute(route)
     }
 
+    /** (GC #21938) The member chose a route during this video: a headset leaving does not move it. */
+    @Volatile
+    private var memberRouteChosen = false
+
     /** A tap on one of the call screen's toggles ([what]: mute or speaker), before anything is decided of it. */
-    fun tapped(what: String) = note("tap $what")
+    override fun tapped(what: String) = note("tap $what")
 
     private fun note(line: String) {
         if (testBuild) testLog(line)
     }
 
-    fun dismiss() = machine.dismiss()
+    override fun dismiss() = machine.dismiss()
 
     override fun displayName(connectionId: String): String? = vault.notificationName(connectionId)
 
     /** The connection's name for the call screens. */
-    fun screenName(connectionId: String): String? = vault.name(connectionId)
+    override fun screenName(connectionId: String): String? = vault.name(connectionId)
 
     /** The connection's first name for the call screens' lines that use it. */
-    fun screenFirstName(connectionId: String): String? = vault.firstName(connectionId)
+    override fun screenFirstName(connectionId: String): String? = vault.firstName(connectionId)
 
     // --- the vault ---
 

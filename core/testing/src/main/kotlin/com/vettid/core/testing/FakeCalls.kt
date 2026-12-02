@@ -22,6 +22,16 @@ class FakeCalls(availability: CallAvailability = CallAvailability.READY) : CallA
         called += connectionId
     }
 
+    /** (C4) The video calls placed, by connection. */
+    val calledVideo = mutableListOf<String>()
+
+    /** (C4) A phone with a usable camera, unless a test says not. */
+    override var videoCalls: Boolean = true
+
+    override fun callVideo(connectionId: String) {
+        calledVideo += connectionId
+    }
+
     /** While true, [history] answers as a vault with calls whose list did not read. */
     var historyFails = false
 

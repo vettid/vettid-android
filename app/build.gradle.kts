@@ -717,11 +717,11 @@ abstract class CallsApkCheck : DefaultTask() {
         val permissions = names("uses-permission").filter { it in PERMISSIONS }
         val components = listOf("activity", "activity-alias", "service", "receiver", "provider").flatMap { names(it) }
             .filter { it.contains(".calls.") }
-        // The call service as core/calls declares it: not exported, phoneCall|microphone.
+        // The call service as core/calls declares it: not exported, phoneCall|microphone|camera (C4).
         val service = doc.getElementsByTagName("service").let { l -> (0 until l.length).map { l.item(it) as org.w3c.dom.Element } }
             .firstOrNull { it.getAttributeNS(ns, "name") == SERVICE }
         val serviceAsDeclared = service != null && service.getAttributeNS(ns, "exported") == "false" &&
-            service.getAttributeNS(ns, "foregroundServiceType") == "phoneCall|microphone"
+            service.getAttributeNS(ns, "foregroundServiceType") == "phoneCall|microphone|camera"
         val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
         require(apks.isNotEmpty()) { "no APK in ${apkDir.get().asFile}" }
         for (apk in apks) {
@@ -749,7 +749,7 @@ abstract class CallsApkCheck : DefaultTask() {
                     // Exactly these: another call permission (a Bluetooth prompt, a full-screen intent) is a change members see.
                     check(permissions.toSet() == REQUIRED_PERMISSIONS.toSet()) { "${apk.name}: call permissions $permissions, expected exactly $REQUIRED_PERMISSIONS" }
                     check(components == listOf(SERVICE) && serviceAsDeclared) {
-                        "${apk.name}: call components $components, expected only $SERVICE, not exported, phoneCall|microphone"
+                        "${apk.name}: call components $components, expected only $SERVICE, not exported, phoneCall|microphone|camera"
                     }
                     logger.lifecycle("${apk.name}: calls: the media stack for ${libs.keys.sorted()}, each library as pinned")
                 } else {
@@ -786,6 +786,7 @@ abstract class CallsApkCheck : DefaultTask() {
             "android.permission.MODIFY_AUDIO_SETTINGS",
             "android.permission.FOREGROUND_SERVICE_PHONE_CALL",
             "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+            "android.permission.FOREGROUND_SERVICE_CAMERA",
             "android.permission.MANAGE_OWN_CALLS",
             "android.permission.BLUETOOTH_CONNECT",
             "android.permission.USE_FULL_SCREEN_INTENT",
@@ -797,6 +798,7 @@ abstract class CallsApkCheck : DefaultTask() {
             "android.permission.MODIFY_AUDIO_SETTINGS",
             "android.permission.FOREGROUND_SERVICE_PHONE_CALL",
             "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+            "android.permission.FOREGROUND_SERVICE_CAMERA",
             "android.permission.MANAGE_OWN_CALLS",
         )
     }

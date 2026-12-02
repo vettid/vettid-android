@@ -76,6 +76,9 @@ class CallsControllerTest {
 
         var incoming = false
 
+        /** (C4) The media of the incoming offer. */
+        var incomingMedia = "audio"
+
         /** (C2) The members of a form 2 offer; null: the offer is form 1. */
         var incomingParties: CallWire.Parties? = null
         var endGate: Channel<Unit>? = null
@@ -85,8 +88,38 @@ class CallsControllerTest {
             val ice = CallWire.IceConfig(CALL_ID, T0.plusSeconds(600), emptyList())
             val n = com.vettid.core.crypto.call.CallMedia.Negotiated(MediaSuite.AES_128_GCM, listOf(1))
             return IncomingCall(
-                CALL_ID, "conn-1", "audio", "v=0", T0.plusSeconds(45), Duration.ofSeconds(45), ice, n, ByteArray(1216), incomingParties,
+                CALL_ID, "conn-1", incomingMedia, "v=0", T0.plusSeconds(45), Duration.ofSeconds(45), ice, n, ByteArray(1216), incomingParties,
+                incomingParties?.let { com.vettid.core.vault.CallUpdates(CALL_ID, it, ByteArray(32) { 3 }, caller = false) },
             )
+        }
+
+        override suspend fun updateOffer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+        ): com.vettid.core.vault.UpdateWindow {
+            sent += "updateOffer($seq, $media)"
+            return com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
+
+        /** (C4) The other side's `call.update` as the gateway's checks return it. */
+        var updateIn: () -> com.vettid.core.vault.ReceivedUpdate = { error("no update") }
+
+        override suspend fun updateIn(
+            event: VaultMessage,
+            u: com.vettid.core.vault.CallUpdates,
+            pinnedFingerprint: String,
+        ): com.vettid.core.vault.ReceivedUpdate = updateIn()
+
+        override suspend fun updateAnswer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+            window: Duration,
+        ) {
+            sent += "updateAnswer($seq, $media)"
         }
 
         /** Answers and keep-alives, in the order they went out. */
@@ -205,22 +238,38 @@ class CallsControllerTest {
     }
 
     private class Audio : CallAudio, CallTones {
-        override val state: StateFlow<AudioState> = MutableStateFlow(AudioState())
+        override val state = MutableStateFlow(AudioState())
         var on = false
         var ringBack = false
         var ringtone = false
         var chosen: AudioRoute? = null
 
+        /** The route the phone takes at the start: the earpiece, or a headset when one is connected. */
+        var startRoute = AudioRoute.EARPIECE
+
+        /** The routes the phone has; a headset adds its own. */
+        var available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+
         override fun start() {
+            if (on) return // as AndroidCallAudio: a second start changes nothing
             on = true
+            state.value = AudioState(startRoute, available)
+        }
+
+        /** The phone reports a change of what is connected (and the route it moved to). */
+        fun connected(available: List<AudioRoute>, route: AudioRoute) {
+            this.available = available
+            state.value = AudioState(route, available)
         }
 
         override fun setRoute(route: AudioRoute) {
             chosen = route
+            state.value = state.value.copy(route = route)
         }
 
         override fun stop() {
             on = false
+            state.value = AudioState()
         }
 
         override fun ringBack(on: Boolean) {
@@ -1977,4 +2026,490 @@ class CallsControllerTest {
         other!!.join(5_000)
         assertEquals(emptyList<String>(), c.diagnostics.value.listSkippedIds)
     }
+
+    // --- (C4 part 4) the camera permission and the screen's lines ---
+
+    private var camera = false
+    private val videoEngines = FakeEngines(make = { FakeEngine().also { it.videoCapable = true } })
+
+    private fun TestScope.videoController() = CallsController(
+        vault, videoEngines, backgroundScope, audio, audio, { microphone }, { services++ },
+        now = { T0.plusMillis(testScheduler.currentTime) },
+        cameraGranted = { camera },
+    )
+
+    /** A video call waits for the camera's answer; with it, video; without it, a voice call and the line that says so. */
+    @Test
+    fun aVideoCallAsksForTheCameraAndARefusalPlacesAVoiceCall() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
+        runCurrent()
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf(CameraRequest(CameraUse.CALL, "conn-1")), asked)
+        assertTrue("nothing placed before the answer", videoEngines.created.isEmpty())
+        val lines = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { lines += it } }
+        runCurrent()
+        c.cameraAnswered(asked.single(), granted = false)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_REFUSED), told)
+        // (GC #21900, M8) The line is the placed call's.
+        assertEquals(listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), lines)
+        val engine = videoEngines.created.single() as FakeEngine
+        assertTrue("a voice call", engine.videoCalls.isEmpty())
+    }
+
+    @Test
+    fun withTheCameraAVideoCallGoesOutWithVideo() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        camera = true
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf("offer"), (videoEngines.created.single() as FakeEngine).videoCalls)
+    }
+
+    /** The screen's word is not taken alone: the permission is read again. */
+    @Test
+    fun aGrantTheSystemDidNotGiveIsARefusal() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-1"), granted = true)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_REFUSED), told)
+        assertTrue((videoEngines.created.single() as FakeEngine).videoCalls.isEmpty())
+    }
+
+    /** The microphone first, then the camera: a video call without either asks for the microphone, marked video. */
+    @Test
+    fun theMicrophoneIsAskedFirstForAVideoCall() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val mic = mutableListOf<MicrophoneRequest>()
+        backgroundScope.launch { c.microphoneNeeded.collect { mic += it } }
+        runCurrent()
+        microphone = false
+        c.callVideo("conn-1")
+        runCurrent()
+        assertEquals(listOf(MicrophoneRequest("conn-1", video = true)), mic)
+    }
+
+    /** Adding video without the camera asks; a refusal sends nothing. Accepting asks; a refusal answers audio. */
+    @Test
+    fun addingAndAcceptingAskForTheCamera() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        runCurrent()
+        c.setVideo(true)
+        runCurrent()
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertEquals(listOf(CameraUse.ADD, CameraUse.ACCEPT), asked.map { it.use })
+        // Dropping and saying no never ask.
+        c.setVideo(false)
+        c.answerVideoOffer(false)
+        runCurrent()
+        assertEquals(2, asked.size)
+    }
+
+    /** The notification's answer is voice only: the camera is never asked for and never starts from it. */
+    @Test
+    fun theNotificationsAnswerIsVoiceOnly() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        vault.gateway.incoming = true
+        vault.gateway.incomingMedia = "video" // (GC #21845 item 8) a video call, answered from the notification
+        val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T62", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+        c.answer()
+        runCurrent()
+        assertTrue(asked.isEmpty())
+        assertEquals(listOf("answer(decline)"), (videoEngines.created.single() as FakeEngine).videoCalls)
+    }
+
+    /** (The review) An answer's camera prompt answered after its call has gone does nothing, and says nothing. */
+    @Test
+    fun aCameraAnswerForACallThatHasGoneDoesNothing() = runTest {
+        val c = videoController()
+        vault.unlocked.value = true
+        runCurrent()
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { c.notices.collect { told += it.notice } }
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.ANSWER, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = false)
+        c.cameraAnswered(CameraRequest(CameraUse.ACCEPT, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T62"), granted = true)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        assertEquals(CallState.Idle, c.state.value)
+        // A call to place while calls are closed: nothing placed, nothing said.
+        vault.unlocked.value = false
+        runCurrent()
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-1"), granted = false)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        assertTrue(videoEngines.created.isEmpty())
+    }
+
+    // --- (GC #21845) ---
+
+    /** A video call ringing here (or, with [active], answered and active), through the controller. */
+    private suspend fun TestScope.liveVideoCall(c: CallsController, active: Boolean): FakeEngine {
+        vault.unlocked.value = true
+        runCurrent()
+        vault.gateway.incoming = true
+        vault.gateway.incomingMedia = "video"
+        vault.gateway.incomingParties = CallWire.Parties(ByteArray(32) { 1 }, ByteArray(32) { 2 }) // form 2: updates
+        val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T62", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+        if (active) {
+            c.answer()
+            runCurrent()
+            val e = videoEngines.created.last() as FakeEngine
+            e.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+            e.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+            runCurrent()
+            assertEquals(CallPhase.ACTIVE, (c.state.value as CallState.Live).phase)
+        }
+        return videoEngines.created.lastOrNull() as? FakeEngine ?: FakeEngine()
+    }
+
+    /** (C3/C4/C5/C7, F1) The camera's answer for a live call ([use]), [granted] or refused. */
+    private fun cameraAnswerForALiveCall(use: CameraUse, granted: Boolean) = runTest {
+        val c = videoController()
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        liveVideoCall(c, active = use != CameraUse.ANSWER)
+        camera = granted
+        c.cameraAnswered(CameraRequest(use, callId = CALL_ID), granted = granted)
+        runCurrent()
+        val engine = videoEngines.created.last() as FakeEngine
+        val what = "$use granted=$granted: ${engine.videoCalls} $told"
+        if (use == CameraUse.ANSWER) assertTrue(what, (if (granted) "answer(accept)" else "answer(decline)") in engine.videoCalls)
+        if (use == CameraUse.ADD) assertEquals(what, granted, "update(video)" in engine.videoCalls)
+        val refused = told.filter { it.notice == CallNotice.CAMERA_REFUSED }
+        assertEquals(what, if (granted) emptyList() else listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), refused)
+    }
+
+    @Test fun anAnswersCameraGranted() = cameraAnswerForALiveCall(CameraUse.ANSWER, true)
+
+    @Test fun anAnswersCameraRefused() = cameraAnswerForALiveCall(CameraUse.ANSWER, false)
+
+    @Test fun anAddsCameraGranted() = cameraAnswerForALiveCall(CameraUse.ADD, true)
+
+    @Test fun anAddsCameraRefused() = cameraAnswerForALiveCall(CameraUse.ADD, false)
+
+    @Test fun anAcceptsCameraGranted() = cameraAnswerForALiveCall(CameraUse.ACCEPT, true)
+
+    @Test fun anAcceptsCameraRefused() = cameraAnswerForALiveCall(CameraUse.ACCEPT, false)
+
+    /** (GC #21845 item 5) A call to place waits for no live call: once one is live, its camera answer does nothing. */
+    @Test
+    fun aCallsCameraAnswerOnceACallIsLiveDoesNothing() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        val made = videoEngines.created.size
+        camera = true
+        c.cameraAnswered(CameraRequest(CameraUse.CALL, "conn-2"), granted = true)
+        runCurrent()
+        assertEquals(made, videoEngines.created.size)
+        assertEquals(CALL_ID, (c.state.value as CallState.Live).callId)
+    }
+
+    /** (GC #21845 item 5) The microphone's request for an answer names the call it is for. */
+    @Test
+    fun theMicrophoneRequestNamesItsCall() = runTest {
+        val c = videoController()
+        val mic = mutableListOf<MicrophoneRequest>()
+        backgroundScope.launch { c.microphoneNeeded.collect { mic += it } }
+        liveVideoCall(c, active = false)
+        microphone = false
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(listOf(MicrophoneRequest(null, video = true, callId = CALL_ID)), mic)
+    }
+
+    /** (GC #21845 item 4) A phone with no usable camera: a voice call, an answer voice only, nothing asked. */
+    @Test
+    fun withoutACameraNothingAsksForIt() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        vault.unlocked.value = true
+        runCurrent()
+        assertFalse(c.videoCalls)
+        c.callVideo("conn-1")
+        runCurrent()
+        assertTrue("a voice call", (videoEngines.created.single() as FakeEngine).videoCalls.isEmpty())
+        c.hangUp()
+        runCurrent()
+        liveVideoCall(c, active = false)
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(listOf("answer(decline)"), (videoEngines.created.last() as FakeEngine).videoCalls)
+        c.setVideo(true)
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertTrue(asked.isEmpty())
+    }
+
+    /** (Owner decision a, GC #21901) A video call goes to the speaker; a headset keeps the audio; voice stays on the earpiece. */
+    @Test
+    fun aVideoCallGoesToTheSpeaker() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        val e = videoEngines.created.last() as FakeEngine
+        e.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        e.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertTrue((c.state.value as CallState.Live).video)
+        assertEquals(AudioRoute.SPEAKER, audio.chosen)
+        // The member's own choice after that stands.
+        c.setRoute(AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.EARPIECE, audio.state.value.route)
+    }
+
+    @Test
+    fun aHeadsetKeepsAVideoCallsAudio() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        assertEquals(null, audio.chosen)
+    }
+
+    @Test
+    fun aVoiceCallStaysOnTheEarpiece() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = true) // answered voice only
+        assertEquals(null, audio.chosen)
+    }
+
+    /** (GC #21900, M18) A camera answer for another call than the live one does nothing. */
+    @Test
+    fun aCameraAnswerForAnotherCallDoesNothing() = runTest {
+        val c = videoController()
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { c.notices.collect { told += it } }
+        liveVideoCall(c, active = false)
+        c.cameraAnswered(CameraRequest(CameraUse.ANSWER, callId = "01JB2Z6V9K3M4N5P6Q7R8S9T99"), granted = false)
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
+        assertTrue(told.isEmpty())
+    }
+
+    /** (GC #21900, m3/m4) Without a camera: Video sends nothing, and an accept is answered audio, nothing asked. */
+    @Test
+    fun withoutACameraVideoSendsNothingAndAnAcceptIsAudio() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        val asked = mutableListOf<CameraRequest>()
+        backgroundScope.launch { c.cameraNeeded.collect { asked += it } }
+        liveVideoCall(c, active = true)
+        val engine = videoEngines.created.last() as FakeEngine
+        val before = engine.videoCalls.toList()
+        c.setVideo(true)
+        runCurrent()
+        assertEquals("nothing sent", before, engine.videoCalls)
+        c.answerVideoOffer(true)
+        runCurrent()
+        assertTrue(asked.isEmpty())
+    }
+
+    /** (Item 1) A call or a video call asked for while a call is live is not placed. */
+    @Test
+    fun noCallIsPlacedOverALiveOne() = runTest {
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        val made = videoEngines.created.size
+        camera = true
+        c.callVideo("conn-2")
+        c.call("conn-2")
+        runCurrent()
+        assertEquals(made, videoEngines.created.size)
+    }
+
+    // --- (GC #21938) the speaker by what is connected ---
+
+    private var updateIds = 0
+
+    /** The other side's `call.update` [role] at [seq] with [media], through the gateway. */
+    private suspend fun TestScope.peerUpdate(role: String, seq: Int, media: String) {
+        vault.gateway.updateIn = {
+            com.vettid.core.vault.ReceivedUpdate(
+                CALL_ID, seq, role, media, "v=0\r\n",
+                if (role == "offer") com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) else null,
+            )
+        }
+        val id = "01JB2Z6V9K3M4N5P6Q7R8S9U%02d".format(updateIds++)
+        val inner = Inner(id = id, type = "call.update", ts = T0, body = """{"call_id":"$CALL_ID"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Update(VaultMessage(inner)))
+        runCurrent()
+    }
+
+    /** A voice call, answered and active, with video then added (the other side's answer carries it). */
+    private suspend fun TestScope.videoAdded(c: CallsController): FakeEngine {
+        liveVideoCall(c, active = true)
+        camera = true
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 1, "video")
+        assertTrue("video on", (c.state.value as CallState.Live).video)
+        return videoEngines.created.last() as FakeEngine
+    }
+
+    /** (Item 1) Bluetooth connected: its route reads the earpiece while it comes up; nothing moves to the speaker. */
+    @Test
+    fun aBluetoothHeadsetKeepsAVideoCall() = runTest {
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.BLUETOOTH)
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        audio.connected(audio.available, AudioRoute.BLUETOOTH)
+        runCurrent()
+        assertEquals(null, audio.chosen)
+    }
+
+    /** (Item 3) Video added to a voice call moves it to the speaker. */
+    @Test
+    fun addingVideoMovesToTheSpeaker() = runTest {
+        val c = videoController()
+        videoAdded(c)
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (Item 3) Voice only keeps the route; added again, it moves again. */
+    @Test
+    fun voiceOnlyKeepsTheRouteAndAnAddMovesAgain() = runTest {
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.EARPIECE) // the member's choice
+        c.setVideo(false)
+        runCurrent()
+        peerUpdate("answer", 2, "audio") // the drop's audio offer, answered
+        assertEquals("Voice only keeps the route", AudioRoute.EARPIECE, audio.state.value.route)
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 3, "video")
+        assertEquals("added again: to the speaker again", AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (Item 2, the lead's ruling) The last headset unplugged during video: to the speaker, unless the member chose since. */
+    @Test
+    fun aHeadsetUnpluggedDuringVideoGoesToTheSpeaker() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        assertEquals("the headset keeps it", AudioRoute.WIRED, audio.state.value.route)
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    @Test
+    fun aHeadsetUnpluggedAfterTheMembersChoiceKeepsIt() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.WIRED) // the member's own choice
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.EARPIECE, audio.state.value.route)
+    }
+
+    /** (Item 4) Without a camera, the other side's ask accepted is answered audio. */
+    @Test
+    fun withoutACameraAnAcceptIsAnsweredAudio() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        liveVideoCall(c, active = true)
+        peerUpdate("offer", 1, "video")
+        assertTrue("asked", (c.state.value as CallState.Live).videoAsked)
+        c.answerVideoOffer(true)
+        runCurrent()
+        val engine = videoEngines.created.last() as FakeEngine
+        assertEquals(listOf("answer(decline)", "answer(decline)"), engine.videoCalls)
+        assertTrue(vault.gateway.sent.contains("updateAnswer(1, audio)"))
+    }
+
+    /** (GC #21959 item 4) A report with no route between: the headset's leaving is still seen. */
+    @Test
+    fun aHeadsetLeavingAcrossARoutelessReportGoesToTheSpeaker() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        audio.state.value = AudioState(null, listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)) // routing in between
+
+        runCurrent()
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (GC #21959 item 5) A route chosen in the voice part does not count once video comes on. */
+    @Test
+    fun aChoiceBeforeVideoDoesNotHoldTheRoute() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        liveVideoCall(c, active = true)
+        c.setRoute(AudioRoute.WIRED) // in the voice part
+        runCurrent()
+        camera = true
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 1, "video")
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (GC #21981) The member's Speaker during video stands when the headset leaves. */
+    @Test
+    fun theMembersSpeakerStandsWhenTheHeadsetLeaves() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.SPEAKER) // the member's choice
+        runCurrent()
+        val chosen = audio.chosen
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.SPEAKER) // the router keeps it
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+        assertEquals("nothing more asked", chosen, audio.chosen)
+    }
 }
+

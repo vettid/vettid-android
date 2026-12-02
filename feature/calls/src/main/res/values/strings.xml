@@ -57,4 +57,28 @@
     <!-- Owner-approved 2026-11-25 (GC #18857). Under the Mute button of the answering phone while its microphone is held
          back until the call's encryption is confirmed (VAULT-MESSAGING "Key confirmation"); also its spoken state. -->
     <string name="calls_microphone_waiting">Mic starts once secured</string>
+    <!-- (C4) Video in calls: owner-approved 2026-11-30 with the spec (GC #21174; ANDROID-PLAN 0.1.148 "Video in calls
+         (C4)", its NEW text table). {First Last} is the full name, {First} the first name. -->
+    <string name="calls_video_incoming">%1$s is video calling</string>
+    <string name="calls_answer_video">Answer with video</string>
+    <string name="calls_voice_only">Voice only</string>
+    <string name="calls_video">Video</string>
+    <string name="calls_camera">Camera</string>
+    <string name="calls_switch_camera">Switch camera</string>
+    <string name="calls_video_asking">Asking %1$s to turn on video…</string>
+    <string name="calls_video_asked">%1$s wants to turn on video.</string>
+    <string name="calls_video_turn_on">Turn on video</string>
+    <string name="calls_video_not_now">Not now</string>
+    <string name="calls_video_kept_voice">%1$s kept the call voice only.</string>
+    <string name="calls_video_switched_voice">%1$s switched to a voice call.</string>
+    <string name="calls_change_failed">Couldn\'t change the call. It\'s still going.</string>
+    <string name="calls_camera_refused">The camera isn\'t allowed. This is a voice call.</string>
+    <!-- (C4) Owner decision a, GC #21846: the camera stopped on its own mid-call. -->
+    <string name="calls_camera_stopped">Your camera stopped. The call is still going.</string>
+    <string name="calls_cd_camera_on">Camera, on</string>
+    <string name="calls_cd_camera_off">Camera, off</string>
+    <string name="calls_cd_video_off">Video, off</string>
+    <!-- (C4) The rationale before the system's camera prompt: ANDROID-PLAN 0.1.42's draft, kept by 0.1.148 and 0.1.149
+         ("not new"; the lead's ruling GC #21467: #21355's camera text does not apply to Android). -->
+    <string name="calls_camera_body">To show your face in a call, VettID needs the camera. It\'s used only while you\'re in a video call.</string>
 </resources>

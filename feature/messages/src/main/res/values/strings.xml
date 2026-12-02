@@ -52,6 +52,8 @@
     <string name="messages_new_empty_title">No connections yet</string>
     <!-- Calls (texts approved 2026-10-12). The button, and a call's line in the conversation. -->
     <string name="messages_call">Call</string>
+    <!-- Owner-approved 2026-11-30 (GC #21174; ANDROID-PLAN 0.1.148 "Video in calls (C4)"). -->
+    <string name="messages_video_call">Video call</string>
     <!-- Owner-approved 2026-11-12: under the disabled call button while calls with the connection are off (C2). -->
     <string name="messages_calls_off">Calls with %1$s are off. You can turn them on in %1$s\'s details.</string>
     <string name="messages_call_talked">Call, %1$s</string>

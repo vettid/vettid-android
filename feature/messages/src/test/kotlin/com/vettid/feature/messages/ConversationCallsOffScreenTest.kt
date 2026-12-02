@@ -29,9 +29,11 @@ class ConversationCallsOffScreenTest {
 
     private val alex = ConnectionInfo("c2", "Alex", ConnectionState.ACTIVE, firstName = "Alex", lastName = "Doe")
 
-    private fun show(off: Boolean) = rule.setContent {
+    private fun show(off: Boolean, videoCalls: Boolean = true) = rule.setContent {
         ConversationScreen(
-            ConversationUiState("c2", alex, emptyList(), loading = false, call = CallAvailability.READY, callsOff = off),
+            ConversationUiState(
+                "c2", alex, emptyList(), loading = false, call = CallAvailability.READY, callsOff = off, videoCalls = videoCalls,
+            ),
             ConversationActions(),
         )
     }
@@ -52,4 +54,27 @@ class ConversationCallsOffScreenTest {
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
         rule.onNodeWithTag("conversation_calls_off").assertDoesNotExist()
     }
+
+    /** (C4, GC #21845 item 8) "Video call" on the same terms as Call: enabled with calls on, disabled with the reason when off. */
+    @Test
+    fun theVideoCallFollowsTheCall() {
+        show(off = false)
+        rule.onNodeWithTag("conversation_video_call").assertIsEnabled()
+    }
+
+    @Test
+    fun theVideoCallIsOffWithTheCall() {
+        show(off = true)
+        rule.onNodeWithTag("conversation_video_call").assertIsNotEnabled()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, TEXT_4))
+    }
+
+    /** (GC #21845 item 4) No usable camera: no "Video call", while Call stays. */
+    @Test
+    fun noVideoCallWithoutACamera() {
+        show(off = false, videoCalls = false)
+        rule.onNodeWithTag("conversation_video_call").assertDoesNotExist()
+        rule.onNodeWithTag("conversation_call").assertIsEnabled()
+    }
 }
+

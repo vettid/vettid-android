@@ -91,6 +91,8 @@ class VaultSilentNoticeTest {
 
         override fun call(connectionId: String) = Unit
 
+        override fun callVideo(connectionId: String) = Unit
+
         override suspend fun history(connectionId: String) = CallHistory()
 
         override val permissions = MutableStateFlow(CallPermissions())

@@ -7,8 +7,9 @@ import com.vettid.core.vault.ReceivedUpdate
 import com.vettid.core.vault.UpdateWindow
 import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -664,6 +665,202 @@ class CallMachineVideoTest {
         assertFalse(live(m).video)
     }
 
+    // --- (C4 part 4) what the call screen shows and does ---
+
+    /** "Camera" turns the camera off and on with no update; the choice holds through the background. */
+    @Test
+    fun theCameraButtonTurnsTheCameraOffAndOnWithNoUpdate() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        m.setCameraOn(false)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        assertFalse(live(m).cameraOn)
+        m.appInBackground(true)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals("the member's choice holds", false, engine.cameraOn)
+        m.setCameraOn(true)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+        assertTrue(live(m).cameraOn)
+        assertEquals("no update for the camera", emptyList<String>(), updatesSent())
+    }
+
+    /** "Switch camera" changes the camera with no update; the self-view knows which one. */
+    @Test
+    fun switchCameraChangesTheCameraWithNoUpdate() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        assertTrue(live(m).frontCamera)
+        m.switchCamera()
+        runCurrent()
+        assertEquals(1, engine.switches)
+        assertFalse(live(m).frontCamera)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** A camera tap in a voice call does nothing. */
+    @Test
+    fun theCameraButtonsDoNothingInAVoiceCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setCameraOn(false)
+        m.switchCamera()
+        runCurrent()
+        assertEquals(0, engine.switches)
+        assertTrue("never on", engine.cameraOn != true)
+    }
+
+    /** The incoming screen knows a video call; answered voice only, it is a voice call. */
+    @Test
+    fun theRingingScreenKnowsAVideoCall() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        assertTrue(live(m).videoCall)
+        m.answer(withVideo = false)
+        runCurrent()
+        assertFalse("answered voice only: a voice call", live(m).video)
+    }
+
+    @Test
+    fun theVoiceCallShowsTheWaitForTheOtherSidesAnswer() = runTest {
+        val m2 = machine()
+        callerActive(m2)
+        assertFalse(live(m2).videoCall)
+        m2.setVideo(true)
+        runCurrent()
+        assertTrue("asking", live(m2).askingVideo)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse(live(m2).askingVideo)
+    }
+
+    /** The other side's no to the member's ask: "{First} kept the call voice only.", once. */
+    @Test
+    fun theOtherSidesNoIsTold() = runTest {
+        val m = machine()
+        callerActive(m)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf(CallNotice.KEPT_VOICE_ONLY), told)
+    }
+
+    /** The other side dropped video: "{First} switched to a voice call."; a restart of a voice call says nothing. */
+    @Test
+    fun theOtherSidesDropIsTold() = runTest {
+        val m = machine()
+        calleeActive(m, CallWire.MEDIA_VIDEO, withVideo = true)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse(live(m).video)
+        assertEquals(listOf(CallNotice.SWITCHED_TO_VOICE), told)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals("a voice call's restart: nothing more", listOf(CallNotice.SWITCHED_TO_VOICE), told)
+    }
+
+    // --- (C4 part 4, the review) the camera decided in one place ---
+
+    /** Asking, in the background, and the answer arriving there: the camera never runs until the app is back. */
+    @Test
+    fun theCameraNeverRunsWhileAskingOrInTheBackground() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        assertTrue("asking: not on", engine.cameraOn != true)
+        m.appInBackground(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(live(m).video)
+        assertEquals("answered in the background: still off", false, engine.cameraOn)
+        assertFalse(live(m).cameraRunning)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(true, engine.cameraOn)
+        assertTrue(live(m).cameraRunning)
+    }
+
+    /** A placed video call's camera stops in the background too (it was on from the start). */
+    @Test
+    fun aPlacedVideoCallsCameraStopsInTheBackground() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        assertEquals(true, engine.cameraOn)
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+    }
+
+    /** The decrypt hold: the camera not running, and the screen knows it (no self-view, no switch). */
+    @Test
+    fun theHoldIsNotARunningCamera() = runTest {
+        val m = machine()
+        signalling.deliver(
+            SignalEvent.Offer(
+                CALL_ID, "conn-1", "v=0\r\ns=offer\r\n", T0.plusSeconds(45), Duration.ofSeconds(45), emptyList(),
+                MediaSuite.AES_128_GCM, true, CallWire.MEDIA_VIDEO,
+            ),
+        )
+        runCurrent()
+        m.answer(true)
+        runCurrent()
+        val engine = engines.last
+        engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertTrue(live(m).cameraOn)
+        assertFalse("held", live(m).cameraRunning)
+        engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
+        runCurrent()
+        assertTrue(live(m).cameraRunning)
+    }
+
+    /** A restart of a video call answered audio (the other side's drop): "switched to a voice call", never "kept". */
+    @Test
+    fun aRestartAnsweredAudioInAVideoCallIsASwitch() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, video)"), updatesSent())
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(listOf(CallNotice.SWITCHED_TO_VOICE), told)
+        assertEquals("not the member's change", 0, m.changeFailures.value)
+    }
+
+    /** A switch the stack could not make changes nothing the screen shows. */
+    @Test
+    fun aFailedSwitchLeavesTheFacing() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        engine.emit(MediaEvent.Camera(front = true)) // as a stack that could not switch would leave it
+        runCurrent()
+        assertTrue(live(m).frontCamera)
+        m.switchCamera()
+        runCurrent()
+        assertFalse(live(m).frontCamera)
+    }
+
     /** (GC #21779) The decrypt hold is lifted by audio's first decrypted frame only: a video frame does not. */
     @Test
     fun aVideoFrameDoesNotLiftTheHold() = runTest {
@@ -682,6 +879,7 @@ class CallMachineVideoTest {
         engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK, video = true))
         runCurrent()
         assertTrue("still held after a video frame", live(m).microphoneHeld)
+        assertFalse("and the camera does not run", live(m).cameraRunning)
         engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, CryptorState.OK))
         runCurrent()
         assertFalse("lifted by audio's", live(m).microphoneHeld)
@@ -1001,6 +1199,90 @@ class CallMachineVideoTest {
         assertTrue(engine.calls.count { it == "rollbackUpdate" } >= 1)
     }
 
+    // --- (GC #21845) ---
+
+    /**
+     * (Item 4; owner decision a, GC #21846) The camera stopping on its own: off (the toggle shows off, the self-view goes),
+     * the call goes on, and one line for this call says so.
+     */
+    @Test
+    fun theCameraStoppingTurnsItOffWithItsLine() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        assertTrue("running", live(m).cameraRunning)
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertFalse(live(m).cameraOn)
+        assertFalse(live(m).cameraRunning)
+        assertEquals(false, engine.cameraOn)
+        assertTrue("the call goes on", live(m).video)
+        assertEquals(listOf(CallLine(CallNotice.CAMERA_STOPPED, CALL_ID)), told)
+        // Turned on again by the member: it runs again.
+        m.setCameraOn(true)
+        runCurrent()
+        assertTrue(live(m).cameraRunning)
+    }
+
+    /** A camera that was not running stopping says nothing. */
+    @Test
+    fun aCameraNotRunningStoppingSaysNothing() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertTrue(told.isEmpty())
+    }
+
+    /** (Item 4) Switch camera only with a camera facing each way, as the engine says; the facing is the engine's. */
+    @Test
+    fun switchingAndFacingAreTheEngines() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        assertFalse(live(m).canSwitchCamera)
+        engine.canSwitch = true
+        engine.emit(MediaEvent.Camera(front = false)) // a phone whose opened camera faces away
+        runCurrent()
+        assertTrue(live(m).canSwitchCamera)
+        assertFalse("never mirrored", live(m).frontCamera)
+    }
+
+    /** (C11) "Kept the call voice only" only for an offer that carried the member's video, not a restart meanwhile. */
+    @Test
+    fun aRestartAnsweredAudioIsNoNo() = runTest {
+        val m = machine()
+        callerActive(m)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001) // a restart (audio) is out
+        m.setVideo(true) // the member's wish waits for it
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertFalse("a restart's audio answer is not the other side's no: $told", CallNotice.KEPT_VOICE_ONLY in told)
+    }
+
+    /** (Item 6) A failed change of the member's own is a line for its call. */
+    @Test
+    fun aFailedChangesLineIsForItsCall() = runTest {
+        val m = machine()
+        callerActive(m)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(true)
+        runCurrent()
+        assertEquals(listOf(CallLine(CallNotice.CHANGE_FAILED, CALL_ID)), told)
+    }
+
     // --- (GC #21889) ---
 
     /** The member's accept of the other side's video, its answer refused: the wish goes back, counted once. */
@@ -1242,6 +1524,30 @@ class CallMachineVideoTest {
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
     }
 
+    /** (GC #21900 item 4) The camera stopping while away: its line waits for the return. */
+    @Test
+    fun aCameraStoppedWhileAwayIsToldOnTheReturn() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        engine.emit(MediaEvent.CameraStopped) // as the member leaves: told now, but not seen
+        runCurrent()
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(1, told.size)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals("told again on the return", listOf(CallNotice.CAMERA_STOPPED, CallNotice.CAMERA_STOPPED), told.map { it.notice })
+        // Seen: a later return says nothing more.
+        advanceTimeBy(10_000)
+        m.appInBackground(true)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(2, told.size)
+    }
+
     // --- (GC #21941) ---
 
     /** The peer's offer of [media] at [seq] answered here, its window passing unanswered, then the vault's {} after all. */
@@ -1457,6 +1763,22 @@ class CallMachineVideoTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO)) // the first copy's answer
         runCurrent()
         assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** (GC #21981) A camera switch that fails is the camera stopping: off, with its line. */
+    @Test
+    fun aFailedSwitchIsTheCameraStopping() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        engine.switchFails = true
+        m.switchCamera()
+        runCurrent()
+        assertFalse(live(m).cameraOn)
+        assertFalse(live(m).cameraRunning)
+        assertEquals(listOf(CallNotice.CAMERA_STOPPED), told)
     }
 
     // --- (GC #21986) the first copy's answer while its seq's reuse is out ---

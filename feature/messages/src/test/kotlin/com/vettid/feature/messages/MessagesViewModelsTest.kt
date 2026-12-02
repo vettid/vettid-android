@@ -345,6 +345,24 @@ class MessagesViewModelsTest {
         assertEquals(1, calls.called.size)
     }
 
+    /** (C4, GC #21900 m10) The conversation's video call only on a phone with a usable camera. */
+    @Test
+    fun theVideoCallOnlyWithACamera() = runTest {
+        val calls = FakeCalls(CallAvailability.READY)
+        calls.videoCalls = false
+        val vm = conversation(calls)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.videoCalls)
+        vm.callVideo()
+        assertTrue(calls.calledVideo.isEmpty())
+        calls.videoCalls = true
+        val withCamera = conversation(calls)
+        advanceUntilIdle()
+        assertTrue(withCamera.uiState.value.videoCalls)
+        withCamera.callVideo()
+        assertEquals(listOf("c2"), calls.calledVideo)
+    }
+
     /** (GC #7718) Some of the vault's calls did not read: the conversation says so, with the rest; and drops it when calls go. */
     @Test
     fun theConversationSaysSomeCallsCouldNotBeShown() = runTest {

@@ -98,6 +98,10 @@ internal object SharedStack {
 
     private var stack: Stack? = null
 
+    /** (C4) The stack if a call has made it, for the call screen's views; null before any call. */
+    @Synchronized
+    fun existing(): Stack? = stack
+
     @Synchronized
     fun get(app: Context): Stack = stack ?: run {
         val audioDevice = JavaAudioDeviceModule.builder(app).createAudioDeviceModule()
@@ -148,6 +152,8 @@ class WebRtcMediaEngine private constructor(
     override val events: Flow<MediaEvent> = channel.receiveAsFlow()
     override val video: Boolean get() = appContext != null && egl != null && camera.available
 
+    override val canSwitchCamera: Boolean get() = video && camera.canSwitch
+
     private var connection: PeerConnection? = null
     private var source: AudioSource? = null
     private var track: AudioTrack? = null
@@ -157,7 +163,12 @@ class WebRtcMediaEngine private constructor(
     private var receiverCryptor: FrameCryptor? = null
 
     // (C4) Video, on the worker. The video transceiver is found by its sender's id, as the audio one is.
-    private val camera = CallCamera(factory, appContext, egl) { onWorker(it) }
+    private val camera = CallCamera(
+        factory, appContext, egl,
+        post = { onWorker(it) },
+        onFacing = { channel.trySend(MediaEvent.Camera(it)) },
+        onFailed = { channel.trySend(MediaEvent.CameraStopped) },
+    )
     private var videoSenderId: String? = null
     private var videoSenderCryptor: FrameCryptor? = null
     private var videoReceiverCryptor: FrameCryptor? = null
@@ -708,6 +719,8 @@ class WebRtcMediaEngine private constructor(
     }
 
     private fun prepareVideo(t: RtpTransceiver) {
+        // The other side's picture, once its frames decrypt, to the call screen (the receiver's track exists from now).
+        (t.receiver.track() as? VideoTrack)?.addSink(CallVideo.remote)
         videoCodecs(t)
         limitVideo(t)
         encryptVideo(t)
@@ -787,7 +800,7 @@ class WebRtcMediaEngine private constructor(
         camera.setWanted(on, active = connection?.let(::liveVideo) != null)
     }
 
-    override fun switchCamera() = onWorker { camera.switch() }
+    override fun switchCamera() = onWorker { camera.switch { front -> channel.trySend(MediaEvent.Camera(front)) } }
 
     /** Offers Opus alone: nothing else can be negotiated. */
     private fun opusOnly(t: RtpTransceiver) {
@@ -1029,6 +1042,14 @@ class WebRtcMediaEngine private constructor(
         /** A factory of engines for [context]'s process. Creating an engine loads the native library if needed. */
         fun factory(context: Context, testBuild: Boolean = false): MediaEngineFactory = object : MediaEngineFactory {
             override val suites: List<MediaSuite> = SUITES
+
+            // (GC #21845 item 4) Video only on a phone with a usable camera: known before any engine, for the buttons.
+            // Kept once a camera is found; "none" is asked again (a camera service not ready yet hides nothing for good).
+            @Volatile
+            private var cameraSeen = false
+
+            override val video: Boolean
+                get() = cameraSeen || CallCamera.hasCamera(context.applicationContext).also { if (it) cameraSeen = true }
 
             override fun create(config: MediaConfig): MediaEngine {
                 // The check next to the dangerous code: whatever asked, a build that was not made for the phone

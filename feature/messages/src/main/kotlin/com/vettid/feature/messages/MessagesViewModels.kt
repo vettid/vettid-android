@@ -149,6 +149,8 @@ data class ConversationUiState(
     val error: FailureKind? = null,
     /** Whether calls can be made now ([CallAccess]: this build has them and the vault is open); the button follows it. */
     val call: CallAvailability = CallAvailability.NOT_IN_BUILD,
+    /** (C4, GC #21845 item 4) This phone can make video calls (a usable camera): the video call button shows only then. */
+    val videoCalls: Boolean = false,
     /** The calls with this connection, as the vault's history has them. */
     val calls: List<CallHistoryEntry> = emptyList(),
     /** (GC #7718) Some of the vault's calls with this connection did not read: "Some calls couldn't be shown.". */
@@ -232,7 +234,7 @@ class ConversationViewModel @Inject constructor(
                 connection = cs.firstOrNull { it.id == connectionId } ?: s.connection,
                 olderAvailable = older,
             )
-        }.combine(calls.availability) { s, call -> s.copy(call = call) }
+        }.combine(calls.availability) { s, call -> s.copy(call = call, videoCalls = calls.videoCalls) }
             .combine(calls.permissions) { s, p ->
                 val off = !p.of(connectionId).allowed
                 s.copy(callsOff = off)
@@ -427,6 +429,12 @@ class ConversationViewModel @Inject constructor(
     fun call() {
         val s = uiState.value
         if (s.callShown && s.callEnabled) calls.call(connectionId)
+    }
+
+    /** (C4) The video call button, on the same terms as the call button. */
+    fun callVideo() {
+        val s = uiState.value
+        if (s.callShown && s.callEnabled && s.videoCalls) calls.callVideo(connectionId)
     }
 
     // --- photos (ANDROID-PLAN 0.1.39) ---

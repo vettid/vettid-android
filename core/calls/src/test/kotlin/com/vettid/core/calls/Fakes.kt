@@ -159,6 +159,10 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
     /** The member's camera, as last set. */
     var cameraOn: Boolean? = null
 
+    /** (GC #21845 item 4) A camera facing each way. */
+    var canSwitch = false
+    override val canSwitchCamera: Boolean get() = canSwitch
+
     override suspend fun createOffer(suite: MediaSuite, video: Boolean): String {
         if (video) videoCalls += "offer"
         val sdp = createOffer(suite)
@@ -196,7 +200,8 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         videoCalls += if (video) "update(video)" else "update(audio)"
         updateAddsVideo = video && !videoLive
         if (!video) videoLive = false // a drop stops the section at once
-        return createUpdateOffer(iceRestart)
+        createUpdateOffer(iceRestart)
+        return UPDATE_SDP + if (video) UPDATE_VIDEO else ""
     }
 
     override suspend fun acceptUpdateAnswer(sdp: String, media: String) {
@@ -209,7 +214,31 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
         updateAddsVideo = offerMedia == CallWire.MEDIA_VIDEO && !negotiatedVideo
         preparedLive = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo
-        return prepareUpdateAnswer(sdp)
+        prepareUpdateAnswer(sdp)
+        // (GC #21941) Well formed for this device's own check: the video section open only when it is accepted.
+        return when {
+            offerMedia == CallWire.MEDIA_VIDEO && acceptVideo -> UPDATE_SDP + UPDATE_VIDEO
+            offerMedia == CallWire.MEDIA_VIDEO -> UPDATE_SDP + UPDATE_VIDEO_REJECTED
+            else -> UPDATE_SDP
+        }
+    }
+
+    /** (C4) How many times the camera was switched. */
+    var switches = 0
+
+    private var front = true
+
+    /** (GC #21981) The stack's switch fails: the camera stops. */
+    var switchFails = false
+
+    override fun switchCamera() {
+        switches++
+        if (switchFails) {
+            emit(MediaEvent.CameraStopped)
+            return
+        }
+        front = !front
+        emit(MediaEvent.Camera(front))
     }
 
     override fun setCameraOn(on: Boolean) {
@@ -262,6 +291,9 @@ class FakeEngines(
     override val suites: List<MediaSuite> = listOf(MediaSuite.AES_128_GCM),
     private val make: () -> MediaEngine = { FakeEngine(suites) },
 ) : MediaEngineFactory {
+    /** (GC #21845 item 4) A phone with a usable camera unless a test says not. */
+    override var video: Boolean = true
+
     val created = mutableListOf<MediaEngine>()
     var config: MediaConfig? = null
 
@@ -518,3 +550,8 @@ class Exchange {
 /** (C4) A call's four keys for a test: audio's [send] and [receive] fills, video's 7 and 8. */
 fun fourKeys(suite: MediaSuite, send: Int, receive: Int) =
     MediaKeys(suite, ByteArray(32) { send.toByte() }, ByteArray(32) { receive.toByte() }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+
+/** (C4) A well-formed update SDP of this device's (one Opus section), and its video sections. */
+const val UPDATE_SDP = "v=0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n"
+const val UPDATE_VIDEO = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n"
+const val UPDATE_VIDEO_REJECTED = "m=video 0 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=rtpmap:96 VP8/90000\r\n"

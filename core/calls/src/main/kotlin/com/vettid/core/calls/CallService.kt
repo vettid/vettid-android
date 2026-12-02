@@ -76,12 +76,14 @@ class CallService : Service() {
     /**
      * Shows the service. With both types; if Android refuses the microphone type (the permission was taken away,
      * or the app is not in front), with `phoneCall` alone, which keeps the call's process alive. False if neither
-     * was taken.
+     * was taken. (C4) While the call has video, the camera type too, first; refused (the camera permission taken away,
+     * the app not in front), the call goes on without it.
      */
     private fun foreground(host: CallServiceHost?, live: CallState.Live?): Boolean {
         val n = notification(host, live)
         val both = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        return listOf(both, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL).any { types ->
+        val withCamera = if (live?.video == true) listOf(both or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) else emptyList()
+        return (withCamera + listOf(both, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)).any { types ->
             runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, n, types) }.isSuccess
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PersonRemove
@@ -69,6 +70,8 @@ data class DetailActions(
     val onMessage: () -> Unit = {},
     /** Calls the connection (builds and vaults with calls). */
     val onCall: () -> Unit = {},
+    /** (C4) "Video call", beside Call. */
+    val onVideoCall: () -> Unit = {},
     val onFavorite: () -> Unit = {},
     val onAuthenticate: () -> Unit = {},
     val onAsk: (DetailConfirm?) -> Unit = {},
@@ -136,6 +139,9 @@ fun ConnectionDetailScreen(state: ConnectionDetailUiState, actions: DetailAction
         modifier = modifier,
         overlay = {
             if (c != null) {
+                // Call and (C4) Video call are shown on the same terms; calls off: disabled, with where to turn them on.
+                val callShown = c.state == ConnectionState.ACTIVE && (state.canCall || state.callsOff) && !c.service
+                val callHint = stringResource(R.string.connections_call_off_hint, firstOf(c, name)).takeIf { state.callHintShown }
                 FloatingPillActionBar(
                     listOfNotNull(
                         PillAction(
@@ -145,16 +151,20 @@ fun ConnectionDetailScreen(state: ConnectionDetailUiState, actions: DetailAction
                         )
                             // A service can't message or call (ANDROID-PLAN 0.1.90): the buttons are simply absent.
                             .takeIf { c.state == ConnectionState.ACTIVE && !c.service },
-                        // Calls off: shown disabled, with where to turn them on (the hint below).
                         PillAction(
                             Icons.Outlined.Call,
                             stringResource(R.string.connections_detail_call),
                             actions.onCall,
                             enabled = state.canCall,
-                            stateDescription = stringResource(R.string.connections_call_off_hint, firstOf(c, name))
-                                .takeIf { state.callHintShown },
-                        )
-                            .takeIf { c.state == ConnectionState.ACTIVE && (state.canCall || state.callsOff) && !c.service },
+                            stateDescription = callHint,
+                        ).takeIf { callShown },
+                        PillAction(
+                            Icons.Outlined.Videocam,
+                            stringResource(R.string.connections_detail_video_call),
+                            actions.onVideoCall,
+                            enabled = state.canCall,
+                            stateDescription = callHint,
+                        ).takeIf { videoCallShown(callShown, state) },
                         PillAction(
                             if (c.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
                             stringResource(
@@ -516,3 +526,6 @@ internal val ConnectionDetailUiState.callHintShown: Boolean
 
 /** The connection's first name for a sentence of the location texts (the card, the ask dialog), else [fallback] (isolated). */
 internal fun firstOf(c: ConnectionInfo, fallback: String): String = sharingName(c)?.let { AccountNames.isolate(it) } ?: fallback
+
+/** (C4, GC #21845 item 4) "Video call" on Call's terms, on a phone with a usable camera only. */
+private fun videoCallShown(callShown: Boolean, state: ConnectionDetailUiState): Boolean = callShown && state.videoCalls

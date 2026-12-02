@@ -8,6 +8,15 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import com.vettid.core.ui.components.SecureWindow
+import com.vettid.core.calls.CallVideo
+import com.vettid.core.calls.CallNotice
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.foundation.background
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +77,7 @@ import com.vettid.core.calls.CallPhase
 import com.vettid.core.calls.CallState
 import com.vettid.core.data.account.AccountNames
 import com.vettid.core.ui.components.LocalCallScreenShown
+import com.vettid.core.ui.components.AlertDialog
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.InitialTile
 import com.vettid.core.ui.components.PrimaryButton
@@ -84,6 +94,18 @@ data class CallActions(
     val onMute: () -> Unit,
     val onSpeaker: () -> Unit,
     val onDismiss: () -> Unit,
+    /** (C4) "Answer with video". */
+    val onAnswerVideo: () -> Unit = {},
+    /** (C4) "Video" in a voice call. */
+    val onVideo: () -> Unit = {},
+    /** (C4) "Voice only" in a video call. */
+    val onVoiceOnly: () -> Unit = {},
+    /** (C4) "Camera". */
+    val onCamera: () -> Unit = {},
+    /** (C4) "Switch camera". */
+    val onSwitchCamera: () -> Unit = {},
+    /** (C4) "Turn on video" (true) or "Not now" (false) to the other side's offer. */
+    val onVideoOffer: (Boolean) -> Unit = {},
 )
 
 /**
@@ -109,10 +131,19 @@ fun CallOverlay(modifier: Modifier = Modifier, content: @Composable () -> Unit) 
             BackHandler { if (state.call is CallState.Ended) vm.dismiss() }
             CallScreen(
                 state,
-                CallActions(vm::answer, vm::decline, vm::hangUp, vm::toggleMute, vm::toggleSpeaker, vm::dismiss),
+                CallActions(
+                    vm::answer, vm::decline, vm::hangUp, vm::toggleMute, vm::toggleSpeaker, vm::dismiss,
+                    onAnswerVideo = vm::answerVideo,
+                    onVideo = vm::addVideo,
+                    onVoiceOnly = vm::voiceOnly,
+                    onCamera = vm::toggleCamera,
+                    onSwitchCamera = vm::switchCamera,
+                    onVideoOffer = vm::answerVideoOffer,
+                ),
             )
         }
         if (state.microphone != null) MicrophonePrompt(state.name, onAnswered = vm::microphoneAnswered)
+        if (state.camera != null) CameraPrompt(onAnswered = vm::cameraAnswered, onDismiss = vm::cameraDismissed)
     }
 }
 
@@ -160,6 +191,32 @@ fun MicrophonePrompt(name: String?, blocked: Boolean = false, onAnswered: (Boole
     )
 }
 
+/**
+ * (C4, ANDROID-PLAN 0.1.148 "The camera permission") Why the camera is asked for, then Android's own question. Asked only
+ * when video is first used. A refusal, "Not now", or Android refusing without asking all leave a voice call (the
+ * controller says "The camera isn't allowed. This is a voice call."): the app never sends the member to the settings for it.
+ */
+@Composable
+fun CameraPrompt(onAnswered: (Boolean) -> Unit, onDismiss: () -> Unit = {}) {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> onAnswered(granted) }
+    AlertDialog(
+        // (GC #21845 item 5) Back or a tap outside only closes it: nothing is placed, answered or refused.
+        onDismissRequest = onDismiss,
+        text = { Text(stringResource(R.string.calls_camera_body)) },
+        confirmButton = {
+            TextButton(onClick = { launcher.launch(Manifest.permission.CAMERA) }, modifier = Modifier.testTag("call_camera_allow")) {
+                Text(stringResource(R.string.calls_microphone_allow))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onAnswered(false) }, modifier = Modifier.testTag("call_camera_not_now")) {
+                Text(stringResource(R.string.calls_microphone_not_now))
+            }
+        },
+        modifier = Modifier.testTag("call_camera"),
+    )
+}
+
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.activity()
@@ -170,6 +227,14 @@ private tailrec fun Context.activity(): Activity? = when (this) {
 @Composable
 fun CallScreen(state: CallUiState, actions: CallActions, modifier: Modifier = Modifier, now: () -> Instant = Instant::now) {
     val name = AccountNames.isolateOrNull(state.name) ?: stringResource(R.string.calls_name_unknown)
+    val live = state.call as? CallState.Live
+    // (C4, owner decision a, #21358) While video is on the call screen is kept out of screenshots, whatever "Allow
+    // screenshots" says; the hold goes when video does.
+    if (live?.video == true) SecureWindow()
+    if (live != null && live.video && live.phase == CallPhase.ACTIVE) {
+        VideoCall(live, state, name, actions, modifier, now)
+        return
+    }
     Surface(modifier.fillMaxSize().testTag("call_screen"), color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = Spacing.xl, vertical = Spacing.xxl),
@@ -196,7 +261,11 @@ fun CallScreen(state: CallUiState, actions: CallActions, modifier: Modifier = Mo
 
 @Composable
 private fun ColumnScope.LiveCall(call: CallState.Live, state: CallUiState, name: String, actions: CallActions, now: () -> Instant) {
-    val line = CallTexts.phase(call.phase, call.reconnecting)
+    val line = if (call.phase == CallPhase.INCOMING && call.videoCall) {
+        R.string.calls_video_incoming
+    } else {
+        CallTexts.phase(call.phase, call.reconnecting)
+    }
     val clock = if (line == null) elapsed(call.activeSince, now) else null
     val spoken = clock?.let { stringResource(R.string.calls_cd_duration, it) }
     Text(
@@ -223,13 +292,11 @@ private fun ColumnScope.LiveCall(call: CallState.Live, state: CallUiState, name:
         }
     }
     Spacer(Modifier.weight(1f))
+    VideoLines(call, state, name, actions)
     if (call.phase == CallPhase.INCOMING) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            val decline = stringResource(R.string.calls_decline)
-            RoundAction(Icons.Outlined.CallEnd, decline, actions.onDecline, "call_decline", destructive = true)
-            RoundAction(Icons.Outlined.Call, stringResource(R.string.calls_answer), actions.onAnswer, tag = "call_answer")
-        }
+        IncomingButtons(call, state.videoCalls, actions)
     } else {
+        if (call.phase == CallPhase.ACTIVE) VideoButton(call, state.videoCalls, actions)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             Toggle(
                 Icons.Outlined.MicOff,
@@ -296,10 +363,18 @@ private fun ColumnScope.EndedCall(call: CallState.Ended, name: String, onDismiss
 }
 
 @Composable
-private fun RoundAction(icon: ImageVector, label: String, onClick: () -> Unit, tag: String, destructive: Boolean = false) {
+private fun RoundAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tag: String,
+    destructive: Boolean = false,
+    enabled: Boolean = true,
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         FilledIconButton(
             onClick = onClick,
+            enabled = enabled,
             modifier = Modifier.size(ACTION_DP.dp).testTag(tag),
             colors = if (destructive) {
                 IconButtonDefaults.filledIconButtonColors(
@@ -328,6 +403,8 @@ private fun Toggle(
     waiting: String? = null,
     /** A text whose room is kept under the label when nothing is waiting (drawn invisible, not spoken). */
     reserve: String? = null,
+    /** (C4) The spoken label while off, when it says more than [label] ("Camera, off"). */
+    offLabel: String = label,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         FilledIconToggleButton(
@@ -335,7 +412,7 @@ private fun Toggle(
             onCheckedChange = { onClick() },
             enabled = enabled,
             modifier = Modifier.size(ACTION_DP.dp).testTag(tag).semantics {
-                contentDescription = if (on) onLabel else label
+                contentDescription = if (on) onLabel else offLabel
                 if (waiting != null) stateDescription = waiting
             },
         ) { Icon(icon, contentDescription = null) }
@@ -359,3 +436,236 @@ private const val AVATAR_DP = 96
 private const val ACTION_DP = 64
 private const val WAITING_DP = 96
 private const val TICK_MS = 1_000L
+
+/**
+ * (C4) The lines about video above a call's buttons: the wait for the other side's answer, its question to this member
+ * ("Turn on video" / "Not now", never the camera without that tap), and the one-time line ([CallUiState.notice]).
+ */
+@Composable
+private fun VideoLines(call: CallState.Live, state: CallUiState, name: String, actions: CallActions) {
+    val first = AccountNames.isolateOrNull(state.firstName) ?: name
+    if (call.askingVideo) {
+        Text(
+            stringResource(R.string.calls_video_asking, first),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("call_video_asking"),
+        )
+        Spacer(Modifier.height(Spacing.l))
+    }
+    if (call.videoAsked) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth().testTag("call_video_asked"),
+        ) {
+            Column(Modifier.padding(Spacing.l), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    stringResource(R.string.calls_video_asked, first),
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+                Spacer(Modifier.height(Spacing.m))
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                    TextButton(onClick = { actions.onVideoOffer(false) }, modifier = Modifier.testTag("call_video_not_now")) {
+                        Text(stringResource(R.string.calls_video_not_now))
+                    }
+                    PrimaryButton(
+                        stringResource(R.string.calls_video_turn_on),
+                        { actions.onVideoOffer(true) },
+                        Modifier.testTag("call_video_turn_on"),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(Spacing.l))
+    }
+    state.notice?.let { n ->
+        Text(
+            noticeText(n, first),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("call_notice"),
+        )
+        Spacer(Modifier.height(Spacing.l))
+    }
+}
+
+@Composable
+private fun noticeText(n: CallNotice, first: String): String = when (n) {
+    CallNotice.KEPT_VOICE_ONLY -> stringResource(R.string.calls_video_kept_voice, first)
+    CallNotice.SWITCHED_TO_VOICE -> stringResource(R.string.calls_video_switched_voice, first)
+    CallNotice.CHANGE_FAILED -> stringResource(R.string.calls_change_failed)
+    CallNotice.CAMERA_REFUSED -> stringResource(R.string.calls_camera_refused)
+    CallNotice.CAMERA_STOPPED -> stringResource(R.string.calls_camera_stopped)
+}
+
+/**
+ * (C4, ANDROID-PLAN 0.1.148 "What the member sees") A video call: the other side's video fills the screen, this phone's
+ * camera is a small self-view in a corner while it is on (mirrored for the front camera), and the buttons are Mute,
+ * Speaker, Camera, Switch camera, Voice only and End. The name, the time and the encryption line stay.
+ */
+@Composable
+private fun VideoCall(
+    call: CallState.Live,
+    state: CallUiState,
+    name: String,
+    actions: CallActions,
+    modifier: Modifier,
+    now: () -> Instant,
+) {
+    // (GC #21845 item 2) The display stays on in a video call (else it times out and the camera stops).
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    Box(modifier.fillMaxSize().background(Color.Black).testTag("call_screen")) {
+        CallPicture(CallVideo.Picture.REMOTE, mirror = false, Modifier.fillMaxSize().testTag("call_video_remote"))
+        Column(
+            Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = Spacing.l, vertical = Spacing.l),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(color = SCRIM, contentColor = Color.White, shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.padding(horizontal = Spacing.m, vertical = Spacing.s), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() }.testTag("call_name"),
+                    )
+                    val clock = elapsed(call.activeSince, now)
+                    val spoken = stringResource(R.string.calls_cd_duration, clock)
+                    Text(
+                        if (call.reconnecting) stringResource(R.string.calls_state_reconnecting) else clock,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics {
+                            if (call.reconnecting) liveRegion = LiveRegionMode.Polite else contentDescription = spoken
+                        }.testTag("call_status"),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("call_encryption")) {
+                        Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(Spacing.xs))
+                        Text(stringResource(R.string.calls_encryption, name), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Surface(color = SCRIM, contentColor = Color.White, shape = MaterialTheme.shapes.large) {
+                Column(Modifier.padding(Spacing.m), horizontalAlignment = Alignment.CenterHorizontally) {
+                    VideoLines(call, state, name, actions)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Toggle(
+                            Icons.Outlined.MicOff,
+                            stringResource(R.string.calls_mute),
+                            stringResource(R.string.calls_muted_on),
+                            call.muted,
+                            actions.onMute,
+                            tag = "call_mute",
+                            // (C2) As the voice layout: the answering phone's microphone held until the encryption is confirmed.
+                            waiting = if (call.microphoneHeld && !call.muted) stringResource(R.string.calls_microphone_waiting) else null,
+                            reserve = if (call.direction == CallDirection.INCOMING && call.formTwo) {
+                                stringResource(R.string.calls_microphone_waiting)
+                            } else {
+                                null
+                            },
+                        )
+                        Toggle(
+                            Icons.Outlined.Videocam,
+                            stringResource(R.string.calls_camera),
+                            stringResource(R.string.calls_cd_camera_on),
+                            call.cameraOn,
+                            actions.onCamera,
+                            tag = "call_camera_toggle",
+                            offLabel = stringResource(R.string.calls_cd_camera_off),
+                        )
+                        // (GC #21845 item 4) Only on a phone with a camera facing each way, and only a running camera.
+                        if (call.canSwitchCamera) {
+                            RoundAction(
+                                Icons.Outlined.Cameraswitch, stringResource(R.string.calls_switch_camera), actions.onSwitchCamera,
+                                tag = "call_switch_camera",
+                                enabled = call.cameraRunning,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(Spacing.m))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Toggle(
+                            Icons.Outlined.VolumeUp,
+                            stringResource(R.string.calls_speaker),
+                            stringResource(R.string.calls_speaker_on),
+                            state.speaker,
+                            actions.onSpeaker,
+                            enabled = state.canSpeaker,
+                            tag = "call_speaker",
+                        )
+                        RoundAction(
+                            Icons.Outlined.Call, stringResource(R.string.calls_voice_only), actions.onVoiceOnly, tag = "call_voice_only",
+                        )
+                        val hangUp = stringResource(R.string.calls_hang_up)
+                        RoundAction(Icons.Outlined.CallEnd, hangUp, actions.onHangUp, "call_hang_up", destructive = true)
+                    }
+                }
+            }
+        }
+        // The self-view only while the camera runs (not during the decrypt hold, nor when the member turned it off).
+        if (call.cameraRunning) {
+            CallPicture(
+                CallVideo.Picture.SELF,
+                mirror = call.frontCamera,
+                Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(Spacing.l)
+                    .size(width = SELF_W_DP.dp, height = SELF_H_DP.dp).testTag("call_video_self"),
+            )
+        }
+    }
+}
+
+/** One of the call's pictures, drawn by the media stack's own view; it says nothing to TalkBack (the buttons do). */
+@Composable
+private fun CallPicture(which: CallVideo.Picture, mirror: Boolean, modifier: Modifier) {
+    AndroidView(
+        factory = { CallVideo.view(it, which) },
+        update = { CallVideo.mirror(it, mirror) },
+        onRelease = { CallVideo.release(it, which) },
+        modifier = modifier.clearAndSetSemantics { },
+    )
+}
+
+private val SCRIM = Color(0x99000000)
+private const val SELF_W_DP = 96
+private const val SELF_H_DP = 144
+
+/** The ringing call's buttons; (C4) a video call is answered with video or voice only (no one-way video). */
+@Composable
+private fun IncomingButtons(call: CallState.Live, videoCalls: Boolean, actions: CallActions) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        val decline = stringResource(R.string.calls_decline)
+        RoundAction(Icons.Outlined.CallEnd, decline, actions.onDecline, "call_decline", destructive = true)
+        // (GC #21845 item 4) Without a usable camera here, a video call is answered as voice: no "Answer with video".
+        if (call.videoCall && videoCalls) {
+            RoundAction(Icons.Outlined.Call, stringResource(R.string.calls_voice_only), actions.onAnswer, tag = "call_answer")
+            RoundAction(
+                Icons.Outlined.Videocam, stringResource(R.string.calls_answer_video), actions.onAnswerVideo, tag = "call_answer_video",
+            )
+        } else {
+            RoundAction(Icons.Outlined.Call, stringResource(R.string.calls_answer), actions.onAnswer, tag = "call_answer")
+        }
+    }
+}
+
+/** (C4) The voice call's "Video": asks the other side to turn video on; off while an ask is open either way. */
+@Composable
+private fun VideoButton(call: CallState.Live, videoCalls: Boolean, actions: CallActions) {
+    if (!videoCalls) return // (GC #21845 item 4) no usable camera here
+    Toggle(
+        Icons.Outlined.Videocam,
+        stringResource(R.string.calls_video),
+        stringResource(R.string.calls_video),
+        on = false,
+        onClick = actions.onVideo,
+        tag = "call_video",
+        enabled = !call.askingVideo && !call.videoAsked,
+        offLabel = stringResource(R.string.calls_cd_video_off),
+    )
+    Spacer(Modifier.height(Spacing.l))
+}

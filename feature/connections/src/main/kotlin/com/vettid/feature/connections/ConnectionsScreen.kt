@@ -232,6 +232,7 @@ fun NavGraphBuilder.connectionsDestination(chrome: ShellChrome, host: Connection
                     onBack = host.onBack,
                     onMessage = { host.onOpenConversation(state.connectionId) },
                     onCall = vm::call,
+                    onVideoCall = vm::callVideo,
                     onFavorite = vm::toggleFavorite,
                     onAuthenticate = vm::requestAuthentication,
                     onAsk = vm::ask,

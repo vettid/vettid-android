@@ -69,6 +69,21 @@ class RouteRequestTest {
         r.clear()
         assertEquals(AudioRoute.SPEAKER, r.shown(AudioRoute.SPEAKER))
     }
+
+    /** (GC #21981, #22003) Where a change of devices moves the call: the member's speaker stands unless a headset is added. */
+    @Test
+    fun theRerouteKeepsTheMembersSpeaker() {
+        val phone = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+        val to = AndroidCallAudio::rerouteTo
+        assertEquals("a headset leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone, false))
+        assertEquals("one of two headsets leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, false))
+        assertEquals("a headset added takes it", AudioRoute.WIRED, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, true))
+        assertEquals("a headset added that is no call route yet: the speaker stays", null, to(AudioRoute.SPEAKER, phone, true))
+        assertEquals("a headset leaving from itself: the earpiece", AudioRoute.EARPIECE, to(AudioRoute.WIRED, phone, false))
+        val both = phone + AudioRoute.BLUETOOTH + AudioRoute.WIRED
+        assertEquals("Bluetooth first", AudioRoute.BLUETOOTH, to(AudioRoute.EARPIECE, both, false))
+        assertEquals("already there", null, to(AudioRoute.EARPIECE, phone, false))
+    }
 }
 
 /** A headset is new by its own id among the devices the callback reported (#18637). */
@@ -89,3 +104,4 @@ class HeadsetWatchTest {
         assertFalse("a headset there when the callback was registered", atStart.added(listOf(7 to AudioRoute.WIRED)))
     }
 }
+

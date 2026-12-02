@@ -225,7 +225,7 @@ The A2 exit test:
   the stale-call sweep, and in a test build reads the signer class; a refused read is made again at the next recheck, and
   a read (or a history read) that a lock overtook applies nothing (the check and the writes under one monitor with the lock's
   resets, `applyLock`); `call.start`'s `unsupported_type` ends `FAILED`; microphone, audio route, tones,
-  `CallService` of types `phoneCall|microphone`; the end at lock and after 12 h) on `VaultManager.vaultApi()`.
+  `CallService` of types `phoneCall|microphone` (and `camera` while video is on, C4); the end at lock and after 12 h) on `VaultManager.vaultApi()`.
   `VaultCallSignalling` is where a call's checks are asked for: nothing reaches `CallMachine` that has not passed
   `callIncoming` / `callAccept`, each against the fingerprint the connection's details show. Only `CallApi` makes
   `IncomingCall`, `OutgoingCall`, `AcceptedCall`, `CallKeys` (`@MadeByCallApi`; tests opt in, production code never).
@@ -245,7 +245,16 @@ The A2 exit test:
   `calls.ended_no_address`, `calls.ended_could_not_connect`, `calls.ended_connection_lost`,
   `calls.ended_not_encrypted`, `calls.ended_owner_check`, `calls.ended_failed`, `calls.microphone`, `calls.test`,
   `calls.test_refused`, `messages.conversation_calls`, `messages.conversation_in_call`,
-  `connections.detail_call`. The call-test build (README "Calls and
+  `connections.detail_call`. **Video (C4, ANDROID-PLAN 0.1.148/0.1.149; texts owner-approved with the spec, GC #21174,
+  held by `CallTextsTest`):** "Video call" beside Call (`CallAccess.callVideo`, same terms); the incoming video call offers
+  **Answer with video** / **Voice only** (the notification's answer is voice only); a voice call's **Video**, a video call's
+  **Camera** (no update: black frames), **Switch camera**, **Voice only** (at once); the other side's question
+  (`CallState.Live.videoAsked`) and the one-time lines (`CallNotice`, `CallsController.notices`); the camera permission only at
+  the first use of video (`CameraPrompt`, the 0.1.42 rationale, `CallsController.cameraNeeded` / `cameraAnswered`; a refusal is
+  a voice call); the pictures through `CallVideo` (plain views, the stack's types stay in `:core:calls`); `SecureWindow()`
+  while video is on (`CallScreenVideoTest`). Catalog: `calls.video_incoming`, `calls.video_in_call`, `calls.video_camera_off`,
+  `calls.video_asking`, `calls.video_asked`, `calls.video_kept_voice`, `calls.video_switched_voice`,
+  `calls.video_change_failed`, `calls.video_camera_refused`, `calls.camera`. The call-test build (README "Calls and
   the call-test build"): `-PvettidCallsTest=true`, checked by `:app:checkStagingCallsTest` (marker in manifest and
   dex agree; `-PvettidCallsTestChecked=true` to pass; signed with the automation key only), a banner, and the test
   screen (`CallTest`: stable, untranslated labels for `uiautomator dump`), whose switches work only while the vault
