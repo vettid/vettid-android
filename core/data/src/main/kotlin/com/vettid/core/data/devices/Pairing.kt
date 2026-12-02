@@ -310,6 +310,8 @@ class PairingManager(
     override fun claim(owner: Any) {
         synchronized(lock) {
             // A screen that takes the pairing over is there: the earlier one's leaving no longer decides it (re-check nit 1).
+            // (0.1.147) A screen opened again starts with the code: its New code asks for one.
+            if (this.owner !== owner) form = PairForm.CODE
             this.owner = owner
             ownerLeft = false
         }

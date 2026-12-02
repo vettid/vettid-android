@@ -308,6 +308,31 @@ class PairingCodeFormTest {
         assertEquals(listOf("create:code", "create:link"), ops.calls.filter { it.startsWith("create") })
     }
 
+    /** A screen opened from a feed item (claim) starts with the code, after another screen left on the link or while it is still held. */
+    @Test
+    fun aClaimingScreenStartsWithTheCode() = runTest {
+        for (left in listOf(true, false)) {
+            val ops = Ops(coded("p1"), linked("p2"), coded("p3"))
+            val m = manager(ops)
+            val first = Any()
+            m.start(PairRole.AGENT, first)
+            m.showLink(first)
+            runCurrent()
+            if (left) {
+                m.leave(first)
+                runCurrent()
+            } else {
+                expire()
+            }
+            val held = Any()
+            m.claim(held)
+            m.acknowledge(held)
+            m.start(PairRole.AGENT, held)
+            assertEquals("left=$left", "create:code", ops.calls.last { it.startsWith("create") })
+            m.clear()
+        }
+    }
+
     @Test
     fun aLockStartsTheNextScreenWithTheCode() = runTest {
         val ops = Ops(coded("p1"), linked("p2"), coded("p3"))
