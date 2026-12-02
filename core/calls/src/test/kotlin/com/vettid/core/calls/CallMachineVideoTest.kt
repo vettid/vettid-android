@@ -1366,5 +1366,37 @@ class CallMachineVideoTest {
         runCurrent()
         assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
+
+    /** (Item 1) A re-add after a drop reuses the call's section: undone, it is no add, and a late answer ends nothing. */
+    @Test
+    fun aReAddUndoneIsNoAdd() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        m.setVideo(false)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO)) // the drop applied
+        runCurrent()
+        m.setVideo(true) // added again
+        runCurrent()
+        val seq = updatesSent().last { it.startsWith("updateOffer(") }.substringAfter("(").substringBefore(",").toInt()
+        advanceTimeBy(60_000) // its window: undone
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue("a re-add's late answer ended the call", m.state.value is CallState.Live)
+    }
+
+    /** (Nit) Their answer omitting the section our add just made is a malformed answer: FAILED, not an undone add. */
+    @Test
+    fun anAnswerOmittingOurAddIsMalformed() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onUpdateAnswer = { throw VideoHistoryMismatchException("x") }
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+        assertFalse("not recorded as an undone add", m.diagnostics.value.endedForAnUndoneAdd)
+    }
 }
 
