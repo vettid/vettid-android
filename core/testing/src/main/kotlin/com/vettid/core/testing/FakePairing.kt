@@ -20,7 +20,11 @@ class FakePairing : PairingRepository {
         state.value = state.value.copy(role = role)
     }
 
-    /** The pairing id the last approval was bound to. */
+    override suspend fun showLink(owner: Any?) {
+        calls += "link"
+    }
+
+        /** The pairing id the last approval was bound to. */
     var approvedId: String? = null
 
     override fun claim(owner: Any) {

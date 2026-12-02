@@ -147,6 +147,12 @@
     <string name="devices_pair_desktop">Pair a desktop</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->
     <string name="pair_title_desktop">Pair a desktop</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->
     <string name="pair_code_body_desktop">Copy this code into VettID on your computer. It works once and expires in 10 minutes.</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->
+    <!-- Owner-approved (ANDROID-PLAN 0.1.143 AA2, GC #17983): the short code's screen. %1$s of pair_relay is the relay's
+         host, with :port when it has one. -->
+    <string name="pair_short_body">Type this code into the agent on your computer. It works once and expires in 10 minutes.</string>
+    <string name="pair_short_body_desktop">Type this code into VettID on your computer. It works once and expires in 10 minutes.</string>
+    <string name="pair_show_link">Show a link instead</string>
+    <string name="pair_relay">Relay: %1$s</string>
     <string name="pair_compare_body_desktop">Does the desktop show %1$s? Approve only if the codes match.</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->
     <string name="pair_calls_itself_note_desktop">The code proves this phone talks to the desktop you just gave the code to. The name is only what the desktop says about itself.</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->
     <string name="pair_rejected_body_desktop">The desktop is told it was rejected. If you did not expect a code, someone else may have the pairing code; it no longer works.</string> <!-- Owner-approved 2026-11-10 (GC #7195, #7212) -->

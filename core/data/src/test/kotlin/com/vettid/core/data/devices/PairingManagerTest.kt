@@ -66,7 +66,7 @@ class PairingManagerTest {
         /** Completed when an agent create reached the gate (the request runs on another thread, so a test must wait for it). */
         val held = CompletableDeferred<Unit>()
 
-        override suspend fun create(role: PairRole): JsonObject {
+        override suspend fun create(role: PairRole, code: Boolean): JsonObject {
             roles += role.wire
             calls += "create"
             refuse["create"]?.let { throw VaultOpException("device.pair.create", it) }
@@ -134,7 +134,7 @@ class PairingManagerTest {
         assertEquals("p1", s.code.pairingId)
         assertEquals(listOf("create"), ops.calls)
         // The code never reaches a text form (a log, a crash report).
-        assertFalse(s.code.toString().contains(s.code.link))
+        assertFalse(s.code.toString().contains(s.code.link!!))
     }
 
     @Test

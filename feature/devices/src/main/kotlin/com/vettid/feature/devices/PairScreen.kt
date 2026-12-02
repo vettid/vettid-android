@@ -93,6 +93,8 @@ data class PairActions(
     /** **Choose what it may use** (AA4): the new agent's share-rule editor; null when its id is not known (the list opens). */
     val onChooseItems: (String?) -> Unit = {},
     val onOwnerCheck: () -> Unit = {},
+    /** (0.1.143) **Show a link instead**, on the short code's screen. */
+    val onShowLink: () -> Unit = {},
 )
 
 /**
@@ -218,9 +220,18 @@ private fun CodeStep(
     val minutes = ((left.seconds + SECONDS - 1) / SECONDS).toInt()
     val clipLabel = stringResource(R.string.pair_clip_label)
     val shareTitle = stringResource(R.string.pair_share_title)
+    // (0.1.143) The short code as shown (`XXXX-XXXX`), or the link: what is copied and shared, nothing around it.
+    val secret = code.shown ?: code.link ?: return
+    val short = code.short != null
+    val body = when {
+        short && desktop -> R.string.pair_short_body_desktop
+        short -> R.string.pair_short_body
+        desktop -> R.string.pair_code_body_desktop
+        else -> R.string.pair_code_body
+    }
     FormScaffold(
         title = stringResource(if (desktop) R.string.pair_title_desktop else R.string.pair_title),
-        body = stringResource(if (desktop) R.string.pair_code_body_desktop else R.string.pair_code_body),
+        body = stringResource(body),
         primaryLabel = null,
         onPrimary = {},
         secondaryLabel = stringResource(R.string.pair_cancel),
@@ -228,8 +239,12 @@ private fun CodeStep(
         onBack = actions.onCancel,
         modifier = modifier.testTag("pair_code"),
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            QrCode(content = code.link, contentDescription = stringResource(R.string.pair_qr_cd), modifier = Modifier.testTag("pair_qr"))
+        if (short) {
+            ShortCode(secret, code.relay)
+        } else {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QrCode(content = secret, contentDescription = stringResource(R.string.pair_qr_cd), modifier = Modifier.testTag("pair_qr"))
+            }
         }
         Spacer(Modifier.height(Spacing.m))
         Text(
@@ -246,22 +261,24 @@ private fun CodeStep(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("pair_minutes_left"),
         )
-        Spacer(Modifier.height(Spacing.l))
-        Surface(shape = VettIdShape.card, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            SelectionContainer {
-                Text(
-                    code.link,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(Spacing.m).testTag("pair_link"),
-                )
+        if (!short) {
+            Spacer(Modifier.height(Spacing.l))
+            Surface(shape = VettIdShape.card, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                SelectionContainer {
+                    Text(
+                        secret,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(Spacing.m).testTag("pair_link"),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(Spacing.s))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
             OutlinedButton(
                 onClick = {
-                    PairingClipboard.copy(context, code.link, code.exp, clipLabel)
+                    PairingClipboard.copy(context, secret, code.exp, clipLabel)
                     actions.onCopied()
                 },
                 shape = VettIdShape.pill,
@@ -277,7 +294,7 @@ private fun CodeStep(
             OutlinedButton(
                 onClick = {
                     // The code only, nothing around it.
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code.link)
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, secret)
                     context.startActivity(Intent.createChooser(send, shareTitle))
                 },
                 shape = VettIdShape.pill,
@@ -288,8 +305,53 @@ private fun CodeStep(
                 Text(stringResource(R.string.pair_share), color = MaterialTheme.colorScheme.onSurface)
             }
         }
+        if (short) {
+            Spacer(Modifier.height(Spacing.s))
+            TextButton(
+                onClick = actions.onShowLink,
+                modifier = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).testTag("pair_show_link"),
+            ) {
+                Text(stringResource(R.string.pair_show_link))
+            }
+        }
     }
 }
+
+/**
+ * (0.1.143) The short code in a large monospace box, selectable, read by TalkBack one symbol at a time (the hyphen left out); and
+ * under it, when the vault's relay is not the app's own, "Relay: <host[:port]>", exactly as the device takes it.
+ */
+@Composable
+private fun ShortCode(shown: String, relay: String?) {
+    Surface(shape = VettIdShape.card, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        SelectionContainer {
+            Text(
+                shown,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.headlineMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Spacing.m)
+                    .semantics { contentDescription = shortCodeSpoken(shown) }
+                    .testTag("pair_short_code"),
+            )
+        }
+    }
+    if (relay != null) {
+        Spacer(Modifier.height(Spacing.s))
+        Text(
+            stringResource(R.string.pair_relay, relay),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().testTag("pair_relay"),
+        )
+    }
+}
+
+/** The short code for a screen reader: its symbols one by one, the hyphen left out ("7 K 3 Q, M 9 P 2"). */
+internal fun shortCodeSpoken(shown: String): String =
+    shown.split("-").joinToString(", ") { half -> half.toList().joinToString(" ") }
 
 @Composable
 private fun CreateFailed(state: PairUiState, actions: PairActions, modifier: Modifier, title: Int) {

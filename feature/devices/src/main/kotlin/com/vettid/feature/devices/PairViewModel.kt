@@ -139,6 +139,12 @@ class PairViewModel @Inject constructor(
 
     fun copied() = local.update { it.copy(copied = true) }
 
+    /** (0.1.143) **Show a link instead**: the code is rejected and a link is made; New code and Try again then make links. */
+    fun showLink() {
+        local.update { it.copy(copied = false) }
+        viewModelScope.launch { repo.showLink(token) }
+    }
+
     /** Cancel on the code screen: the vault is told, nothing is held. */
     fun cancel() {
         closing.value = true

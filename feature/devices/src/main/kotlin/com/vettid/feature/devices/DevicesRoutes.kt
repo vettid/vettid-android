@@ -195,6 +195,7 @@ private fun PairContent(vm: PairViewModel, state: PairUiState, host: DevicesHost
             },
             onNewCode = vm::newCode,
             onCopied = vm::copied,
+            onShowLink = vm::showLink,
             onCancel = {
                 vm.cancel()
                 host.onBack()
