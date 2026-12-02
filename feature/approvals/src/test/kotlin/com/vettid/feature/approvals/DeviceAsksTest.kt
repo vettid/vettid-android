@@ -40,11 +40,45 @@ class DeviceAsksTest {
         assertEquals(listOf(300, 900, 3_600, 14_400, 28_800, 86_400), DeviceAsks.choices(300))
         assertEquals(5_400, DeviceAsks.preselected(5_400))
         assertEquals(900, DeviceAsks.preselected(900))
-        // Unknown length (a feed item) or one the vault would not accept: 1 hour.
+        // Unknown length (a feed item) or one above the longest: 1 hour.
         assertEquals(3_600, DeviceAsks.preselected(null))
-        assertEquals(3_600, DeviceAsks.preselected(10))
         assertEquals(3_600, DeviceAsks.preselected(100_000))
         assertEquals(DeviceAsks.CHOICES, DeviceAsks.choices(100_000))
+    }
+
+    /**
+     * (The lead's ruling, iOS #373) A requested length is offered rounded down to whole minutes, at least 1
+     * minute: its own row unless it reads as a standard row, which is then preselected; what is sent never exceeds the
+     * request, and no two rows read alike.
+     */
+    @Test
+    fun aRequestedLengthIsOfferedInWholeMinutesNeverAboveTheRequest() {
+        val cases = mapOf(
+            61 to 60, // "1 minute"
+            899 to 840, // "14 minutes", not the 15-minute row
+            930 to 900, // the 15-minute row, no row of its own
+            5_430 to 5_400, // "90 minutes", sent as 5,400
+            86_399 to 86_340,
+            10 to 60, // under a minute: "1 minute" (chosen, as the iPhone)
+            3_600 to 3_600,
+        )
+        for ((asked, offered) in cases) {
+            assertEquals("offered for $asked", offered, DeviceAsks.offered(asked))
+            assertEquals("preselected for $asked", offered, DeviceAsks.preselected(asked))
+            assertTrue("a row for $asked", offered in DeviceAsks.choices(asked))
+        }
+        assertEquals("930 s is the 15-minute row", DeviceAsks.CHOICES, DeviceAsks.choices(930))
+        assertEquals(listOf(840, 900, 3_600, 14_400, 28_800, 86_400), DeviceAsks.choices(899))
+        assertEquals(listOf(900, 3_600, 5_400, 14_400, 28_800, 86_400), DeviceAsks.choices(5_430))
+        for (asked in (60..86_400 step 7) + listOf(61, 899, 930, 5_430, 86_399, 86_400)) {
+            val c = DeviceAsks.choices(asked)
+            val pre = DeviceAsks.preselected(asked)
+            assertTrue("never above the request: $asked", pre <= asked)
+            assertTrue("preselected is a row: $asked", pre in c)
+            // Whole minutes and distinct values: "N minutes" or "N hours", so no two rows read alike.
+            assertTrue("whole minutes: $c", c.all { it % 60 == 0 })
+            assertEquals("unique: $c", c.size, c.toSet().size)
+        }
     }
 
     @Test

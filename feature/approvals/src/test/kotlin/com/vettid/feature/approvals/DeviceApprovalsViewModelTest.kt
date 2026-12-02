@@ -114,6 +114,33 @@ class DeviceApprovalsViewModelTest {
         assertEquals("device:device.session.pending:s1" to 900, social.lastDeviceApproval)
     }
 
+    /** (iOS #373's rule) A request not in whole minutes is sent rounded down, as its row reads. */
+    @Test
+    fun allowSendsALengthNotInWholeMinutesRoundedDown() = runTest {
+        val a = vm(session(seconds = 5_430))
+        runCurrent()
+        assertEquals(5_400, a.uiState.value.allowSeconds)
+        a.approve()
+        runCurrent()
+        assertEquals("device:device.session.pending:s1" to 5_400, social.lastDeviceApproval)
+    }
+
+    /** A choice made for a request then replaced is sent only while it is still one of the rows. */
+    @Test
+    fun aChoiceNoLongerARowIsNotSent() = runTest {
+        val a = vm(session(seconds = 899))
+        runCurrent()
+        a.chooseSeconds(840)
+        runCurrent()
+        assertEquals(840, a.uiState.value.allowSeconds)
+        social.approvals.value = listOf(session(seconds = 930))
+        runCurrent()
+        assertEquals("840 s is no row for 930 s: its preselected 15 minutes", 900, a.uiState.value.allowSeconds)
+        a.approve()
+        runCurrent()
+        assertEquals("device:device.session.pending:s1" to 900, social.lastDeviceApproval)
+    }
+
     @Test
     fun allowShowsTheEndOfTheAccessAndDoesNotCloseUntilTheMemberDoes() = runTest {
         val until = now.plusSeconds(900)

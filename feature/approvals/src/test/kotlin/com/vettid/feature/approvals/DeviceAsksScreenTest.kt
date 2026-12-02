@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -83,6 +84,28 @@ class DeviceAsksScreenTest {
         show(state(session(seconds = 5_400)))
         rule.onNodeWithText("90 minutes").assertExists()
         rule.onNodeWithTag("session_5400").assertIsSelected()
+    }
+
+    /** (iOS #373's rule) A length not in whole minutes: rounded down, its row reads what is sent, never above the request. */
+    @Test
+    fun aLengthNotInWholeMinutesIsRoundedDown() {
+        show(state(session(seconds = 5_430)))
+        rule.onNodeWithText("90 minutes").assertExists()
+        rule.onNodeWithTag("session_5400").assertIsSelected()
+    }
+
+    @Test
+    fun aLengthReadingAsAStandardRowIsThatRow() {
+        show(state(session(seconds = 930)))
+        rule.onAllNodesWithText("15 minutes").assertCountEquals(1)
+        rule.onNodeWithTag("session_900").assertIsSelected()
+    }
+
+    @Test
+    fun aLengthJustUnderAStandardRowIsItsOwnRow() {
+        show(state(session(seconds = 899)))
+        rule.onNodeWithText("14 minutes").assertExists()
+        rule.onNodeWithTag("session_840").assertIsSelected()
     }
 
     @Test
@@ -429,6 +452,22 @@ class DeviceAsksScreenTest {
         rule.onNodeWithText("Agent · for 1 hour · Waiting for 8 more minutes").assertIsDisplayed()
         rule.onNodeWithText("$bot wants to use ⁨Bank PIN⁩ without seeing it").assertIsDisplayed()
         rule.onNodeWithText("Agent · Waiting for 4 more minutes").assertIsDisplayed()
+    }
+
+    /** The list row says the length as the screen offers it. */
+    @Test
+    fun theRowOfARequestNotInWholeMinutesSaysItRoundedDown() {
+        list(session(seconds = 3_630), session(seconds = 30).copy(id = "s30"))
+        // 3,630 s is the 1-hour row (not "60 minutes"); 30 s is "1 minute" (not "30 seconds").
+        rule.onNodeWithText("Agent · for 1 hour · Waiting for 8 more minutes").assertIsDisplayed()
+        rule.onNodeWithText("Agent · for 1 minute · Waiting for 8 more minutes").assertIsDisplayed()
+    }
+
+    /** A length above 24 hours is not offered, so the row says none (the screen preselects 1 hour). */
+    @Test
+    fun theRowOfARequestAboveTheLongestSaysNoLength() {
+        list(session(seconds = 86_401))
+        rule.onNodeWithText("Agent · Waiting for 8 more minutes").assertIsDisplayed()
     }
 
     @Test

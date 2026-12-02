@@ -372,9 +372,15 @@ data class ApprovalDetailUiState(
      */
     val holdsCheck: Boolean get() = openForDecision || (!done && (outcome != null || criticalResult != null))
 
-    /** (AA5) The length that Allow sends: the member's choice, else the requested one, else 1 hour. */
+    /**
+     * (AA5) The length that Allow sends: the member's choice while it is still one of the rows (the request on screen may
+     * have been replaced since), else the requested one as offered, else 1 hour.
+     */
     val allowSeconds: Int
-        get() = sessionSeconds ?: DeviceAsks.preselected((approval as? Approval.DeviceRequest)?.seconds)
+        get() {
+            val requested = (approval as? Approval.DeviceRequest)?.let { a -> a.seconds?.takeIf { !a.fromFeed } }
+            return sessionSeconds?.takeIf { it in DeviceAsks.choices(requested) } ?: DeviceAsks.preselected(requested)
+        }
 
     /** (AA5) What a held request shows, or null for another kind of approval. */
     internal val heldShow: HeldShow?
