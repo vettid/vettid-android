@@ -314,6 +314,21 @@ The A2 exit test:
   non-idle pairing it saw (`seenRole`), also for "New code" and for the words of "This pairing has ended". The chooser button
   announces a menu (`Role.DropdownList`, "Menu open/closed"). Approvals: a held desktop pairing's entry says "desktop"
   (`ApprovalDetailUiState.pairingDesktop`, `approvals_pair_compare_body_desktop`).
+  **The short code first** (ANDROID-PLAN 0.1.143, 0.1.144, 0.1.147 AA2; VAULT-MESSAGING 0.94.0/0.94.1 §6.7.2; texts owner-approved,
+  GC #17983, `pair_short_body`, `pair_short_body_desktop`, `pair_show_link`, `pair_relay`): `device.pair.create{role, form: "code"}`
+  (`devicePairCreate(role, code = true)`) → `{pairing_id, code, exp, r}`; `PairingCode.short` (8 symbols of the §6.7.2 alphabet,
+  shown `XXXX-XXXX`, `shown`), `relay` (host[:port], only when `r` is not the built-in `env.endpoints.relayUrl`), `link` null; a `code`
+  or an `r` that does not read (`PairingManager.CODE`, `canonicalRelay`: https, a lower-case DNS host, no IP literal, `:port` only when
+  not 443) is never shown and its pairing is rejected. The screen (`ShortCode` in `PairScreen.kt`): the code in a large monospace
+  selectable box read symbol by symbol (`shortCodeSpoken`), "Relay: …", Copy and Share with the code as shown, the countdown, Cancel,
+  and the text button **Show a link instead** (`PairingRepository.showLink`: the code rejected, then a create without `form`). A
+  `link` answer (a vault before 0.94.0) and `claim_unavailable` go to the link screen at once; a code-less answer (the cached copy) is
+  asked again once, then (still code-less, or `limit` on that re-ask) each code-less pairing is rejected and the link is made;
+  `busy`, `limit` and every other error are "A pairing code could not be made. Try again.". **The form shown is kept**
+  (`PairingManager.form`, `PairForm`): New code and Try again make what is shown; it becomes the link once a link was asked for, and
+  goes back to the code only when the screen is left (`cancel`), a new screen takes the pairing, or at a lock (`clear`). `exp` is the
+  vault's, at most 11 minutes. Tests: `PairingCodeFormTest`, `PairCodeScreenTest`. Catalog: `devices.pair_short_code`,
+  `devices.pair_short_code_relay`, `devices.pair_desktop_short_code`.
 
 - What an agent may use (ANDROID-PLAN 0.1.116 §4 AA4, decisions 1-8, 17 and 18; VAULT-MESSAGING 0.83.2 §10.12, §10.11, §11.10.9):
   an agent's share rules, on the agent's page under **What it may use** (`share.rule.list{agent_id}` via
