@@ -111,7 +111,22 @@ class VaultCallSignallingTest {
             sdp: String,
         ): com.vettid.core.vault.UpdateWindow {
             asked += "updateOffer(${u.callId}, $seq)"
+            updateFailure?.let { throw it }
             return com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
+
+        /** What `call.update` throws, as the vault's own check of this device's SDP against its media does. */
+        var updateFailure: Exception? = null
+
+        override suspend fun updateAnswer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+            window: java.time.Duration,
+        ) {
+            asked += "updateAnswer(${u.callId}, $seq)"
+            updateFailure?.let { throw it }
         }
     }
 
@@ -786,7 +801,8 @@ class VaultCallSignallingTest {
         gateway.channel.send(updateEvent)
         runCurrent()
         assertTrue(out.isEmpty())
-        assertThrows(CallSecurityException::class.java) {
+        // (GC #21889 item 4) Not a security failure: nothing was sent.
+        assertThrows(CallNotUpdatableException::class.java) {
             kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
         }
 
@@ -805,6 +821,16 @@ class VaultCallSignallingTest {
         assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
         assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+
+        // (GC #21889 item 4) This device's own SDP refused against its media, as the vault's check throws it: not secure.
+        gateway.updateFailure = CallMessageException("sdp")
+        assertThrows(CallSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "video", "v=0\r\n") }
+        }
+        assertThrows(CallSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateAnswer(CALL_ID, 3, "video", "v=0\r\n", java.time.Duration.ofSeconds(30)) }
+        }
+        gateway.updateFailure = null
 
         // One that fails its checks is counted and dropped.
         out.clear()
@@ -878,7 +904,9 @@ class VaultCallSignallingTest {
         gateway.channel.send(answerEvent())
         runCurrent()
         assertFalse((out.filterIsInstance<SignalEvent.Answer>().single()).formTwo)
-        assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") } }
+        assertThrows(CallNotUpdatableException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
+        }
     }
 
     private fun videoKeys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
@@ -891,7 +919,12 @@ class VaultCallSignallingTest {
         gateway.channel.send(offerEvent())
         runCurrent()
         gateway.answerKeys = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        var copies: List<ByteArray> = emptyList()
+        s.handOverFailedForTest = { copies = it }
         assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.answer(CALL_ID, "v=0", listOf(s1)) } }
+        // (GC #21889, M19) The audio keys' copies it made are wiped.
+        assertEquals(2, copies.size)
+        assertTrue(copies.all { k -> k.all { it == 0.toByte() } })
     }
 
     /** (GC #21795 item 6, I7) A video call's media reaches the machine with its offer. */

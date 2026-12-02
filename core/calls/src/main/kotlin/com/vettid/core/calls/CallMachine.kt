@@ -214,6 +214,9 @@ internal class CallMachine(
         class RemoteApplied(val seq: Int) : Msg
         class Gathering(val seq: Int) : Msg
         class Failed(val seq: Int, val reason: CallEnd) : Msg
+
+        /** (GC #21889 item 3) The other side's SDP differs from this call's video history: an undone add was applied. */
+        class VideoHistoryDiffers(val seq: Int) : Msg
         /** [gen]: the timer's generation ([timer]): one that is no longer the registered one is stale. */
         class Timer(val seq: Int, val kind: TimerKind, val gen: Long = 0) : Msg
         class Path(val seq: Int, val relayed: Boolean) : Msg
@@ -358,11 +361,23 @@ internal class CallMachine(
         var rolledBackUpdate: Int? = null
 
         /**
-         * (GC #21848 ruling 2) The `seq` of an update that added video here and was undone: this device's own offer rolled
-         * back, or its answer to the other side's add rolled back at the window. Evidence that the other side applied it
-         * (an answer to that offer, the vault's `{}` to that answer) ends the call ([endForAnUndoneAdd]).
+         * (GC #21848 ruling 2, rebuilt by GC #21889) This device's own offer that added video, undone after the other side
+         * could have applied it (not after a definite refusal by its vault, never made, or set aside as the callee in a
+         * glare): an answer to that `seq` ends the call ([endForAnUndoneAdd]).
          */
-        var undoneAdd: Int? = null
+        var undoneOwnAdd: Int? = null
+
+        /**
+         * (GC #21889) This device's answer to the other side's add, whatever its media (a declined or timed-out ask too),
+         * undone after it could have reached the other side: the vault's `{}` to it ends the call.
+         */
+        var undoneAnswerToAdd: Int? = null
+
+        /** Whether the own offer in hand adds video (recorded when it starts, never read back from videoOn later). */
+        var ownUpdateAdds = false
+
+        /** Whether the other side's offer being answered adds video (recorded when its answer starts). */
+        var answeringAdds = false
 
         /** The other device's offer being answered here. */
         var answeringUpdate: Int? = null
@@ -599,6 +614,7 @@ internal class CallMachine(
             is Msg.RemoteApplied -> if (s != null && s.seq == m.seq) onRemoteApplied(s)
             is Msg.Gathering -> if (s != null && s.seq == m.seq && s.gathered == 0) timer(s, TimerKind.GATHER, timings.gather)
             is Msg.Failed -> if (s != null && s.seq == m.seq && s.supersededBy == null) finish(s, m.reason, CallReason.FAILED)
+            is Msg.VideoHistoryDiffers -> if (s != null && s.seq == m.seq && s.supersededBy == null) endForAnUndoneAdd(s)
             is Msg.Timer -> if (s != null && s.seq == m.seq) onTimer(s, m.kind, m.gen)
             is Msg.Path -> if (s != null && s.seq == m.seq) s.relayed = m.relayed
             Msg.NetworkChanged -> if (s != null && updatable(s)) timer(s, TimerKind.NET_SETTLE, timings.networkSettle)
@@ -1514,6 +1530,8 @@ internal class CallMachine(
         // network only.
         val video = s.videoWanted && !s.dropPending
         s.ownUpdateMedia = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
+        s.ownUpdateAdds = video && !s.videoOn
+        if (s.undoneOwnAdd == seq) s.undoneOwnAdd = null // the seq is used again: its mark goes
         // (GC #21795 item 2) A restart stays owed until a restart offer is answered and applied (onUpdateApplied): a
         // resend after busy, a stale seq or a lost glare is a restart too.
         val restart = s.restartIce
@@ -1595,7 +1613,8 @@ internal class CallMachine(
             // ("Glare inside a call") A lost offer with video, and the other side's offer with video: answered with video
             // without asking again.
             s.lostVideoOffer = s.ownUpdateMedia == CallWire.MEDIA_VIDEO
-            rollBackOwn(s, retrying = true)
+            // The callee's offer that lost the glare is set aside by the caller: it was never applied there.
+            rollBackOwn(s, retrying = true, reached = s.direction == CallDirection.OUTGOING)
         }
         s.peerOffer = null
         answerUpdate(s, engine, u, at)
@@ -1606,7 +1625,7 @@ internal class CallMachine(
         val sdp = m.sdp
         val callId = s.callId
         if (sdp == null || callId == null) {
-            rollBackOwn(s)
+            rollBackOwn(s, reached = false) // never made
             retryDrop(s)
             updateWork(s)
             return
@@ -1646,7 +1665,8 @@ internal class CallMachine(
         val e = m.error as? VaultOpException
         val highest = e?.highestSeq()
         val stale = highest != null && maxOf(s.updateHighest, highest) + 1 > m.update
-        rollBackOwn(s, retrying = e?.code == "busy" || stale)
+        // A refusal by this device's vault (busy, stale, limit, not_found, ...) is definite: the other side never had it.
+        rollBackOwn(s, retrying = e?.code == "busy" || stale, reached = e == null && m.error !is CallNotUpdatableException)
         when {
             // The other side's offer is open at the vault: answered first (glare: the one set aside), then this
             // device's own change again after 30 s.
@@ -1669,6 +1689,7 @@ internal class CallMachine(
 
     /** The own offer [seq] is known accepted by its vault (its window, or the other side's answer to it). */
     private fun ownOfferAccepted(s: Session, seq: Int) {
+        clearUndoneAdds(s, seq)
         s.updateHighest = maxOf(s.updateHighest, seq)
         s.iceMessages = 0 // an accepted offer starts the call's 256 count again
         scheduleFlush(s, timings.iceBatch)
@@ -1711,14 +1732,14 @@ internal class CallMachine(
      * ([endForAnUndoneAdd]). [retrying]: its change goes again (a glare lost, `busy`, a stale seq), so a member's change is
      * not a failure yet; else it is counted once ([changeFailed]).
      */
-    private fun rollBackOwn(s: Session, retrying: Boolean = false) {
+    private fun rollBackOwn(s: Session, retrying: Boolean = false, reached: Boolean = true) {
         val seq = s.ownUpdate ?: return
-        if (s.ownUpdateMedia == CallWire.MEDIA_VIDEO && !s.videoOn) {
+        if (s.ownUpdateAdds && reached) {
             if (s.ownUpdateAnswered) {
                 endForAnUndoneAdd(s)
                 return
             }
-            s.undoneAdd = seq
+            s.undoneOwnAdd = seq
         }
         // Counted only when this offer carried the member's change (an ICE restart that fails is not theirs).
         if (!retrying && s.ownUpdateMedia == wantedMedia(s)) changeFailed(s)
@@ -1735,12 +1756,31 @@ internal class CallMachine(
     }
 
     /**
+     * (GC #21889 item 1) The member's accept of the other side's video, undone with its answer (refused, unanswered,
+     * expired, not committed): the wish goes back to what the call has, and the change counts as failed once.
+     */
+    private fun acceptUndone(s: Session) {
+        if (s.answerMedia != CallWire.MEDIA_VIDEO || s.videoOn || !s.videoWanted) return
+        s.videoWanted = s.videoOn
+        changeFailuresFlow.update { it + 1 }
+        publish(s)
+    }
+
+    /** (GC #21889) A newer update went through: the marks of updates undone before it no longer apply. */
+    private fun clearUndoneAdds(s: Session, seq: Int) {
+        s.undoneOwnAdd?.let { if (it < seq) s.undoneOwnAdd = null }
+        s.undoneAnswerToAdd?.let { if (it < seq) s.undoneAnswerToAdd = null }
+    }
+
+    /**
      * (The lead's ruling GC #21848, 2) The other side applied a video add this device undid: the two sides' m-lines differ
      * and no offer can reconcile them. The call ends as an ordinary failure, never as not encrypted, recorded in the
      * diagnostics.
      */
     private fun endForAnUndoneAdd(s: Session) {
         diagnosticsFlow.update { it.copy(endedForAnUndoneAdd = true) }
+        // (GC #21889 item 5) In the call's log, as the other ends are: no identifier.
+        runCatching { android.util.Log.i(TAG, "call ended: the other side applied a video change undone here") }
         finish(s, CallEnd.FAILED, CallReason.FAILED)
     }
 
@@ -1798,6 +1838,9 @@ internal class CallMachine(
                         true
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (_: VideoHistoryMismatchException) {
+                        post(Msg.VideoHistoryDiffers(s.seq))
+                        false
                     } catch (_: MediaNotEncryptedException) {
                         post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
                         false
@@ -1808,7 +1851,7 @@ internal class CallMachine(
                 }
             }
             // An answer to an offer already rolled back: a fresh offer restores the call's current state.
-            s.undoneAdd == u.seq -> endForAnUndoneAdd(s)
+            s.undoneOwnAdd == u.seq -> endForAnUndoneAdd(s)
             s.rolledBackUpdate == u.seq -> {
                 s.rolledBackUpdate = null
                 s.updateOwed = true
@@ -1843,12 +1886,18 @@ internal class CallMachine(
         s.answerExpired = null
         s.answerMedia = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
         s.answeringOfferMedia = u.media
+        s.answeringAdds = u.media == CallWire.MEDIA_VIDEO && !s.videoOn
+        if (s.undoneAnswerToAdd == u.seq) s.undoneAnswerToAdd = null // the seq is used again
         timer(s, TimerKind.UPDATE_ANSWER_WINDOW, left)
         s.lane.trySend {
             val sdp = try {
                 engine.prepareUpdateAnswer(u.sdp, u.media, withVideo)
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: VideoHistoryMismatchException) {
+                runCatching { engine.rollbackUpdate() }
+                post(Msg.VideoHistoryDiffers(s.seq))
+                null
             } catch (_: MediaNotEncryptedException) {
                 runCatching { engine.rollbackUpdate() }
                 post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
@@ -1872,15 +1921,20 @@ internal class CallMachine(
             return
         }
         s.launch {
-            val ok = try {
+            val answered = try {
                 signalling.updateAnswer(callId, m.update, s.answerMedia, sdp, m.window)
-                true
+                Msg.UpdateAnswered(s.seq, m.update, ok = true)
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: CallSecurityException) {
+                // (GC #21889 item 4) This device's own answer refused against its media: not encrypted.
+                Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED)
             } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
-                false
+                // Refused, or no response: the only evidence that the other side applied it would be a late {} to its
+                // resend, which only the window's path waits for (updateAnswerUnanswered, which marks it).
+                Msg.UpdateAnswered(s.seq, m.update, ok = false)
             }
-            post(Msg.UpdateAnswered(s.seq, m.update, ok))
+            post(answered)
         }
     }
 
@@ -1888,7 +1942,7 @@ internal class CallMachine(
     private fun updateAnswerUnanswered(s: Session) {
         val seq = s.answeringUpdate ?: return
         s.answerExpired = seq
-        if (s.answerMedia == CallWire.MEDIA_VIDEO && !s.videoOn) s.undoneAdd = seq
+        if (s.answeringAdds) s.undoneAnswerToAdd = seq // no response: it may have reached the other side
         s.engine?.let { engine -> s.lane.trySend { runCatching { engine.rollbackUpdate() } } }
         answerUndone(s)
         updateAnswerDone(s)
@@ -1919,7 +1973,7 @@ internal class CallMachine(
             // back, so a fresh offer restores the call's current state.
             s.answerExpired == m.update -> {
                 s.answerExpired = null
-                if (m.ok && s.undoneAdd == m.update) {
+                if (m.ok && s.undoneAnswerToAdd == m.update) {
                     endForAnUndoneAdd(s)
                     return
                 }
@@ -1933,7 +1987,16 @@ internal class CallMachine(
 
     private fun onUpdateCommitted(s: Session, m: Msg.UpdateCommitted) {
         if (s.answeringUpdate != m.update) return
-        if (!m.ok) s.updateOwed = true
+        if (!m.ok && s.answeringAdds) {
+            // (GC #21889) After the vault's {}: the other side applies an answer to its add that this device undid.
+            endForAnUndoneAdd(s)
+            return
+        }
+        if (!m.ok) {
+            s.updateOwed = true
+            acceptUndone(s)
+        }
+        if (m.ok) clearUndoneAdds(s, m.update)
         // (C4) The call carries what this answer said; a drop the member made meanwhile wins (its offer is owed). An answer
         // without video to the other side's offer (it dropped video, or the member said no) ends the wish.
         if (m.ok) {
@@ -1959,6 +2022,7 @@ internal class CallMachine(
      * offer follows so that both sides agree.
      */
     private fun answerUndone(s: Session) {
+        acceptUndone(s)
         if (s.videoOn && s.answeringOfferMedia == CallWire.MEDIA_AUDIO) {
             s.videoOn = false
             s.videoWanted = false

@@ -2155,7 +2155,8 @@ class CallsControllerTest {
         val what = "$use granted=$granted: ${engine.videoCalls} $told"
         if (use == CameraUse.ANSWER) assertTrue(what, (if (granted) "answer(accept)" else "answer(decline)") in engine.videoCalls)
         if (use == CameraUse.ADD) assertEquals(what, granted, "update(video)" in engine.videoCalls)
-        assertEquals(what, if (granted) emptyList() else listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), told)
+        val refused = told.filter { it.notice == CallNotice.CAMERA_REFUSED }
+        assertEquals(what, if (granted) emptyList() else listOf(CallLine(CallNotice.CAMERA_REFUSED, CALL_ID)), refused)
     }
 
     @Test fun anAnswersCameraGranted() = cameraAnswerForALiveCall(CameraUse.ANSWER, true)

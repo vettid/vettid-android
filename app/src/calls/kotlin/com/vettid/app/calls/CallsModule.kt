@@ -1,7 +1,5 @@
 package com.vettid.app.calls
 
-import com.vettid.core.data.lock.coversApp
-import com.vettid.core.data.lock.AppLockState
 import com.vettid.core.data.lock.AppLock
 import android.Manifest
 import android.content.Context
@@ -113,10 +111,12 @@ internal fun ownerCheckGatings(view: Flow<OwnerCheckView?>, now: () -> Instant):
 
 /**
  * (C4, GC #21845 item 1) Whether the call screen can be seen, for the camera's "in front": an activity of the app
- * started, with neither the app lock's cover ([coversApp]) nor the daily owner check over it.
+ * started, with neither the app lock's cover nor the daily owner check over it. [cover] is [AppLock.coverFlow]: it turns
+ * true in the background once the lock's timeout has passed, so a return past the timeout is never "seen" for a moment
+ * before the lock (GC #21889 item 6).
  */
-internal fun callScreenSeen(front: Flow<Boolean>, lock: Flow<AppLockState>, ownerCheckGated: Flow<Boolean>): Flow<Boolean> =
-    combine(front, lock, ownerCheckGated) { f, l, g -> f && !l.coversApp() && !g }.distinctUntilChanged()
+internal fun callScreenSeen(front: Flow<Boolean>, cover: Flow<Boolean>, ownerCheckGated: Flow<Boolean>): Flow<Boolean> =
+    combine(front, cover, ownerCheckGated) { f, c, g -> f && !c && !g }.distinctUntilChanged()
 
 /**
  * Calls in every build, release included (owner decision 2026-11-14): the one [CallsController] of the process on the
@@ -231,7 +231,7 @@ object CallsModule {
         scope.launch {
             callScreenSeen(
                 com.vettid.app.notify.AppForeground.visibleFlow,
-                appLock.state,
+                appLock.coverFlow(scope),
                 ownerCheckGatings(manager.ownerCheck.ownerCheck, Instant::now),
             ).collect { controller.appInBackground(!it) }
         }

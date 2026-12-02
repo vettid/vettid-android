@@ -1,6 +1,5 @@
 package com.vettid.app.calls
 
-import com.vettid.core.data.lock.AppLockState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -13,23 +12,24 @@ class CallScreenSeenTest {
     @Test
     fun theLockAndTheDailyCheckHideTheCallScreen() = runTest {
         val front = MutableStateFlow(false)
-        val lock = MutableStateFlow(AppLockState.DISABLED)
+        val cover = MutableStateFlow(false)
         val gated = MutableStateFlow(false)
         val seen = mutableListOf<Boolean>()
-        backgroundScope.launch { callScreenSeen(front, lock, gated).collect { seen += it } }
+        backgroundScope.launch { callScreenSeen(front, cover, gated).collect { seen += it } }
         runCurrent()
         front.value = true // back in front, no lock
         runCurrent()
-        lock.value = AppLockState.LOCKED // returned past the lock's timeout: only the lock screen shows
+        front.value = false // to the background; the lock's timeout passes there: the cover is up before the return
         runCurrent()
-        lock.value = AppLockState.UNLOCKED
+        cover.value = true
+        runCurrent()
+        front.value = true // the return: only the lock screen shows, never "seen" for a moment
+        runCurrent()
+        assertEquals("not seen under the lock", false, seen.last())
+        cover.value = false // unlocked
         runCurrent()
         gated.value = true // the daily check is due
         runCurrent()
-        gated.value = false
-        runCurrent()
-        lock.value = AppLockState.PENDING // not known yet: covered (fails closed)
-        runCurrent()
-        assertEquals(listOf(false, true, false, true, false, true, false), seen)
+        assertEquals(listOf(false, true, false, true, false), seen)
     }
 }

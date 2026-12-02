@@ -48,6 +48,12 @@ class CallRefusedException(val code: String, cause: Throwable? = null) : IOExcep
  */
 class CallSecurityException(what: String, cause: Throwable? = null) : IOException("call not secure: $what", cause)
 
+/**
+ * (C4, GC #21889 item 4) The call cannot be updated: it has gone (a hang-up race) or is in form 1. Nothing was sent; not a
+ * security failure.
+ */
+class CallNotUpdatableException(callId: String) : IllegalStateException("this call cannot be updated: $callId")
+
 /** What reaches the call from the vault. Offers and answers arrive here **already verified** (signatures, suites). */
 sealed interface SignalEvent {
     class Offer(

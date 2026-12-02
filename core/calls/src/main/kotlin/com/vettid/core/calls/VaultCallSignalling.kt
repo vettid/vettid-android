@@ -218,13 +218,23 @@ internal class VaultCallSignalling(
     }
 
     private fun updatableCall(callId: String): CallUpdates =
-        synchronized(lock) { updatable[callId]?.first } ?: throw CallSecurityException("this call cannot be updated")
+        synchronized(lock) { updatable[callId]?.first } ?: throw CallNotUpdatableException(callId)
 
-    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
+    /** This device's own SDP refused against its media by the vault's checks: not secure, as at `call.start` (GC #21889). */
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow = try {
         gateway.updateOffer(updatableCall(callId), seq, media, sdp)
+    } catch (e: CallMessageException) {
+        throw CallSecurityException("call.update", e)
+    }
 
-    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) =
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) = try {
         gateway.updateAnswer(updatableCall(callId), seq, media, sdp, window)
+    } catch (e: CallMessageException) {
+        throw CallSecurityException("call.update", e)
+    }
+
+    /** Tests: the copies a failed hand-over made, after it wiped them. */
+    internal var handOverFailedForTest: (List<ByteArray>) -> Unit = {}
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
     private fun handOver(keys: CallKeys): MediaKeys {
@@ -240,6 +250,7 @@ internal class VaultCallSignalling(
             return MediaKeys(keys.suite, send, receive, sendVideo, receiveVideo)
         } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
             made.forEach { it.fill(0) }
+            handOverFailedForTest(made)
             throw e
         } finally {
             keys.destroy()
