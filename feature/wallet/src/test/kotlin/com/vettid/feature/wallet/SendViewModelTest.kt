@@ -234,6 +234,7 @@ class SendViewModelTest {
             "send all" to { it.setSendAll(true) },
             "a link with no amount" to { it.setAddress("bitcoin:$PAYEE") },
             "the amount" to { it.setAmount("41000") },
+            "another payee" to { it.setAddress("tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl") },
             "a refused link, a custom fee typed" to {
                 it.setCustomFee("7")
                 it.setAddress("bitcoin:$PAYEE?amount=-1")
@@ -257,6 +258,10 @@ class SendViewModelTest {
             "a key the field drops" to { it.setAmount("40000x") },
             "the chip already chosen" to { it.setFeeChoice(it.state.value.feeChoice) },
             "the same amount in the other unit" to { it.setUnit(AmountUnit.BTC) },
+            "the same amount written otherwise" to {
+                it.setUnit(AmountUnit.BTC)
+                it.setAmount("0.00040")
+            },
         )
         for ((name, edit) in same) {
             val vm = signedAgain()
