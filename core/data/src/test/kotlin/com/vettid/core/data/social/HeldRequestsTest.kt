@@ -599,4 +599,49 @@ class HeldRequestsTest {
         assertFalse(HeldRequests.same(a, b))
         assertTrue(HeldRequests.same(a, run(withFiles(oneInput), ""","flags":["member_files"],"folders":{}""")))
     }
+
+    /**
+     * (#20230) Every cap of a run's files and a proxy's length (VAULT-MESSAGING §10.11) is accepted exactly at its limit and
+     * refused one over, so a `>` read as `>=` (or the reverse) is caught.
+     */
+    @Test
+    fun eachCapIsAcceptedAtItsLimitAndRefusedOneOver() {
+        val inputsOnly = ""","flags":["member_files"],"folders":{}"""
+        val files = ""","flags":["member_files"],"folders":{$outEntry}""".replace("{,", "{")
+        fun inputs(n: Int, size: Long = 1) = "[" + (1..n).joinToString(",") { """{"path":"/home/me/f$it","size":$size}""" } + "]"
+        fun outputs(n: Int) = """{"folder":"/home/me/out","names":[${(1..n).joinToString(",") { "\"f$it\"" }}]}"""
+
+        // 16 inputs; 17 refused.
+        assertEquals(16, (run(withFiles(inputs(16)), inputsOnly) as HeldRequest.ItemRun).inputs.size)
+        assertEquals(HeldRequest.Unshown, run(withFiles(inputs(17)), inputsOnly))
+        // 16 output names; 17 refused.
+        assertEquals(16, (run(withFiles(output = outputs(16)), files) as HeldRequest.ItemRun).output!!.names.size)
+        assertEquals(HeldRequest.Unshown, run(withFiles(output = outputs(17)), files))
+        // 16 MiB a file (16,777,216 bytes); one byte more refused.
+        assertEquals(16_777_216L, (run(withFiles(inputs(1, 16_777_216)), inputsOnly) as HeldRequest.ItemRun).inputs[0].size)
+        assertEquals(HeldRequest.Unshown, run(withFiles(inputs(1, 16_777_217)), inputsOnly))
+        // 64 MiB in all (4 x 16 MiB); one byte more (a fifth file of 1 byte) refused.
+        val full = (run(withFiles(inputs(4, 16_777_216)), inputsOnly) as HeldRequest.ItemRun).inputs
+        assertEquals(67_108_864L, full.sumOf { it.size })
+        val over = "[" + (1..4).joinToString(",") { """{"path":"/home/me/f$it","size":16777216}""" } +
+            """,{"path":"/home/me/f5","size":1}]"""
+        assertEquals(HeldRequest.Unshown, run(withFiles(over), inputsOnly))
+        // 16,384 bytes of input paths in all (each path under its own 4,096); one byte more refused.
+        fun paths(last: Int): String {
+            val lens = listOf(3264, 3264, 3264, 3264, last)
+            return "[" + lens.mapIndexed { i, x -> """{"path":"/home/me/${"d".repeat(x)}/f${i + 1}","size":1}""" }.joinToString(",") + "]"
+        }
+        val atLimit = run(withFiles(paths(3268)), inputsOnly) as HeldRequest.ItemRun
+        assertEquals(16_384, atLimit.inputs.sumOf { it.path.toByteArray(Charsets.UTF_8).size })
+        assertEquals(HeldRequest.Unshown, run(withFiles(paths(3269)), inputsOnly))
+        // A name of 255 bytes; 256 refused (in an output, where only the name is judged).
+        val name255 = "n".repeat(255)
+        assertEquals(name255, (run(withFiles(output = """{"folder":"/home/me/out","names":["$name255"]}"""), files) as HeldRequest.ItemRun).output!!.names[0])
+        assertEquals(HeldRequest.Unshown, run(withFiles(output = """{"folder":"/home/me/out","names":["${"n".repeat(256)}"]}"""), files))
+        // A proxy's length: 60 to 3,600 seconds.
+        assertEquals(60, (held(PROXY_BODY.replace("3600", "60"), PROXY_NOTE) as HeldRequest.ItemProxy).seconds)
+        assertEquals(HeldRequest.Unshown, held(PROXY_BODY.replace("3600", "59"), PROXY_NOTE))
+        assertEquals(3_600, (held(PROXY_BODY, PROXY_NOTE) as HeldRequest.ItemProxy).seconds)
+        assertEquals(HeldRequest.Unshown, held(PROXY_BODY.replace("3600", "3601"), PROXY_NOTE))
+    }
 }
