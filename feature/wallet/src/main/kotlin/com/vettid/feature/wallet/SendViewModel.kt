@@ -109,11 +109,11 @@ data class SendUiState(
     /** (Owner b, GC #20067) "Discard this payment?" for a typed, unsigned payment, before Back leaves Send. */
     val leaveAsk: Boolean = false,
     /**
-     * (GC #22403) Something of this Send may have been signed: the form came back from an outcome other than the vault's refusal
-     * of the signing (Start over), or from a Discard of a signed payment. The leave question ("Nothing was signed or sent")
-     * is not asked until the payment is edited.
+     * (GC #22403, #22491) The payment that may have been signed in this Send ([payment]): kept when the form comes back from an
+     * outcome other than the vault's refusal of the signing (Start over), or from a Discard of a signed payment. While the form
+     * holds that same payment the leave question ("Nothing was signed or sent") is not asked; null: nothing may be signed.
      */
-    val maySigned: Boolean = false,
+    val signedPayment: List<Any?>? = null,
 ) {
     /**
      * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Also after a signing the vault refused (its
@@ -129,7 +129,7 @@ data class SendUiState(
                 SendStep.REVIEW -> !busy
                 else -> true
             }
-            return typed && unsigned && !maySigned && block != SendBlock.SIGN_UNSETTLED
+            return typed && unsigned && payment() != signedPayment && block != SendBlock.SIGN_UNSETTLED
         }
 
     val amount: BtcFormat.Amount
@@ -362,15 +362,6 @@ class SendViewModel internal constructor(
 
     // --- Who and how much ---
 
-    /**
-     * (GC #22454, the lead's ruling) An edit of the payment: it is a new draft, whatever may have been signed before
-     * ([SendUiState.maySigned] clears), only when what would be paid changed (a re-paste of the same payee, a filtered key or
-     * the chip already chosen changes nothing).
-     */
-    private fun editPayment(edit: (SendUiState) -> SendUiState) = mutable.update { s ->
-        val n = edit(s)
-        if (n.payment() == s.payment()) n else n.copy(maySigned = false)
-    }
 
     /** Typed or pasted: spaces at either end are removed; a `bitcoin:` URI gives its address and its amount. */
     fun setAddress(text: String) {
@@ -385,7 +376,7 @@ class SendViewModel internal constructor(
     }
 
     private fun applyPayee(p: SendInput.Parsed) {
-        editPayment { s ->
+        mutable.update { s ->
             val issue = s.network?.let { SendInput.issue(it, p.address) }
             when {
                 // A link refused whole fills nothing in.
@@ -418,7 +409,7 @@ class SendViewModel internal constructor(
 
     fun scanUnavailable() = mutable.update { it.copy(scanUnavailable = true) }
 
-    fun setAmount(text: String) = editPayment {
+    fun setAmount(text: String) = mutable.update {
         val filtered = if (it.unit == AmountUnit.BTC) BtcFormat.filter(text) else text.filter { c -> c in '0'..'9' }
         it.copy(amountText = filtered, problem = null).unagreed()
     }
@@ -430,18 +421,18 @@ class SendViewModel internal constructor(
         s.copy(unit = unit, amountText = text ?: "")
     }
 
-    fun setSendAll(on: Boolean) = editPayment { it.copy(sendAll = on, problem = null).unagreed() }
+    fun setSendAll(on: Boolean) = mutable.update { it.copy(sendAll = on, problem = null).unagreed() }
 
     fun setFeeChoice(choice: FeeChoice) =
-        editPayment { it.copy(feeChoice = choice, problem = null).unagreed() }
+        mutable.update { it.copy(feeChoice = choice, problem = null).unagreed() }
 
     fun setCustomFee(text: String) =
-        editPayment {
+        mutable.update {
             it.copy(customFee = SendFees.filterCustom(text), problem = null).unagreed()
         }
 
     fun setIncludeUnconfirmed(on: Boolean) =
-        editPayment { it.copy(includeUnconfirmed = on, problem = null).unagreed() }
+        mutable.update { it.copy(includeUnconfirmed = on, problem = null).unagreed() }
 
     // --- Review ---
 
@@ -742,10 +733,8 @@ class SendViewModel internal constructor(
         val s = mutable.value
         if (!s.discardAsk || s.discardLocked || s.checking) return
         when (engine.discard(walletId)) {
-            DiscardResult.DROPPED -> {
-                mutable.update { it.copy(maySigned = true) }
-                startOver()
-            }
+            // Discard is offered only where something may have been signed: Start over keeps that payment (signedPayment).
+            DiscardResult.DROPPED -> startOver()
             DiscardResult.MUST_CHECK -> {
                 mutable.update { it.copy(discardAsk = false, discardLocked = true) }
                 viewModelScope.launch { settleDiscard() }
@@ -760,7 +749,7 @@ class SendViewModel internal constructor(
             it.copy(
                 step = SendStep.FORM, review = null, outcome = null, password = "", error = null, askAgain = false, busy = false,
                 discardAsk = false, problem = null, discardLocked = false, checking = false,
-                maySigned = it.maySigned || it.step == SendStep.DONE && !nothingSigned(it.outcome),
+                signedPayment = if (it.step == SendStep.DONE && !nothingSigned(it.outcome)) it.payment() else it.signedPayment,
             )
         }
     }
@@ -785,9 +774,15 @@ class SendViewModel internal constructor(
 private fun SendUiState.unagreed(): SendUiState =
     copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null)
 
-/** What would be paid: the payee, the amount (its value, whatever unit it is typed in), Send all, the fee, unconfirmed coins. */
-private fun SendUiState.payment(): List<Any?> =
-    listOf(address, amount, sendAll, feeChoice, customFee, includeUnconfirmed)
+/**
+ * What would be paid: the payee, the amount (its value, whatever unit it is typed in), Send all, the fee (the chip, and under
+ * Custom the rate: "7", "7." and "07" are one rate), unconfirmed coins.
+ */
+internal fun SendUiState.payment(): List<Any?> = listOf(
+    address, amount, sendAll, feeChoice,
+    if (feeChoice == FeeChoice.CUSTOM) SendFees.customRate(customFee) ?: customFee else null,
+    includeUnconfirmed,
+)
 
 /** (GC #22403) The vault refused the signing itself (its limit, an invalid payment): nothing was signed. */
 internal fun nothingSigned(outcome: SendOutcome?): Boolean = outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt

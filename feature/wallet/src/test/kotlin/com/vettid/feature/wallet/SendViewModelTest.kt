@@ -229,13 +229,19 @@ class SendViewModelTest {
     fun everyEditOfThePaymentMakesItADraft() = runTest {
         val edits = listOf<Pair<String, (SendViewModel) -> Unit>>(
             "fee choice" to { it.setFeeChoice(FeeChoice.FAST) },
-            "custom fee" to { it.setCustomFee("7") },
+            "custom fee" to {
+                it.setFeeChoice(FeeChoice.CUSTOM)
+                it.setCustomFee("7")
+            },
             "unconfirmed coins" to { it.setIncludeUnconfirmed(true) },
             "send all" to { it.setSendAll(true) },
             "a link with no amount" to { it.setAddress("bitcoin:$PAYEE") },
             "the amount" to { it.setAmount("41000") },
             "another payee" to { it.setAddress("tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl") },
+            // A refused link empties the payee and the amount: still a draft only while something else stays typed (here the
+            // custom fee); with nothing typed it leaves at once (aTypedPaymentIsADraftAndBackAsksFirst).
             "a refused link, a custom fee typed" to {
+                it.setFeeChoice(FeeChoice.CUSTOM)
                 it.setCustomFee("7")
                 it.setAddress("bitcoin:$PAYEE?amount=-1")
             },
@@ -262,6 +268,15 @@ class SendViewModelTest {
                 it.setUnit(AmountUnit.BTC)
                 it.setAmount("0.00040")
             },
+            "an edit undone" to {
+                it.setAmount("41000")
+                it.setAmount("40000")
+            },
+            "a box ticked and unticked" to {
+                it.setIncludeUnconfirmed(true)
+                it.setIncludeUnconfirmed(false)
+            },
+            "a link with the same payee and amount" to { it.setAddress("bitcoin:$PAYEE?amount=0.0004") },
         )
         for ((name, edit) in same) {
             val vm = signedAgain()
@@ -269,6 +284,52 @@ class SendViewModelTest {
             assertFalse(name, vm.state.value.holdsDraft)
             assertTrue(name, vm.askLeave())
         }
+    }
+
+    /** (GC #22491) The same custom rate written otherwise is the same payment. */
+    @Test
+    fun theSameRateWrittenOtherwiseIsNoEdit() = runTest {
+        for (written in listOf("7.", "07", "7.0")) {
+            engine.approveResult = SendResult.SignedDiffers
+            val vm = ready()
+            vm.setFeeChoice(FeeChoice.CUSTOM)
+            vm.setCustomFee("7")
+            vm.review()
+            eventually { vm.state.value.step == SendStep.REVIEW }
+            vm.setPassword("pw")
+            vm.approve()
+            eventually { vm.state.value.step == SendStep.DONE }
+            vm.startOver()
+            vm.setCustomFee(written)
+            assertFalse(written, vm.state.value.holdsDraft)
+            vm.setCustomFee("8")
+            assertTrue(written, vm.state.value.holdsDraft)
+        }
+    }
+
+    /**
+     * (GC #22491) The payment that may be signed, reviewed again unedited and refused by the vault (its limit): back on the
+     * form it is still that payment, no draft; and Back from that review keeps it so.
+     */
+    @Test
+    fun theSignedPaymentReviewedAgainStaysNoDraft() = runTest {
+        val vm = signedAgain()
+        engine.approveResult = SendResult.CapExceeded(CapReason.PER_TX, null, null, null)
+        vm.review()
+        eventually { vm.state.value.step == SendStep.REVIEW }
+        assertFalse("its review", vm.state.value.holdsDraft)
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+        assertFalse("after the refused signing", vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        val back = signedAgain()
+        back.review()
+        eventually { back.state.value.step == SendStep.REVIEW }
+        back.edit()
+        assertEquals(SendStep.FORM, back.state.value.step)
+        assertFalse("Back from its review", back.state.value.holdsDraft)
     }
 
     /** (GC #22454) Back from the review to the form: the payment is a draft. */
@@ -303,7 +364,10 @@ class SendViewModelTest {
         assertTrue(vm.askLeave())
     }
 
-    /** (GC #22454) Send opened over a payment still unsent: its outcome screen asks nothing, nor does its Discard. */
+    /**
+     * (GC #22454) Send opened over a payment still unsent: its outcome screen asks nothing, nor does its Discard. It pins the
+     * outcome (nothing is typed at the start), not what may have been signed.
+     */
     @Test
     fun anUnsentPaymentAtTheStartAsksNothing() = runTest {
         engine.unsent = true
