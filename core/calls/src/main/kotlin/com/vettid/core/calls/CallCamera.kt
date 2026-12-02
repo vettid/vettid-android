@@ -81,7 +81,7 @@ internal class CallCamera(
     private fun knownFacings(): Set<Boolean> =
         facingsSeen ?: context?.let { facings(it) }?.takeIf { it.isNotEmpty() }?.also { facingsSeen = it } ?: emptySet()
 
-    /** Bumped at each start of capture: a camera event from before it is stale (GC #21900 nit). */
+    /** Bumped at each start and stop of capture: a camera event from another capture is stale (GC #21900, #21938). */
     @Volatile
     private var captureGen = 0
 

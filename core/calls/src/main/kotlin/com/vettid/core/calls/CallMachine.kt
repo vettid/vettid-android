@@ -2291,8 +2291,9 @@ internal class CallMachine(
     }
 
     /**
-     * (GC #21900 item 4) "Your camera stopped." while the call screen can be seen; one that came as the member was leaving
-     * (or while away) is held and shown on the return, so the toggle off never comes without its reason.
+     * (GC #21900 item 4) "Your camera stopped.": told now (the camera only runs in front), and told again on the return
+     * if the member left within the time it shows ([cameraStoppedLineSeen]), so the toggle off never comes without its
+     * reason.
      */
     private fun cameraStoppedLine(s: Session) {
         // In the background the camera is already off ([applyCamera]): a stop is told only while it ran, in front.

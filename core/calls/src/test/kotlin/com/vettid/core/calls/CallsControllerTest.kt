@@ -2462,5 +2462,37 @@ class CallsControllerTest {
         assertEquals(listOf("answer(decline)", "answer(decline)"), engine.videoCalls)
         assertTrue(vault.gateway.sent.contains("updateAnswer(1, audio)"))
     }
+
+    /** (GC #21959 item 4) A report with no route between: the headset's leaving is still seen. */
+    @Test
+    fun aHeadsetLeavingAcrossARoutelessReportGoesToTheSpeaker() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        audio.state.value = AudioState(null, listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)) // routing in between
+        runCurrent()
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (GC #21959 item 5) A route chosen in the voice part does not count once video comes on. */
+    @Test
+    fun aChoiceBeforeVideoDoesNotHoldTheRoute() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        liveVideoCall(c, active = true)
+        c.setRoute(AudioRoute.WIRED) // in the voice part
+        runCurrent()
+        camera = true
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 1, "video")
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
 }
 
