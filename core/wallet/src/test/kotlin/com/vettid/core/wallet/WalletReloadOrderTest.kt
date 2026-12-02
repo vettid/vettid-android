@@ -111,4 +111,21 @@ class WalletReloadOrderTest {
         list.join()
         assertEquals(50_000L, shown(m, w.id).perTxSats)
     }
+
+    @Test
+    fun aListBegunBeforeAReloadIsDroppedWhenItEnds() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val listGate = CompletableDeferred<Unit>()
+        ops.listGate = listGate
+        val list = CoroutineScope(Dispatchers.Default).launch { m.refresh() }
+        while (ops.calls.count { it == "list" } < 2) kotlinx.coroutines.delay(5)
+        // Lowered on another device after that read began; then a reload reads the lower.
+        ops.wallets[w.id] = ops.wallets.getValue(w.id).let { it.copy(version = it.version + 1, capped = true, perTxSats = 50_000) }
+        m.newAddress(w.id)
+        listGate.complete(Unit)
+        list.join()
+        assertEquals(50_000L, shown(m, w.id).perTxSats)
+    }
 }
