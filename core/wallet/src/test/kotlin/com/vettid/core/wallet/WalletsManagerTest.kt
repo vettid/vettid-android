@@ -44,13 +44,18 @@ class WalletsManagerTest {
     private val now = Instant.parse("2026-10-31T20:00:00Z")
     private val offered = setOf(Network.SIGNET, Network.TESTNET4)
 
-    private fun manager() = WalletsManager(
+    /**
+     * The list's read again after a membership change or an event waits [eventDebounceMs]: long here by default, so the
+     * exact `ops.calls` these tests assert are not raced by it (GC #22591); a test of that read passes the real wait.
+     */
+    private fun manager(eventDebounceMs: Long = QUIET_MS) = WalletsManager(
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
         { ops },
         { n -> chain.open(n) },
         WalletFlags(flagsFile),
         { it in offered },
         { now },
+        eventDebounceMs = eventDebounceMs,
     )
 
     private val receive = AddressChain("p2tr", false)
@@ -519,7 +524,7 @@ class WalletsManagerTest {
     @Test
     fun anEventJustBeforeAClearReadsNothingAfterIt() = runBlocking {
         val w = withWallet()
-        val m = manager()
+        val m = manager(WalletsManager.EVENT_DEBOUNCE_MS)
         m.open()
         val reads = ops.calls.count { it == "list" }
         m.onEvent("sync.event", syncEvent("wallet.changed", w.id))
@@ -745,3 +750,6 @@ class WalletsManagerTest {
         assertEquals(before + 1, m.flagsChanged.value)
     }
 }
+
+/** A debounce no test waits out (GC #22591). */
+private const val QUIET_MS = 600_000L

@@ -190,6 +190,8 @@ class WalletsManager(
     private val closeWindow: suspend () -> Unit = {},
     /** How long a "not found" for a transaction just broadcast is doubted before it is believed ([checkSent]). */
     private val settleMs: Long = 4_000,
+    /** How long a burst of wallet events (and membership changes) is waited out before the list is read again once. */
+    private val eventDebounceMs: Long = EVENT_DEBOUNCE_MS,
     /**
      * Where the pure, CPU-bound work runs (the merge, the own-address check): [Dispatchers.Default] in the app. View-model tests
      * pass an unconfined dispatcher, so no work outlives a test on another thread and touches the next test's Main dispatcher.
@@ -208,8 +210,9 @@ class WalletsManager(
     private val listFailureFlow = MutableStateFlow<FailureKind?>(null)
 
     /**
-     * Why the last `wallet.list` read failed, until a list is shown or the vault closes; null: none failed. A wallet's screen opened
-     * before any list was read shows it (with Try again) instead of loading for ever.
+     * Why the last `wallet.list` read failed, until a list is shown (other than a stale first list shown because its read
+     * again failed: that failure is kept, GC #22591) or the vault closes; null: none failed. A wallet's screen opened before
+     * any list was read shows it (with Try again) instead of loading for ever.
      */
     val listFailure: StateFlow<FailureKind?> = listFailureFlow.asStateFlow()
 
@@ -311,9 +314,10 @@ class WalletsManager(
     private var listShown = 0L
 
     /**
-     * The number of the last read begun ([listReads]) when a wallet was created, imported or deleted here, or deleted by the
-     * event, before the first list was shown ([showLocal]'s membership); 0: none. A first list from a read that began no later
-     * than that change may hide it (a wallet created while the list was loading), so it is not shown: the list is read again
+     * The number of the last read begun ([listReads]) when, before the first list was shown, a wallet was created, imported or
+     * deleted here ([showLocal]'s membership) or any wallet event came ([onEvent], GC #22553); 0: none. A first list from a read
+     * that began no later than that may miss it (a wallet created, or changed elsewhere, while the list was loading), so it is
+     * not shown: the list is read again
      * first ([refresh]); a read begun after the change needs no second one. Its resets (in [clear] and when a list is shown)
      * are hygiene: read numbers only grow, so an old value never matches a later read. Under [lock].
      */
@@ -535,11 +539,11 @@ class WalletsManager(
         }
     }
 
-    /** The list again once a burst is over ([EVENT_DEBOUNCE_MS]); one pending at a time. Under [lock]. */
+    /** The list again once a burst is over ([eventDebounceMs]); one pending at a time. Under [lock]. */
     private fun readAgainSoon() {
         pendingRefresh?.cancel()
         pendingRefresh = scope.launch {
-            delay(EVENT_DEBOUNCE_MS)
+            delay(eventDebounceMs)
             attempt { refresh() }
         }
     }
@@ -581,10 +585,10 @@ class WalletsManager(
             publish(g) { if (seq >= listShown) listFailureFlow.value = e.kind }
             throw e
         }
-        // The first list, from a read begun before a membership change (a wallet created, imported or deleted here, or deleted
-        // by the event), would hide that: it is not shown. The list is read again and that read is shown; only if it fails is
-        // this one (fail secure: the change stays hidden until Try again or the next event). A change made during the second
-        // read makes it stale too, so local changes bound this.
+        // The first list, from a read begun before a membership change here or any wallet event ([changedAt]), may miss it:
+        // it is not shown. The list is read again and that read is shown; only if it fails is this one, its failure kept and
+        // the list read again after the usual wait ([showList]). A change made during the second read makes it stale too, so
+        // local changes bound this.
         var stale = staleFirstList(g, seq)
         afterStaleCheck()
         // A membership change between the check above and the show makes the list stale now: it is read again (once more at
@@ -606,11 +610,10 @@ class WalletsManager(
                     FailureKind.OTHER
                 }
             }
-            shown = showList(g, seq, at, list, stale)
+            shown = showList(g, seq, at, list, stale, againFailed)
             if (shown == null) stale = true
         } while (shown == null)
-        val failed = againFailed
-        if (shown == true && failed != null) publish(g) { listFailureFlow.value = failed }
+
         // A reset that came before the wallets were listed asks the ones listed now (and no wallet made after it).
         if (shown) flags.listed(list.map { it.id }.toSet())
     }
@@ -619,7 +622,7 @@ class WalletsManager(
     @androidx.annotation.VisibleForTesting
     internal var afterStaleCheck: suspend () -> Unit = {}
 
-    /** Read [seq] of generation [g] is a first list begun no later than a membership change ([changedAt]). */
+    /** Read [seq] of generation [g] is a first list begun no later than a membership change here or a wallet event ([changedAt]). */
     private fun staleFirstList(g: Long, seq: Long): Boolean =
         synchronized(lock) { g == generation && seq >= listShown && !listRead && seq <= changedAt }
 
@@ -631,7 +634,14 @@ class WalletsManager(
      * version decides; at an equal version the list's entry is shown whatever the numbers (only tags and `spent_sats` can
      * differ there: a stale `spent_sats` errs high), so "the number breaks a tie" holds for reloads, not lists.
      */
-    private fun showList(g: Long, seq: Long, at: Long, list: List<VaultWallet>, stale: Boolean): Boolean? = synchronized(lock) {
+    private fun showList(
+        g: Long,
+        seq: Long,
+        at: Long,
+        list: List<VaultWallet>,
+        stale: Boolean,
+        againFailed: FailureKind? = null,
+    ): Boolean? = synchronized(lock) {
         if (g != generation || seq < listShown) return@synchronized false
         if (!stale && !listRead && seq <= changedAt) return@synchronized null
         changedAt = 0L
@@ -642,7 +652,10 @@ class WalletsManager(
         walletsFlow.value = list.map { w -> before[w.id]?.takeIf { it.version > w.version } ?: w }
         for (w in list) if (before[w.id]?.let { it.version > w.version } != true) walletAt[w.id] = at
         listedFlow.value = true
-        listFailureFlow.value = null
+        // (GC #22591) A stale first list shown because its read again failed: the failure stays (Try again), and the list is
+        // read again after the usual wait, which heals it without a notice.
+        listFailureFlow.value = againFailed
+        if (againFailed != null) readAgainSoon()
         listRead = true
         // A wallet gone (deleted on another device): its look-up goes too.
         lookupsFlow.update { m -> m.filterKeys { id -> list.any { it.id == id } } }
@@ -652,8 +665,9 @@ class WalletsManager(
 
     /**
      * `sync.event` `wallet.changed`, `wallet.deleted`, `wallet.signed`: the list again, once the burst is over (only while open).
-     * (GC #22530) A `wallet.deleted` before the first list is shown is kept for it ([showLocal]'s membership: a first list read
-     * begun before the event is read again), so the deleted wallet is not shown; the other events wait for that first list.
+     * Before the first list is shown, every wallet event is kept for it ([changedAt]: a first list read begun before the event
+     * is read again; GC #22530, #22553): a `wallet.deleted` also takes the wallet out at once ([showLocal]'s membership), and
+     * nothing more is asked than that first list's read again.
      */
     @Suppress("ReturnCount")
     fun onEvent(type: String, body: JsonObject) {

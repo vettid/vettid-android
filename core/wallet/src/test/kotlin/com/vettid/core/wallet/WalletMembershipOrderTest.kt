@@ -326,6 +326,21 @@ class WalletMembershipOrderTest {
         assertEquals(0, ops.calls.count { it == "list" } - after)
     }
 
+    /** (GC #22591) A lock and a reopen within the wait: the reopen's own read, and no second one from before the lock. */
+    @Test
+    fun aLockWithinTheWaitCancelsTheReadAgain() = runBlocking {
+        wallet(A)
+        wallet(B)
+        val m = manager()
+        m.open()
+        m.delete(B, "pw".toCharArray())
+        m.clear()
+        val before = ops.calls.count { it == "list" }
+        m.open()
+        kotlinx.coroutines.delay(WalletsManager.EVENT_DEBOUNCE_MS * 3)
+        assertEquals(1, ops.calls.count { it == "list" } - before)
+    }
+
     /** Opens with the first list held; [during] runs while it is held. */
     private suspend fun openHeld(m: WalletsManager, during: suspend () -> Unit) {
         val gate = CompletableDeferred<Unit>()
@@ -354,6 +369,9 @@ class WalletMembershipOrderTest {
         }
         eventually { m.listFailure.value != null }
         assertTrue(A in shownIds(m))
+        // (GC #22591) And the list is read again after the wait (here refused again: the failure stays).
+        eventually { ops.calls.count { it == "list" } >= 3 }
+        assertTrue(m.listFailure.value != null)
     }
 
     /** (GC #22553) A `wallet.changed` while the first list is read: that list is read again, and the change shows. */
