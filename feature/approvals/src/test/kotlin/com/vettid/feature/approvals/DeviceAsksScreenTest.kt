@@ -463,6 +463,13 @@ class DeviceAsksScreenTest {
         rule.onNodeWithText("Agent · for 1 minute · Waiting for 8 more minutes").assertIsDisplayed()
     }
 
+    /** A length above 24 hours is not offered, so the row says none (the screen preselects 1 hour). */
+    @Test
+    fun theRowOfARequestAboveTheLongestSaysNoLength() {
+        list(session(seconds = 86_401))
+        rule.onNodeWithText("Agent · Waiting for 8 more minutes").assertIsDisplayed()
+    }
+
     @Test
     fun theRowOfAFeedOnlyRequestIsInThePastTense() {
         list(session(seconds = null, fromFeed = true), held(null, fromFeed = true))

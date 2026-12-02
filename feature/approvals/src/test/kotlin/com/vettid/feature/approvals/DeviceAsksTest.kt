@@ -47,7 +47,7 @@ class DeviceAsksTest {
     }
 
     /**
-     * (The lead's ruling, iOS #373; parity card) A requested length is offered rounded down to whole minutes, at least 1
+     * (The lead's ruling, iOS #373) A requested length is offered rounded down to whole minutes, at least 1
      * minute: its own row unless it reads as a standard row, which is then preselected; what is sent never exceeds the
      * request, and no two rows read alike.
      */

@@ -104,9 +104,9 @@ internal object DeviceAsks {
 
     /**
      * (The lead's ruling for both apps, iOS #373) The length a request is offered as: rounded down to whole minutes, at
-     * least 1 minute (a request under a minute is "1 minute", the shortest the app sends: chosen, as the iPhone), so its
-     * row reads what is sent and is never above what was asked. Null when none was asked or it is above the longest
-     * choice.
+     * least 1 minute, so its row reads what is sent and is never above what was asked, except for a request under a
+     * minute, which is "1 minute", the shortest the app sends (chosen, as the iPhone). Null when none was asked or it is
+     * above the longest choice.
      */
     fun offered(requested: Int?): Int? =
         requested?.takeIf { it in 1..CHOICES.last() }?.let { maxOf(MIN_SECONDS, it / MIN_SECONDS * MIN_SECONDS) }
@@ -121,7 +121,7 @@ internal object DeviceAsks {
         return if (r == null || r in CHOICES) CHOICES else (CHOICES + r).sorted()
     }
 
-    /** The length preselected: the requested one as offered, else 1 hour. Never above the request. */
+    /** The length preselected: the requested one as offered, else 1 hour. Never above a request of 1 minute or more. */
     fun preselected(requested: Int?): Int = offered(requested) ?: DEFAULT_SECONDS
 
     /** What [a] shows, given the app's item cache. */
