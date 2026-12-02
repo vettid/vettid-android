@@ -26,12 +26,15 @@ class InputGuardHooksTest {
         val root = File("../..").canonicalFile
         val sources = root.walk()
             .onEnter { it.name != "build" && it.name != ".gradle" && it.name != ".git" && !testSourceSet(it) }
-            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") && "${File.separator}src${File.separator}" in it.path }
+            .filter { it.isFile && (it.extension == "kt" || it.extension == "java") && inSrc(it) }
             .toList()
         assertTrue("sources read", sources.size > 100)
-        assertTrue("debug-only source sets read", sources.any { "${File.separator}src${File.separator}debugTools${File.separator}" in it.path })
+        val debugTools = "${File.separator}src${File.separator}debugTools${File.separator}"
+        assertTrue("debug-only source sets read", sources.any { debugTools in it.path })
         assertEquals(emptyList<String>(), sources.filter { "openWindowThatNeverShows" in it.readText() }.map { it.relativeTo(root).path })
     }
+
+    private fun inSrc(f: File) = "${File.separator}src${File.separator}" in f.path
 
     /** A source set of tests: `src/test*` or `src/androidTest*` (the test fixtures are `src/testFixtures`). */
     private fun testSourceSet(dir: File): Boolean =
@@ -57,7 +60,8 @@ class InputGuardHooksTest {
     /** The statements of a build file that could put the test fixtures into an app's code. */
     @Test
     fun theBuildFileRuleCatchesEachWay() {
-        assertEquals(emptyList<String>(), wrongStatements("testImplementation(testFixtures(project(\":core:ui\")))\n// implementation(testFixtures(x))"))
+        val fine = "testImplementation(testFixtures(project(\":core:ui\")))\n// implementation(testFixtures(x))"
+        assertEquals(emptyList<String>(), wrongStatements(fine))
         for (bad in listOf(
             "implementation(testFixtures(project(\":core:ui\")))",
             "testImplementation(libs.junit); implementation(testFixtures(project(\":core:ui\")))",
