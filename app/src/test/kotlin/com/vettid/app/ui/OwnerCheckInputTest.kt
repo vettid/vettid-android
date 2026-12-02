@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +71,9 @@ class OwnerCheckInputTest {
     private var asked by mutableStateOf<OwnerCheckMode?>(null)
     private var shellGuard: InputGuard? = null
 
+    /** How many times the dialog's content was composed: a dialog that comes back for a frame counts. */
+    private var dialogFrames = 0
+
     private fun due(overdue: Boolean = false, deadline: Instant? = null) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = deadline)
         // With the clock held by hand nothing else tells the composition that state changed.
@@ -114,7 +118,10 @@ class OwnerCheckInputTest {
                     Screen.SECRET_DIALOG -> AlertDialog(
                         onDismissRequest = {},
                         confirmButton = {},
-                        text = { SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin")) },
+                        text = {
+                            SideEffect { dialogFrames++ }
+                            SecretField(pin, { pin = it }, "PIN", isPin = true, modifier = Modifier.testTag("dialog_pin"))
+                        },
                     )
                     // The same prompt in a sheet, and in a date picker's body: the shell's other windows.
                     Screen.SECRET_SHEET -> ModalBottomSheet(onDismissRequest = {}) { DialogPin() }
@@ -310,6 +317,46 @@ class OwnerCheckInputTest {
             rule.waitForIdle()
             assertEquals("5678", pin)
         }
+    }
+
+    /** (GC #20021) A state restore while the member's check shows keeps it shown: the dialog does not come back. */
+    @Test
+    fun `a restore keeps the member's check shown and the dialog away`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+        restore.setContent { Shell() }
+        rule.waitForIdle()
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        val frames = dialogFrames
+        restore.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog did not come back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
+        assertEquals("", pin)
+    }
+
+    /** (GC #20021) The member's check asked for under a due one: when the due one lets go, it shows at once. */
+    @Test
+    fun `a member's check under a due one shows when the due one lets go`() {
+        screen = Screen.SECRET_DIALOG
+        pin = "1234"
+        show()
+        rule.waitForIdle()
+        due(overdue = true)
+        rule.waitForIdle()
+        checkShown()
+        assertEquals("", pin)
+        asked = OwnerCheckMode.VOLUNTARY
+        rule.waitForIdle()
+        val frames = dialogFrames
+        passCheck()
+        rule.onNodeWithTag("asked").assertExists()
+        assertEquals("the dialog did not come back", frames, dialogFrames)
+        assertEquals(true, shellGuard!!.covering)
     }
 
     @Test

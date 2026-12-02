@@ -400,24 +400,42 @@ internal fun rememberOwnerCheckMode(
         val (g, list, a) = now
         ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
     }) { latched = true }
-    // (GC #20021) A check the member asks for (VOLUNTARY, HOLD_OFF) covers the shell as a due one does, so it wipes the
-    // secrets first, while the dialogs still compose (VAULT-MESSAGING §3.6.5), and shows only then.
-    var askedCovered by remember { mutableStateOf(false) }
-    val askedNow by rememberUpdatedState(asked)
-    CoverWhenWanted(asked != null && !latched, guard, stillWanted = { askedNow != null }) { askedCovered = true }
-    SideEffect { if (asked == null) askedCovered = false }
-    val askedShown = asked != null && askedCovered
-    GuardCoversWhileLatched(latched || askedShown, guard)
-    val undecided = wantsCover || (asked != null && !askedShown && !latched) ||
-        (gate.gated && !mark.passed && !latched && !settled && !gate.overdue)
+    val member = askedCover(asked, latched, guard)
+    GuardCoversWhileLatched(latched || member.mode != null, guard)
+    val undecided = wantsCover || member.waiting || firstFrameDue(gate, mark.passed, latched, settled)
     return OwnerCheckCover(
-        mode = if (latched) OwnerCheckMode.GATED else asked?.takeIf { askedShown },
+        mode = if (latched) OwnerCheckMode.GATED else member.mode,
         undecided = undecided,
         release = {
             latched = false
             if (gate.gated) mark.set()
         },
     )
+}
+
+/** Due and not decided yet on the composition's first frame (a check that is not yet overdue may still wait). */
+private fun firstFrameDue(gate: OwnerCheckGateState, passed: Boolean, latched: Boolean, settled: Boolean): Boolean =
+    gate.gated && !passed && !latched && !settled && !gate.overdue
+
+/** The member's check: its [mode] once shown, and [waiting] while it wipes before it shows. */
+private class AskedCover(val mode: OwnerCheckMode?, val waiting: Boolean)
+
+/**
+ * (GC #20021) The check the member asked for ([asked]: VOLUNTARY, HOLD_OFF), shown or not. It covers the shell as a due one
+ * does, so it wipes the secrets first, while the dialogs still compose (VAULT-MESSAGING §3.6.5), and shows only then. Shown is
+ * kept across a state restore (the guard covers again at once, so a dialog's field that registers late is blanked) and
+ * through a due check latched over it (that check wiped already), so neither brings the dialogs back for a frame.
+ */
+@Composable
+private fun askedCover(asked: OwnerCheckMode?, latched: Boolean, guard: InputGuard): AskedCover {
+    var covered by rememberSaveable { mutableStateOf(false) }
+    val now by rememberUpdatedState(asked)
+    CoverWhenWanted(asked != null && !latched && !covered, guard, stillWanted = { now != null }) { covered = true }
+    SideEffect {
+        if (asked == null) covered = false else if (latched) covered = true
+    }
+    val shown = asked != null && covered
+    return AskedCover(mode = asked?.takeIf { shown }, waiting = asked != null && !shown && !latched)
 }
 
 /**
