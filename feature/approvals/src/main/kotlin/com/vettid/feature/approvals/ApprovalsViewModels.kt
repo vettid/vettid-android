@@ -938,7 +938,7 @@ class ApprovalDetailViewModel @Inject constructor(
                 // Nothing could be sent (permission, location off, app not in front): the request stays, with the reason shown.
                 val issue = com.vettid.core.data.location.SendIssue.of(e.code)
                 // (GC #20099) Its row says so: nothing sent (a reason on the phone), or the vault's refusal.
-                repo.noteAnswer(a.key, if (issue != null) AnswerOutcome.NOT_SENT else AnswerOutcome.of(e.kind))
+                repo.noteAnswer(a.key, if (issue != null) AnswerOutcome.NOT_SENT else AnswerOutcome.of(e.kind, e.code))
                 local.update {
                     it.copy(busy = false, error = e.kind.takeIf { issue == null }, errorCode = e.shownCode, locationIssue = issue)
                 }
@@ -994,6 +994,8 @@ class ApprovalDetailViewModel @Inject constructor(
             shareOnce()
         } else {
             local.update { it.copy(locationIssue = com.vettid.core.data.location.SendIssue.NO_PERMISSION) }
+            // (GC #20099) Nothing could be sent, as when the share's start finds no permission.
+            (uiState.value.approval as? Approval.LocationRequest)?.let { repo.noteAnswer(it.key, AnswerOutcome.NOT_SENT) }
         }
     }
 
@@ -1076,9 +1078,12 @@ class ApprovalDetailViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 devices.endAccess(id)
+                repo.noteAnswer(s.key, null)
                 // The request left the list with the end (the repository declines it); the screen closes.
                 local.update { it.copy(busy = false, ending = false, done = true) }
             } catch (e: VaultFailure) {
+                // (GC #20099) The renewal stays listed: its row says so.
+                repo.noteAnswer(s.key, AnswerOutcome.of(e.kind, e.code))
                 local.update { it.copy(busy = false, ending = false, endFailure = EndFailure(e.kind, e.shownCode)) }
                 // What the vault says now settles whether the device still has a session.
                 devices.refreshQuietly()
@@ -1122,7 +1127,7 @@ class ApprovalDetailViewModel @Inject constructor(
                     return@launch
                 }
                 // (GC #20099) The request stays listed: its row says the answer wasn't sent or wasn't accepted.
-                repo.noteAnswer(local.value.key, AnswerOutcome.of(e.kind))
+                repo.noteAnswer(local.value.key, AnswerOutcome.of(e.kind, e.code))
                 val backoff = e.kind == FailureKind.BACKOFF && e.retryAfterSeconds > 0
                 val until = if (backoff) java.time.Instant.now().plusSeconds(e.retryAfterSeconds) else null
                 local.update {

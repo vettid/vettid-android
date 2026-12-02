@@ -144,11 +144,25 @@ class AnswerOutcomesTest {
 
     @Test
     fun theFailuresWhereTheAnswerMayNotHaveReachedTheVaultSayNotSent() {
-        for (k in listOf(FailureKind.NETWORK, FailureKind.NO_RESPONSE, FailureKind.VAULT_UNAVAILABLE, FailureKind.SERVICE_PAUSED, FailureKind.ROUTE_PENDING)) {
-            assertEquals(k.name, AnswerOutcome.NOT_SENT, AnswerOutcome.of(k))
+        val unsent = setOf(
+            FailureKind.NETWORK, FailureKind.NO_RESPONSE, FailureKind.VAULT_UNAVAILABLE, FailureKind.SERVICE_PAUSED,
+            FailureKind.ROUTE_PENDING, FailureKind.UNAUTHORIZED, FailureKind.MANIFEST_UNAVAILABLE,
+        )
+        for (k in FailureKind.entries) {
+            assertEquals(k.name, if (k in unsent) AnswerOutcome.NOT_SENT else AnswerOutcome.NOT_ACCEPTED, AnswerOutcome.of(k))
         }
-        for (k in FailureKind.entries.filterNot { it in setOf(FailureKind.NETWORK, FailureKind.NO_RESPONSE, FailureKind.VAULT_UNAVAILABLE, FailureKind.SERVICE_PAUSED, FailureKind.ROUTE_PENDING) }) {
-            assertEquals(k.name, AnswerOutcome.NOT_ACCEPTED, AnswerOutcome.of(k))
-        }
+        // A lock on its way held the answer back.
+        assertEquals(AnswerOutcome.NOT_SENT, AnswerOutcome.of(FailureKind.OTHER, "lock_pending"))
+        assertEquals(AnswerOutcome.NOT_ACCEPTED, AnswerOutcome.of(FailureKind.OTHER, "document_not_shown"))
+    }
+
+    /** (GC #20099) A connection request approved since (it waits for the other side) says nothing more on its row. */
+    @Test
+    fun aRequestThatNoLongerWaitsForADecisionSaysNothing() {
+        val pending = Approval.ConnectionRequest("p1", "i1", "042817", false, "Morgan", null, base, null)
+        val approved = pending.copy(state = RequestState.APPROVED)
+        val noted = mapOf(pending.key to AnswerOutcome.NOT_SENT)
+        assertEquals(noted, AnswerOutcomes.shown(noted, listOf(pending)))
+        assertEquals(emptyMap<String, AnswerOutcome>(), AnswerOutcomes.shown(noted, listOf(approved)))
     }
 }

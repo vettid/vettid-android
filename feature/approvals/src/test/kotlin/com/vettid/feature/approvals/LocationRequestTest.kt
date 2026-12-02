@@ -199,6 +199,17 @@ class LocationRequestTest {
         assertEquals("location:r1" to null, social.notedAnswers.last())
     }
 
+    /** (GC #20099) The phone's permission refused: nothing could be sent, as the row says. */
+    @Test
+    fun aRefusedPermissionIsNotedAsNotSent() = runTest {
+        val m = vm(ask())
+        runCurrent()
+        m.permissionAsked()
+        m.permissionAnswered(false)
+        runCurrent()
+        assertEquals(com.vettid.core.data.social.AnswerOutcome.NOT_SENT, social.answerOutcomes.value["location:r1"])
+    }
+
     @Test
     fun anotherFailureIsShownAndKeepsTheRequest() = runTest {
         val m = vm(ask())

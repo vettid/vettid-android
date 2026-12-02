@@ -267,8 +267,16 @@ enum class AnswerOutcome {
             com.vettid.core.data.vault.FailureKind.VAULT_UNAVAILABLE,
             com.vettid.core.data.vault.FailureKind.SERVICE_PAUSED,
             com.vettid.core.data.vault.FailureKind.ROUTE_PENDING,
+            // The member API refused this phone's session, or its release manifest could not be had: nothing went on.
+            com.vettid.core.data.vault.FailureKind.UNAUTHORIZED,
+            com.vettid.core.data.vault.FailureKind.MANIFEST_UNAVAILABLE,
         )
 
-        fun of(kind: com.vettid.core.data.vault.FailureKind): AnswerOutcome = if (kind in UNSENT) NOT_SENT else NOT_ACCEPTED
+        /**
+         * [kind] with its [code]: a lock on its way (`lock_pending`) held the answer back. Every other failure is one the request's
+         * screen explains ("see why"), the app's own refusals before sending included.
+         */
+        fun of(kind: com.vettid.core.data.vault.FailureKind, code: String? = null): AnswerOutcome =
+            if (kind in UNSENT || code == com.vettid.core.data.vault.ReleaseUpdateManager.CODE_LOCK_PENDING) NOT_SENT else NOT_ACCEPTED
     }
 }
