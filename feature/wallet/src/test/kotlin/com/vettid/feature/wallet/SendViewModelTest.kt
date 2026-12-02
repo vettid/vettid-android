@@ -373,17 +373,24 @@ class SendViewModelTest {
         assertFalse(vm.askLeave())
     }
 
-    /** (GC #22515) Under Send all the amount is not part of the payment: switching its unit is no edit. */
+    /**
+     * (GC #22515) Under Send all the amount is not part of the payment: switching its unit is no edit, also when the amount
+     * box holds what does not read (the switch empties it).
+     */
     @Test
     fun aUnitSwitchUnderSendAllIsNoEdit() = runTest {
         val vm = ready()
         vm.setSendAll(true)
+        vm.setAmount("0")
+        eventually { vm.state.value.canReview }
         signAgain(vm)
+        assertEquals("0", vm.state.value.amountText)
         assertFalse(vm.state.value.holdsDraft)
         vm.setUnit(AmountUnit.BTC)
         assertFalse("BTC", vm.state.value.holdsDraft)
         vm.setUnit(AmountUnit.SATS)
         assertFalse("sats", vm.state.value.holdsDraft)
+        assertEquals("", vm.state.value.amountText)
         vm.setSendAll(false)
         assertTrue("Send all off: another payment", vm.state.value.holdsDraft)
     }
