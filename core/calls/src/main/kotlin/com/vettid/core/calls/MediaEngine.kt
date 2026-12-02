@@ -55,6 +55,13 @@ sealed interface MediaEvent {
 class MediaNotEncryptedException(what: String) : IllegalStateException("media not encrypted: $what")
 
 /**
+ * (C4, the lead's ruling GC #21889 item 3) The other side's SDP fails "Sections" only because its video section is there or
+ * missing against this call's history: the two sides' m-lines differ (an add one side undid), which no offer can
+ * reconcile. Not a security failure: the call ends as an ordinary one ([CallEnd.FAILED]).
+ */
+class VideoHistoryMismatchException(what: String) : IllegalStateException("video history: $what")
+
+/**
  * The media of one call, behind an interface so that the call state machine has no media stack in it (and its tests
  * run on a JVM). One engine is one call: it is created for it and [close]d with it.
  *

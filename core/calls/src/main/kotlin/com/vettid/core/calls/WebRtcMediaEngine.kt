@@ -231,13 +231,7 @@ class WebRtcMediaEngine private constructor(
     }
 
     /** "Sections" for an SDP of [media], against the call's history; a failure is media outside the encryption. */
-    private fun checkSections(sdp: String, media: String) {
-        try {
-            CallMedia.requireSections(sdp, media, videoExisted)
-        } catch (e: com.vettid.core.crypto.CryptoException) {
-            throw MediaNotEncryptedException("sections").apply { initCause(e) }
-        }
-    }
+    private fun checkSections(sdp: String, media: String) = checkSections(sdp, media, videoExisted)
 
     private fun media(video: Boolean) = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
 
@@ -450,8 +444,10 @@ class WebRtcMediaEngine private constructor(
     override suspend fun rollbackUpdate() {
         val pc = on { checkNotNull(connection) { "no call" } }
         val state = on {
+            // (GC #21889 item 8) Only when there is something to undo: a prepared answer dropped, or a description
+            // pending; an already stable connection keeps its current sender.
+            if (preparedAnswer != null || pc.signalingState() != PeerConnection.SignalingState.STABLE) ssrcs.undo()
             preparedAnswer = null
-            ssrcs.undo() // the rolled-back or dropped description's sender is not the current one
             // Video this update added goes with it: its transceiver (never negotiated) and the camera, and the call is
             // again one that has (or has not) had video, as before the update.
             updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id && !it.isStopped }?.let(::stopVideo) }
@@ -883,6 +879,21 @@ class WebRtcMediaEngine private constructor(
     }
 
     companion object {
+        /**
+         * "Sections" for the other side's [sdp] of [media] against [videoExisted]. A failure only of the history (it
+         * passes with the history unknown) is [VideoHistoryMismatchException] (GC #21889 item 3); any other is
+         * [MediaNotEncryptedException].
+         */
+        internal fun checkSections(sdp: String, media: String, videoExisted: Boolean) {
+            try {
+                CallMedia.requireSections(sdp, media, videoExisted)
+            } catch (e: com.vettid.core.crypto.CryptoException) {
+                val historyOnly = runCatching { CallMedia.requireSections(sdp, media, videoExisted = null) }.isSuccess
+                if (historyOnly) throw VideoHistoryMismatchException("the video section against the call's history")
+                throw MediaNotEncryptedException("sections").apply { initCause(e) }
+            }
+        }
+
         /**
          * What this media stack can do, in [MediaSuite.PREFERENCE] order: AES-256-GCM and AES-128-GCM frames. The
          * key provider takes the frame key's length since `io.github.webrtc-sdk:android` 150.7871.04
