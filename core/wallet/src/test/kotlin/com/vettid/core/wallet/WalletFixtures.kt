@@ -118,8 +118,13 @@ internal class FakeWalletOps : WalletOps {
     /** The slow read is answered `unsupported_type` instead. */
     var slowReadRefuses = false
 
+    /** `wallet.list` calls from this number on (1-based) are refused `internal`. */
+    var failListFrom = Int.MAX_VALUE
+    private var lists = 0
+
     override suspend fun list(): List<VaultWallet> {
         calls += "list"
+        val n = ++lists
         slowRead?.let { gate ->
             val asItWas = wallets.values.toList()
             slowRead = null
@@ -133,7 +138,7 @@ internal class FakeWalletOps : WalletOps {
         listBegun?.complete(Unit)
         listGate?.await()
         if (unsupported) refuse("wallet.list", "unsupported_type")
-        if (listFails) refuse("wallet.list", "internal")
+        if (listFails || n >= failListFrom) refuse("wallet.list", "internal")
         if (noCaps) return atStart.map { withoutCaps(it) }
         return atStart
     }

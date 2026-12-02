@@ -506,7 +506,7 @@ class WalletsManager(
 
     /**
      * A change this phone made and the vault confirmed (a limit lowered or raised, a wallet created, imported or deleted, an
-     * address type, or the `wallet.deleted` event): shown at once. A [membership] change (a wallet created, imported or
+     * address type), or the `wallet.deleted` event: shown at once. A [membership] change (a wallet created, imported or
      * deleted, whether or not it was shown) changes which wallets there are: every list read that began before it is dropped
      * when it ends (its list would put the wallet back or take it away), and before the first list is read the change is kept
      * for it ([changedAt]). A change of one wallet does not drop a list (GC #22464): the list's entry at an older version than
@@ -523,10 +523,11 @@ class WalletsManager(
         if (membership) {
             // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
             if (listRead) {
-                // (GC #22530) A read begun after the list shown is in flight (or failed): dropped here, it may hold another
-                // device's newer limit, and that device's `wallet.changed` does not come back to this phone. Read again, as an
-                // event does.
-                if (listReads > listShown) readAgainSoon()
+                // (GC #22530, #22553) Any read in flight is dropped here, and it may hold another device's newer limit, whose
+                // `wallet.changed` does not come back to this phone: the list is read again, as an event does. Always, once a
+                // list was read (a read begun after an earlier change has no number above listShown to tell it by); the
+                // shared wait absorbs a burst.
+                readAgainSoon()
                 listShown = listReads + 1
             } else {
                 changedAt = listReads
@@ -589,11 +590,27 @@ class WalletsManager(
         // A membership change between the check above and the show makes the list stale now: it is read again (once more at
         // most: a stale show is never refused as stale).
         var shown: Boolean?
+        // (GC #22553) The read again failed: this stale list is shown, but its failure stays shown too (Try again), since the
+        // list may hold a wallet just deleted or lack one just made.
+        var againFailed: FailureKind? = null
         do {
-            if (stale) attempt { refresh() }
+            if (stale) {
+                againFailed = try {
+                    refresh()
+                    null
+                } catch (e: VaultFailure) {
+                    e.kind
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    FailureKind.OTHER
+                }
+            }
             shown = showList(g, seq, at, list, stale)
             if (shown == null) stale = true
         } while (shown == null)
+        val failed = againFailed
+        if (shown == true && failed != null) publish(g) { listFailureFlow.value = failed }
         // A reset that came before the wallets were listed asks the ones listed now (and no wallet made after it).
         if (shown) flags.listed(list.map { it.id }.toSet())
     }
@@ -610,10 +627,9 @@ class WalletsManager(
      * Shows [list], read [seq] of generation [g]: true. False: not shown, the generation moved on, or a later read or a
      * membership change (a wallet created, imported or deleted here, or deleted by the event) is shown (a list the read after
      * it showed included). Null: not shown, because such a change since its stale check makes this first list stale now
-     * ([stale] false only). One check and one write
-     * under the lock: no later read can be shown between them. Per wallet, the version decides; at an equal version the
-     * list's entry is shown whatever the numbers (only tags and `spent_sats` can differ there: a stale `spent_sats` errs
-     * high), so "the number breaks a tie" holds for reloads, not lists.
+     * ([stale] false only). One check and one write under the lock: no later read can be shown between them. Per wallet, the
+     * version decides; at an equal version the list's entry is shown whatever the numbers (only tags and `spent_sats` can
+     * differ there: a stale `spent_sats` errs high), so "the number breaks a tie" holds for reloads, not lists.
      */
     private fun showList(g: Long, seq: Long, at: Long, list: List<VaultWallet>, stale: Boolean): Boolean? = synchronized(lock) {
         if (g != generation || seq < listShown) return@synchronized false
@@ -646,7 +662,12 @@ class WalletsManager(
         if (kind !in EVENTS) return
         synchronized(lock) {
             if (!open) return
-            if (!listedFlow.value && kind != "wallet.deleted") return
+            if (!listedFlow.value && kind != "wallet.deleted") {
+                // (GC #22553) Before the first list: a first list read begun before this event is read again
+                // ([staleFirstList]), so a change made elsewhere meanwhile is not missed.
+                changedAt = listReads
+                return
+            }
             if (kind == "wallet.deleted") {
                 VaultJson.str(body, "wallet_id")?.let { id ->
                     showLocal(membership = true) { l -> l.filterNot { it.id == id } }

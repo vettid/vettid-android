@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -32,8 +33,19 @@ class WalletMembershipOrderTest {
         }
     }
 
+    /** Every manager's scope: each test's (and each loop's) managers are stopped, so none reads on behind the next. */
+    private val scopes = mutableListOf<CoroutineScope>()
+
+    @org.junit.After
+    fun stopManagers() = stopAll()
+
+    private fun stopAll() {
+        scopes.forEach { it.cancel() }
+        scopes.clear()
+    }
+
     private fun manager() = WalletsManager(
-        CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it },
         { ops },
         { n -> chain.open(n) },
         WalletFlags(flagsFile),
@@ -152,6 +164,7 @@ class WalletMembershipOrderTest {
     @Test
     fun aListDroppedByAMembershipChangeIsReadAgain() = runBlocking {
         for (change in listOf("create", "delete")) {
+            stopAll()
             ops.wallets.clear()
             wallet(A)
             wallet(B)
@@ -170,6 +183,7 @@ class WalletMembershipOrderTest {
     @Test
     fun twoListsCrossingADelete() = runBlocking {
         for (olderLast in listOf(true, false)) {
+            stopAll()
             ops.wallets.clear()
             wallet(A)
             wallet(B)
@@ -193,6 +207,7 @@ class WalletMembershipOrderTest {
     @Test
     fun twoListsCrossingACreate() = runBlocking {
         for (olderLast in listOf(true, false)) {
+            stopAll()
             ops.wallets.clear()
             wallet(A)
             val m = manager()
@@ -239,6 +254,7 @@ class WalletMembershipOrderTest {
     @Test
     fun aPatchDropsNoList() = runBlocking {
         for (patch in listOf("raise", "settle", "address type")) {
+            stopAll()
             ops.wallets.clear()
             wallet(B)
             val m = manager()
@@ -262,9 +278,100 @@ class WalletMembershipOrderTest {
         }
     }
 
+    /**
+     * (GC #22553) A second membership change while the first one's read again is in flight drops that read too, and the list is
+     * read again once more: another device's newer lower still shows.
+     */
+    @Test
+    fun aSecondMembershipChangeReadsAgainToo() = runBlocking {
+        for (change in listOf("delete", "create")) {
+            stopAll()
+            ops.wallets.clear()
+            wallet(A)
+            wallet(B)
+            wallet(C)
+            val m = manager()
+            m.open()
+            lowerElsewhere(A)
+            val gate = CompletableDeferred<Unit>()
+            val begun = CompletableDeferred<Unit>()
+            ops.listGate = gate
+            ops.listBegun = begun
+            if (change == "delete") m.delete(B, "pw".toCharArray()) else m.create("One", Network.TESTNET4, "pw".toCharArray(), null)
+            withTimeout(WAIT_MS) { begun.await() } // the first change's read again, held
+            if (change == "delete") m.delete(C, "pw".toCharArray()) else m.create("Two", Network.TESTNET4, "pw".toCharArray(), null)
+            ops.listGate = null
+            gate.complete(Unit)
+            eventually { m.wallets.value.single { it.id == A }.perTxSats == 50_000L }
+        }
+    }
+
+    /** (GC #22553) A membership change and an event in one burst read the list once; a lock within the wait reads nothing. */
+    @Test
+    fun theReadAgainIsSharedAndALockStopsIt() = runBlocking {
+        wallet(A)
+        wallet(B)
+        wallet(C)
+        val m = manager()
+        m.open()
+        val before = ops.calls.count { it == "list" }
+        m.delete(B, "pw".toCharArray())
+        m.onEvent("sync.event", syncEvent("wallet.changed", A))
+        kotlinx.coroutines.delay(WalletsManager.EVENT_DEBOUNCE_MS * 3)
+        assertEquals(1, ops.calls.count { it == "list" } - before)
+        val after = ops.calls.count { it == "list" }
+        m.delete(C, "pw".toCharArray())
+        m.clear()
+        kotlinx.coroutines.delay(WalletsManager.EVENT_DEBOUNCE_MS * 3)
+        assertEquals(0, ops.calls.count { it == "list" } - after)
+    }
+
+    /** Opens with the first list held; [during] runs while it is held. */
+    private suspend fun openHeld(m: WalletsManager, during: suspend () -> Unit) {
+        val gate = CompletableDeferred<Unit>()
+        val begun = CompletableDeferred<Unit>()
+        ops.listGate = gate
+        ops.listBegun = begun
+        val opening = CoroutineScope(Dispatchers.Default).launch { m.open() }
+        withTimeout(WAIT_MS) { begun.await() }
+        during()
+        ops.listGate = null
+        gate.complete(Unit)
+        opening.join()
+    }
+
+    /**
+     * (GC #22553) A first list made stale by a wallet created meanwhile, whose read again fails: the stale list shows (nothing
+     * better is had) and its failure stays shown, with Try again.
+     */
+    @Test
+    fun aFailedReadAgainOfAStaleFirstListKeepsItsFailure() = runBlocking {
+        wallet(A)
+        val m = manager()
+        openHeld(m) {
+            m.create("New", Network.TESTNET4, "pw".toCharArray(), null)
+            ops.failListFrom = 2
+        }
+        eventually { m.listFailure.value != null }
+        assertTrue(A in shownIds(m))
+    }
+
+    /** (GC #22553) A `wallet.changed` while the first list is read: that list is read again, and the change shows. */
+    @Test
+    fun aChangeEventDuringTheFirstListIsKept() = runBlocking {
+        wallet(A)
+        val m = manager()
+        openHeld(m) {
+            lowerElsewhere(A)
+            m.onEvent("sync.event", syncEvent("wallet.changed", A))
+        }
+        eventually { m.wallets.value.singleOrNull { it.id == A }?.perTxSats == 50_000L }
+    }
+
     private companion object {
         const val A = "01WALLETHELD00000000000001"
         const val B = "01WALLETHELD00000000000002"
+        const val C = "01WALLETHELD00000000000003"
         const val WAIT_MS = 10_000L
     }
 }
