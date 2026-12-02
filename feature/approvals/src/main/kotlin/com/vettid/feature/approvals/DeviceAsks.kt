@@ -102,14 +102,27 @@ internal object DeviceAsks {
     const val DEFAULT_SECONDS = 3_600
     private const val MIN_SECONDS = 60
 
-    /** The choices with [requested] added when it is not one of them (decision 6), in order. */
+    /**
+     * (The lead's ruling for both apps, iOS #373) The length a request is offered as: rounded down to whole minutes, at
+     * least 1 minute, so its row reads what is sent and is never above what was asked, except for a request under a
+     * minute, which is "1 minute", the shortest the app sends (chosen, as the iPhone). Null when none was asked or it is
+     * above the longest choice.
+     */
+    fun offered(requested: Int?): Int? =
+        requested?.takeIf { it in 1..CHOICES.last() }?.let { maxOf(MIN_SECONDS, it / MIN_SECONDS * MIN_SECONDS) }
+
+    /**
+     * The choices with the requested length ([offered]) added when it is not one of them (decision 6), in order. Every
+     * row is whole minutes, so no two read alike ("15 minutes", "90 minutes", "1 hour"): a request whose label is a
+     * standard row's is that row.
+     */
     fun choices(requested: Int?): List<Int> {
-        val r = requested?.takeIf { it in MIN_SECONDS..CHOICES.last() }
+        val r = offered(requested)
         return if (r == null || r in CHOICES) CHOICES else (CHOICES + r).sorted()
     }
 
-    /** The length preselected: the requested one, else 1 hour. */
-    fun preselected(requested: Int?): Int = choices(requested).let { c -> requested?.takeIf { it in c } ?: DEFAULT_SECONDS }
+    /** The length preselected: the requested one as offered, else 1 hour. Never above a request of 1 minute or more. */
+    fun preselected(requested: Int?): Int = offered(requested) ?: DEFAULT_SECONDS
 
     /** What [a] shows, given the app's item cache. */
     fun show(a: Approval.DeviceRequest, items: List<ItemSummary>, loaded: Boolean = true): HeldShow {

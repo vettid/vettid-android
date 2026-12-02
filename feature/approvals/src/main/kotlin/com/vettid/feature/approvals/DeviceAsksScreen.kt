@@ -147,8 +147,11 @@ internal fun proxyLength(seconds: Int): String {
 @Composable
 internal fun deviceSupporting(a: Approval.DeviceRequest, now: Instant): String {
     val kind = kindWord(a)
-    val first = if (a.isSession && a.seconds != null && !a.fromFeed) {
-        stringResource(R.string.approvals_session_for, kind, durationText(a.seconds!!))
+    // The length as the screen offers it (DeviceAsks.offered), so the row and the preselected choice agree; none for a
+    // length the screen does not offer (above 24 hours).
+    val offered = DeviceAsks.offered(a.seconds)
+    val first = if (a.isSession && offered != null && !a.fromFeed) {
+        stringResource(R.string.approvals_session_for, kind, durationText(offered))
     } else {
         kind
     }
