@@ -63,7 +63,7 @@ class LeaveGateTest {
         val shell = java.io.File("src/main/kotlin/com/vettid/app/ui/AppShell.kt").readLines().map { it.trim() }
         for (line in listOf(
             "val leaveGate = remember(shell) { LeaveGate { shell.sendDraft.value } }",
-            "LaunchedEffect(sendDraft) { if (!sendDraft) leaveGate.cancel() }",
+            "LaunchedEffect(sendDraft, gated) { if (!sendDraft || gated) leaveGate.cancel() }",
             "val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }",
             "if (route != null) leaveGate.leave { navController.navigateTopLevel(route) }",
             "if (launchRoute != null && !gated) leaveGate.leave { navController.navigateTopLevel(launchRoute) }",
@@ -80,7 +80,10 @@ class LeaveGateTest {
             "navigateTopLevel(" in it && "leaveGate.leave" !in it && "leave { nav." !in it && !it.startsWith("internal fun") &&
                 !it.startsWith("*")
         }
-        // The rest are openFeedTarget's, which every caller guards by popsSend.
+        // Every caller of openFeedTarget guards it by popsSend (a new caller that does not fails here).
+        val feedCalls = shell.filter { "openFeedTarget(" in it && !it.startsWith("internal fun") && !it.startsWith("*") }
+        assertTrue("openFeedTarget's callers: $feedCalls", feedCalls.isNotEmpty() && feedCalls.all { it.startsWith("val open = {") })
+        // The rest are openFeedTarget's own top-level branches, which popsSend lists (a new one fails this list).
         assertEquals("unguarded: $direct", listOf(
             "FeedTarget.Connections -> navigateTopLevel(ConnectionsRoute)",
             "FeedTarget.History -> navigateTopLevel(HistoryRoute)",

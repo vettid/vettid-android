@@ -125,6 +125,66 @@ class SendViewModelTest {
         assertTrue("signed: Back leaves as today", vm.askLeave())
     }
 
+    /** A review being prepared is still a draft (nothing signed); a signing out is not (it goes on whatever happens). */
+    @Test
+    fun aReviewBeingPreparedIsADraftAndASigningIsNot() = runTest {
+        val vm = ready()
+        val prep = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.prepareGate = prep
+        vm.review()
+        eventually { vm.state.value.busy }
+        assertTrue("preparing: still a draft", vm.state.value.holdsDraft)
+        eventually { mgr.sendDraft.value }
+        prep.complete(Unit)
+        eventually { vm.state.value.step == SendStep.REVIEW && !vm.state.value.busy }
+        val sign = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.approveGate = sign
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.busy }
+        assertFalse("signing: no draft", vm.state.value.holdsDraft)
+        eventually { !mgr.sendDraft.value }
+        sign.complete(Unit)
+        eventually { vm.state.value.step == SendStep.DONE }
+    }
+
+    /** A signing the vault refused (its limit, an invalid payment): nothing was signed and what was typed stays: a draft. */
+    @Test
+    fun aRefusedSigningIsStillADraft() = runTest {
+        for (r in listOf(SendResult.CapExceeded(CapReason.PER_TX, null, null, null), SendResult.Refused("derivation_key", alarm = false))) {
+            val vm = approved(r)
+            eventually { mgr.sendDraft.value }
+            assertFalse("$r: asks", vm.askLeave())
+            assertTrue(vm.state.value.leaveAsk)
+        }
+    }
+
+    /** Send gone (Discard, then its screen popped): the draft goes with its view model, so nothing asks after. */
+    @Test
+    fun theDraftGoesWithTheScreen() = runTest {
+        val vm = ready()
+        eventually { mgr.sendDraft.value }
+        val store = androidx.lifecycle.ViewModelStore()
+        store.put("send", vm)
+        store.clear()
+        assertFalse(mgr.sendDraft.value)
+    }
+
+    /** Send's own ways out with a draft ask first: the system Back (but in the review, which goes back to the form) and the arrow. */
+    @Test
+    fun sendsWaysOutAsk() {
+        val dest = java.io.File("src/main/kotlin/com/vettid/feature/wallet/WalletDetailDestinations.kt").readLines().map { it.trim() }
+        for (line in listOf(
+            "BackHandler(enabled = state.step != SendStep.REVIEW && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }",
+            "onBack = { if (!state.swallowsBack && vm.askLeave()) leave() },",
+            "onCancelLeave = vm::cancelLeave,",
+        )) {
+            assertTrue(line, dest.contains(line))
+        }
+        val discard = dest.indexOf("onLeaveDiscard = {")
+        assertEquals(listOf("vm.cancelLeave()", "leave()"), dest.subList(discard + 1, discard + 3))
+    }
+
     /** The wallets cleared (a lock): the draft goes, and nothing asks. */
     @Test
     fun aLockDropsTheDraft() = runTest {

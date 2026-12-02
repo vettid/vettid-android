@@ -110,11 +110,21 @@ data class SendUiState(
     val leaveAsk: Boolean = false,
 ) {
     /**
-     * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Not once it is signed (DONE keeps its own
-     * Discard) nor while a request is out (a signing goes on whatever happens to the screen, and nothing would be dropped).
+     * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Also after a signing the vault refused (its
+     * limit, an invalid payment: nothing was signed, and Start over keeps what was typed). Not once something may be signed
+     * (the other outcomes keep their own Discard), nor while a signing is out (it goes on whatever happens to the screen); a
+     * review being prepared is a draft still.
      */
     val holdsDraft: Boolean
-        get() = step != SendStep.DONE && !busy && (address.isNotEmpty() || amountText.isNotEmpty() || customFee.isNotEmpty())
+        get() {
+            val typed = address.isNotEmpty() || amountText.isNotEmpty() || customFee.isNotEmpty()
+            val unsigned = when (step) {
+                SendStep.DONE -> outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt
+                SendStep.REVIEW -> !busy
+                else -> true
+            }
+            return typed && unsigned
+        }
 
     val amount: BtcFormat.Amount
         get() = when {

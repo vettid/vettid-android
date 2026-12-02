@@ -303,7 +303,7 @@
     <string name="wallet_send_discard">Discard</string> <!-- new -->
     <string name="wallet_send_discard_title">Discard this payment?</string> <!-- new -->
     <string name="wallet_send_discard_body">It is dropped from this phone and nothing is sent. Your vault may have counted it toward your limit already.</string> <!-- new -->
-    <string name="wallet_send_discard_draft_body">What you typed is dropped. Nothing was signed or sent.</string> <!-- owner-approved 2026-12-02 -->
+    <string name="wallet_send_discard_draft_body">What you typed is dropped. Nothing was signed or sent.</string> <!-- owner-approved 2026-12-02 (GC #22307) -->
     <string name="wallet_send_start_over">Start over</string> <!-- new -->
     <string name="wallet_send_done">Done</string> <!-- new -->
     <string name="wallet_send_signed_differs">The vault signed a different payment from the one you reviewed. It was dropped and nothing was sent. Please report this.</string> <!-- new -->

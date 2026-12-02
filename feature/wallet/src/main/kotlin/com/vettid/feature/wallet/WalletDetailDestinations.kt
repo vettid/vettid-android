@@ -141,7 +141,7 @@ private fun SendDestination(host: WalletHost, leave: () -> Unit) {
     BackHandler(enabled = state.step == SendStep.REVIEW && !state.swallowsBack && !state.scanning) { vm.edit() }
     BackHandler(enabled = state.scanning) { vm.stopScan() }
     // (Owner b, GC #20067) Back out of Send with a typed, unsigned payment asks first.
-    BackHandler(enabled = state.step == SendStep.FORM && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }
+    BackHandler(enabled = state.step != SendStep.REVIEW && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }
     // While a request is out (approving, trying again, asking the server) back does nothing: leaving would drop the result of a
     // signing that goes on (`approveSend` is not cancelled), and the member would never see how it ended. Declared last, it wins.
     BackHandler(enabled = state.swallowsBack) {}

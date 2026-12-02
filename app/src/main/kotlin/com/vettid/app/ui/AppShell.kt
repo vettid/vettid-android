@@ -217,7 +217,6 @@ fun AppShell(
     // payment signed) drops the question.
     val sendDraft by shell.sendDraft.collectAsStateWithLifecycle()
     val leaveGate = remember(shell) { LeaveGate { shell.sendDraft.value } }
-    LaunchedEffect(sendDraft) { if (!sendDraft) leaveGate.cancel() }
     var asked by rememberSaveable { mutableStateOf<OwnerCheckMode?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         gateVm.onForeground()
@@ -248,6 +247,9 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
+    // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
+    // taken up again when it lifts).
+    LaunchedEffect(sendDraft, gated) { if (!sendDraft || gated) leaveGate.cancel() }
     val pendingApproval = rememberSaveable { mutableStateOf<String?>(null) }
     val stillOpen = { key: String -> shell.openAsks().any { it.key == key } }
     // (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles (its cover is where the
