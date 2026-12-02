@@ -25,6 +25,7 @@ class CallScreenSeenTest {
         runCurrent()
         front.value = true // the return: only the lock screen shows, never "seen" for a moment
         runCurrent()
+        assertEquals("not seen under the lock", false, seen.last())
         cover.value = false // unlocked
         runCurrent()
         gated.value = true // the daily check is due

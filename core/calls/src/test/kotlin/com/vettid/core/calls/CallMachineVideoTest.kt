@@ -1121,6 +1121,7 @@ class CallMachineVideoTest {
     fun aCalleesLostGlareIsNoMark() = runTest {
         val m = machine()
         calleeActive(m)
+        signalling.updateGate = gate() // this device's offers stay unaccepted: nothing clears a mark
         m.setVideo(true)
         runCurrent()
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO)) // the caller's offer wins
@@ -1185,6 +1186,57 @@ class CallMachineVideoTest {
         signalling.deliver(SignalEvent.Answer(CALL_ID, answerSdp + VIDEO_SECTION, keys(), formTwo = true))
         runCurrent()
         assertTrue(live(m).video)
+    }
+
+    /** (Item 2) An add whose offer was never made is no mark. */
+    @Test
+    fun anAddNeverMadeIsNoMark() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onCreateUpdateOffer = { throw IllegalStateException("no offer") }
+        m.setVideo(true)
+        runCurrent()
+        engine.onCreateUpdateOffer = {}
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 2) "Is an add" is the call's at the update's start: a video call's restart is none. */
+    @Test
+    fun aVideoCallsRestartIsNoAdd() = runTest {
+        val m = machine()
+        callerActive(m, video = true)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        advanceTimeBy(60_000) // its window: undone
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue("a restart of a video call is no add", m.state.value is CallState.Live)
+    }
+
+    /** (Item 2) Our answer to their add, its {} come but not committed here: the other side applies it, so the call ends. */
+    @Test
+    fun anAnswerToTheirAddNotCommittedEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onCommitUpdateAnswer = { throw IllegalStateException("not set") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.answerVideoOffer(true)
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** (Item 4) This device's own answer refused against its media: not encrypted. */
+    @Test
+    fun anOwnAnswerRefusedAsNotSecureEndsTheCall() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateAnswerResult = { throw CallSecurityException("call.update") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
     }
 }
 

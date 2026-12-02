@@ -231,8 +231,7 @@ internal class CallMachine(
         class UpdateApplied(val seq: Int, val update: Int, val ok: Boolean) : Msg
 
         /** (C4) This device's answer to the other's offer [update]: accepted by its vault ([ok]), or not. */
-        /** [reached]: the answer may have reached the other side (no definite refusal by this device's vault). */
-        class UpdateAnswered(val seq: Int, val update: Int, val ok: Boolean, val reached: Boolean = ok) : Msg
+        class UpdateAnswered(val seq: Int, val update: Int, val ok: Boolean) : Msg
     }
 
     private enum class TimerKind {
@@ -1871,12 +1870,10 @@ internal class CallMachine(
             } catch (_: CallSecurityException) {
                 // (GC #21889 item 4) This device's own answer refused against its media: not encrypted.
                 Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED)
-            } catch (_: VaultOpException) {
-                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = false) // refused by this device's vault: definite
-            } catch (_: CallNotUpdatableException) {
-                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = false) // never sent
             } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
-                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = true) // it may have reached the other side
+                // Refused, or no response: the only evidence that the other side applied it would be a late {} to its
+                // resend, which only the window's path waits for (updateAnswerUnanswered, which marks it).
+                Msg.UpdateAnswered(s.seq, m.update, ok = false)
             }
             post(answered)
         }
@@ -1910,7 +1907,6 @@ internal class CallMachine(
                 }
                 // Refused, or no response by the resend: back to the call as it was.
                 engine?.let { s.lane.trySend { runCatching { it.rollbackUpdate() } } }
-                if (s.answeringAdds && m.reached) s.undoneAnswerToAdd = m.update
                 answerUndone(s)
                 updateAnswerDone(s)
             }
