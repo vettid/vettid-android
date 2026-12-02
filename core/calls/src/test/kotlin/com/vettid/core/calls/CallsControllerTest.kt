@@ -2471,6 +2471,7 @@ class CallsControllerTest {
         val c = videoController()
         videoAdded(c)
         audio.state.value = AudioState(null, listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)) // routing in between
+
         runCurrent()
         audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
         runCurrent()

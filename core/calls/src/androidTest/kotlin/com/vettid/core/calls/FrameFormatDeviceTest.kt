@@ -331,6 +331,32 @@ class FrameFormatDeviceTest {
         }
     }
 
+    /**
+     * (The lead's ruling GC #21959) Video dropped on both sides, then A re-adds (a new mid in the recycled m-line), B
+     * prepares and commits it, and A rolls back: A's next offer no longer matches what B has, and B refuses it. The
+     * machine ends such a call as an ordinary failure; this shows the stack's side of it.
+     */
+    @Test
+    fun aReAddUndoneAfterTheOtherSideAppliedItIsRefused() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, _ ->
+            val (a, b) = c.engines
+            val refused = runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
+                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
+                val add = a.createUpdateOffer(iceRestart = false, video = true)
+                b.prepareUpdateAnswer(add, CallWire.MEDIA_VIDEO, acceptVideo = true)
+                b.commitUpdateAnswer() // the other side applied the re-add
+                a.rollbackUpdate() // its answer was not used here
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                runCatching { b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false) }.exceptionOrNull()
+            }
+            report("a re-add undone after the other side applied it: the next offer ${if (refused != null) "refused (${refused.javaClass.simpleName})" else "taken"}")
+            assertNotNull("the other side refuses the drifted offer", refused)
+        }
+    }
+
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 

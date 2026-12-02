@@ -225,10 +225,10 @@ internal class CallMachine(
         data object NetworkChanged : Msg
 
         /** (C4) This device's update offer [update] made on the engine's lane ([sdp] null: it could not be). */
-        class UpdateOfferMade(val seq: Int, val update: Int, val sdp: String?) : Msg
+        class UpdateOfferMade(val seq: Int, val update: Int, val sdp: String?, val adds: Boolean = false) : Msg
 
         /** (C4) The answer to the other device's offer [update] made, not set ([sdp] null: not made, rolled back). */
-        class UpdatePrepared(val seq: Int, val update: Int, val sdp: String?, val window: Duration) : Msg
+        class UpdatePrepared(val seq: Int, val update: Int, val sdp: String?, val window: Duration, val adds: Boolean = false) : Msg
 
         /** (C4) The answer [update] set after its vault's `{}` ([ok]), or rolled back. */
         class UpdateCommitted(val seq: Int, val update: Int, val ok: Boolean) : Msg
@@ -374,15 +374,12 @@ internal class CallMachine(
         var undoneAnswerToAdd: Int? = null
 
         /**
-         * Whether the own offer in hand adds a video section new on this side (recorded when it starts): the call has
-         * had no video section yet ([videoHad]). A re-add after a drop reuses the section, so it is none.
+         * (The lead's ruling GC #21959) Whether the own offer in hand is an add: the engine made a new video transceiver
+         * (a new mid) for it ([MediaEngine.updateAddsVideo]), told with the offer made. A re-add after a drop is one.
          */
         var ownUpdateAdds = false
 
-        /** (GC #21941 item 1) The call has had a video section on this side (as the engine's videoExisted). */
-        var videoHad = false
-
-        /** Whether the other side's offer being answered adds video (recorded when its answer starts). */
+        /** Whether this device's answer to the other side's offer is to an add: the engine made a new video transceiver. */
         var answeringAdds = false
 
         /** The other device's offer being answered here. */
@@ -1545,8 +1542,8 @@ internal class CallMachine(
         // network only.
         val video = s.videoWanted && !s.dropPending
         s.ownUpdateMedia = if (video) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
-        s.ownUpdateAdds = video && !s.videoHad
-        if (s.undoneOwnAdd == seq) s.undoneOwnAdd = null // the seq is used again: its mark goes
+        s.ownUpdateAdds = false // the engine tells with the offer made
+
         // (GC #21795 item 2) A restart stays owed until a restart offer is answered and applied (onUpdateApplied): a
         // resend after busy, a stale seq or a lost glare is a restart too.
         val restart = s.restartIce
@@ -1554,7 +1551,8 @@ internal class CallMachine(
         s.ownRestartGen = s.restartGen
         s.lane.trySend {
             val made = try {
-                Msg.UpdateOfferMade(s.seq, seq, engine.createUpdateOffer(restart, video))
+                val sdp = engine.createUpdateOffer(restart, video)
+                Msg.UpdateOfferMade(s.seq, seq, sdp, adds = engine.updateAddsVideo)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: MediaNotEncryptedException) {
@@ -1637,6 +1635,7 @@ internal class CallMachine(
 
     private fun onUpdateOfferMade(s: Session, m: Msg.UpdateOfferMade) {
         if (s.ownUpdate != m.update) return
+        s.ownUpdateAdds = m.adds
         val sdp = m.sdp
         val callId = s.callId
         if (sdp == null || callId == null) {
@@ -1704,6 +1703,9 @@ internal class CallMachine(
 
     /** The own offer [seq] is known accepted by its vault (its window, or the other side's answer to it). */
     private fun ownOfferAccepted(s: Session, seq: Int) {
+        // (GC #21959 item 2) The seq used again, and this copy accepted: the undone add's mark at that seq goes. A stale
+        // refusal of the reuse keeps it (its first copy was accepted).
+        if (s.undoneOwnAdd == seq) s.undoneOwnAdd = null
         s.updateHighest = maxOf(s.updateHighest, seq)
         s.iceMessages = 0 // an accepted offer starts the call's 256 count again
         scheduleFlush(s, timings.iceBatch)
@@ -1901,8 +1903,7 @@ internal class CallMachine(
         s.answerExpired = null
         s.answerMedia = if (withVideo) CallWire.MEDIA_VIDEO else CallWire.MEDIA_AUDIO
         s.answeringOfferMedia = u.media
-        // (GC #21941 item 1) From the call's history, never videoOn: a pending drop leaves the section on both sides.
-        s.answeringAdds = u.media == CallWire.MEDIA_VIDEO && !s.videoHad
+        s.answeringAdds = false // the engine tells with the answer prepared (GC #21959)
         timer(s, TimerKind.UPDATE_ANSWER_WINDOW, left)
         s.lane.trySend {
             val sdp = try {
@@ -1921,12 +1922,13 @@ internal class CallMachine(
                 runCatching { engine.rollbackUpdate() }
                 null
             }
-            post(Msg.UpdatePrepared(s.seq, u.seq, sdp, left))
+            post(Msg.UpdatePrepared(s.seq, u.seq, sdp, left, adds = sdp != null && engine.updateAddsVideo))
         }
     }
 
     private fun onUpdatePrepared(s: Session, m: Msg.UpdatePrepared) {
         if (s.answeringUpdate != m.update) return
+        s.answeringAdds = m.adds
         val sdp = m.sdp
         val callId = s.callId
         if (sdp == null || callId == null) {
@@ -2323,7 +2325,6 @@ internal class CallMachine(
     }
 
     private fun publish(s: Session) {
-        if (s.videoOn) s.videoHad = true
         applyCamera(s)
         stateFlow.value = CallState.Live(
             s.connectionId, s.direction, s.phase, s.callId, s.muted, s.activeSince, s.reconnecting, s.keysSet, s.formTwo,

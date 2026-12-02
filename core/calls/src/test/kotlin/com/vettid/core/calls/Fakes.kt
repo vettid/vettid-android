@@ -177,21 +177,43 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         acceptVideo: Boolean,
     ): String {
         if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        videoLive = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo
+        negotiatedVideo = videoLive
         return acceptOffer(sdp, servers, suite)
     }
 
-    override suspend fun acceptAnswer(sdp: String, offerMedia: String) = acceptAnswer(sdp)
+    override suspend fun acceptAnswer(sdp: String, offerMedia: String) {
+        videoLive = offerMedia == CallWire.MEDIA_VIDEO && sdp.contains("m=video 9")
+        negotiatedVideo = videoLive
+        acceptAnswer(sdp)
+    }
+
+    // (GC #21959) As the engine: an own update that makes a new video transceiver (this side's section not live) is an
+    // add; an answer is an add when the other side's video m-line is new to the call as last negotiated (an offer that
+    // reuses the section, a restart during a drop still pending here, is none).
+    private var videoLive = false
+    private var negotiatedVideo = false
+    private var preparedLive = false
+    override var updateAddsVideo = false
 
     override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
         videoCalls += if (video) "update(video)" else "update(audio)"
+        updateAddsVideo = video && !videoLive
+        if (!video) videoLive = false // a drop stops the section at once
         createUpdateOffer(iceRestart)
         return UPDATE_SDP + if (video) UPDATE_VIDEO else ""
     }
 
-    override suspend fun acceptUpdateAnswer(sdp: String, media: String) = acceptUpdateAnswer(sdp)
+    override suspend fun acceptUpdateAnswer(sdp: String, media: String) {
+        acceptUpdateAnswer(sdp)
+        videoLive = media == CallWire.MEDIA_VIDEO
+        negotiatedVideo = videoLive
+    }
 
     override suspend fun prepareUpdateAnswer(sdp: String, offerMedia: String, acceptVideo: Boolean): String {
         if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        updateAddsVideo = offerMedia == CallWire.MEDIA_VIDEO && !negotiatedVideo
+        preparedLive = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo
         prepareUpdateAnswer(sdp)
         // (GC #21941) Well formed for this device's own check: the video section open only when it is accepted.
         return when {
@@ -248,6 +270,8 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         commitGate?.receive()
         calls += "commitUpdateAnswer"
         onCommitUpdateAnswer()
+        videoLive = preparedLive
+        negotiatedVideo = preparedLive
     }
 
     override suspend fun rollbackUpdate() {

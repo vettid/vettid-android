@@ -465,7 +465,8 @@ class CallsController(
                     }
                     hadHeadset && !headset && !memberRouteChosen && a.route != AudioRoute.SPEAKER -> audio.setRoute(AudioRoute.SPEAKER)
                 }
-                hadHeadset = headset
+                // (GC #21959 item 4) A report with no route says nothing of the headsets: the last known stands.
+                if (a.route != null) hadHeadset = headset
             }
         }
         // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
