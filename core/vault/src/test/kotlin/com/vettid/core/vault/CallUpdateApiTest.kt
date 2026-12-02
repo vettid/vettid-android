@@ -42,7 +42,7 @@ class CallUpdateApiTest {
     private fun update(
         role: String = "offer",
         seq: Int = 1,
-        media: String = "video",
+        media: String = "audio",
         device: Ed25519PrivateKey = peerDevice,
         vault: Ed25519PrivateKey = peerVault,
         signedSeq: Int = seq,
@@ -55,7 +55,7 @@ class CallUpdateApiTest {
             put("seq", seq)
             put("role", role)
             put("media", media)
-            put("sdp", sdp)
+            put("sdp", if (media == "video") sdp + VIDEO_SECTION else sdp)
             put("peer_ik", Base64s.encodeStd(vault.publicKey))
             put("device_ik", Base64s.encodeStd(device.publicKey))
             put("device_sig", Base64s.encodeStd(CallWire.signShare(device, mu)))
@@ -70,10 +70,11 @@ class CallUpdateApiTest {
 
     @Test
     fun aGoodOfferAndAnswerRead() {
-        val o = parseCallUpdate(update(), u, pinned)
+        val o = parseCallUpdate(update(media = "video"), u, pinned)
         assertEquals(1, o.seq)
         assertEquals("offer", o.role)
         assertEquals("video", o.media)
+        assertEquals("audio", parseCallUpdate(update(), u, pinned).media)
         assertEquals(java.time.Duration.ofSeconds(30), o.window?.lasts)
         val a = parseCallUpdate(update(role = "answer", seq = 3, media = "audio"), u, pinned)
         assertEquals(3, a.seq)
@@ -131,4 +132,20 @@ class CallUpdateApiTest {
         assertNull(VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", "7") }).highestSeq())
         assertNull(VaultOpException("call.update", "bad_request", "", null).highestSeq())
     }
+
+    /** (C4) The signed `media` is tied to the SDP ("Sections"): video with an open video section, audio without one. */
+    @Test
+    fun anUpdatesMediaIsTiedToItsSdp() {
+        val audioOverVideo = update { it["sdp"] = JsonPrimitive(sdp + VIDEO_SECTION) }
+        assertThrows(CallMessageException::class.java) { parseCallUpdate(audioOverVideo, u, pinned) }
+        val videoOverAudio = update(media = "video") { it["sdp"] = JsonPrimitive(sdp) }
+        assertThrows(CallMessageException::class.java) { parseCallUpdate(videoOverAudio, u, pinned) }
+        // A rejected video section (port 0, as the stack writes it) is audio.
+        parseCallUpdate(update { it["sdp"] = JsonPrimitive(sdp + "m=video 0 UDP/TLS/RTP/SAVPF 0\r\na=inactive\r\n") }, u, pinned)
+    }
+
+    private companion object {
+        const val VIDEO_SECTION = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n"
+    }
 }
+

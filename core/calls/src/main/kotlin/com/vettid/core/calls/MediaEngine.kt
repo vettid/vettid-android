@@ -40,7 +40,8 @@ sealed interface MediaEvent {
 
     data class Connection(val state: MediaConnection) : MediaEvent
 
-    data class Cryptor(val direction: MediaDirection, val state: CryptorState) : MediaEvent
+    /** [video]: (C4) the video section's cryptor; else audio's. Either one's failure ends the call. */
+    data class Cryptor(val direction: MediaDirection, val state: CryptorState, val video: Boolean = false) : MediaEvent
 
     /** The engine cannot go on ([what] is for diagnostics; never key material, never an address). */
     data class Failed(val what: String) : MediaEvent
@@ -137,6 +138,72 @@ interface MediaEngine {
 
     /** (C4) Back to the call as it was: this device's open offer, or the other's offer applied, rolled back. */
     suspend fun rollbackUpdate(): Unit = throw UnsupportedOperationException("call updates")
+
+    // --- (C4, VAULT-MESSAGING 0.98.0 "Video frames", "Sections") video ---
+
+    /** Whether this engine can carry video: a camera and the video codecs. An engine without them answers audio only. */
+    val video: Boolean get() = false
+
+    /**
+     * [createOffer] for a `call.start` with `media` [video] or not. With video the offer has a video section, second,
+     * its cryptors made and enabled first, under the video keys' participant ids, and the member's camera on.
+     */
+    suspend fun createOffer(suite: MediaSuite, video: Boolean): String =
+        if (video) throw UnsupportedOperationException("video") else createOffer(suite)
+
+    /**
+     * [acceptOffer] for an offer of [offerMedia]: a video offer is answered with video only with [acceptVideo] (the
+     * member's own choice: the camera never turns on by itself), else with its video section rejected (`port 0`).
+     */
+    suspend fun acceptOffer(
+        sdp: String,
+        servers: List<CallWire.IceServer>,
+        suite: MediaSuite,
+        offerMedia: String,
+        acceptVideo: Boolean,
+    ): String =
+        if (offerMedia == CallWire.MEDIA_AUDIO) acceptOffer(sdp, servers, suite) else throw UnsupportedOperationException("video")
+
+    /** [acceptAnswer] for this device's offer of [offerMedia]: a video offer may be answered with or without video. */
+    suspend fun acceptAnswer(sdp: String, offerMedia: String): Unit =
+        if (offerMedia == CallWire.MEDIA_AUDIO) acceptAnswer(sdp) else throw UnsupportedOperationException("video")
+
+    /**
+     * [setKeys] with the two video direction keys too (`k_dir_video`), all four handed over in this one call and all
+     * four arrays wiped before it returns, whatever happens.
+     */
+    suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray, sendVideo: ByteArray, receiveVideo: ByteArray) {
+        try {
+            setKeys(suite, send, receive)
+        } finally {
+            sendVideo.fill(0)
+            receiveVideo.fill(0)
+        }
+    }
+
+    /**
+     * [createUpdateOffer] with video [video] (true: keep it or add it, the member's camera on; false: keep audio, or
+     * drop video at once: the camera off and the video section stopped, whatever comes of the offer).
+     */
+    suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String =
+        if (video) throw UnsupportedOperationException("video") else createUpdateOffer(iceRestart)
+
+    /** [acceptUpdateAnswer] of an answer whose signed `media` is [media]. */
+    suspend fun acceptUpdateAnswer(sdp: String, media: String): Unit =
+        if (media == CallWire.MEDIA_AUDIO) acceptUpdateAnswer(sdp) else throw UnsupportedOperationException("video")
+
+    /** [prepareUpdateAnswer] of an offer of [offerMedia], answered with video only with [acceptVideo]. */
+    suspend fun prepareUpdateAnswer(sdp: String, offerMedia: String, acceptVideo: Boolean): String =
+        if (offerMedia == CallWire.MEDIA_AUDIO) prepareUpdateAnswer(sdp) else throw UnsupportedOperationException("video")
+
+    /**
+     * The member's camera on or off while the call has video. Off keeps the video track enabled and sends the stack's
+     * black frames, encrypted (a cryptor is never disabled; no signal tells the other side, owner decision #21162).
+     */
+    fun setCameraOn(on: Boolean) {}
+
+    /** The other camera (front or back). */
+    fun switchCamera() {}
 
     /** A reading of the stack's statistics, or null while there are none. */
     suspend fun diagnostics(): MediaDiagnostics?
