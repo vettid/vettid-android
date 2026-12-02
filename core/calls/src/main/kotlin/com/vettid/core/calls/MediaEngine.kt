@@ -212,6 +212,13 @@ interface MediaEngine {
     /** The other camera (front or back). */
     fun switchCamera() {}
 
+    /**
+     * (C4, the lead's ruling GC #21959) Whether the last [createUpdateOffer] or [prepareUpdateAnswer] made a new video
+     * transceiver (a new mid): a first add, a re-add after a drop, an add after a voice-only answer or a declined ask.
+     * Read on the engine's lane right after the call. An ICE restart, or an update with the video section live, is none.
+     */
+    val updateAddsVideo: Boolean get() = false
+
     /** A reading of the stack's statistics, or null while there are none. */
     suspend fun diagnostics(): MediaDiagnostics?
 

@@ -407,6 +407,9 @@ class WebRtcMediaEngine private constructor(
         setRemote(pc, SessionDescription(SessionDescription.Type.OFFER, remote(sdp)))
         val withVideo = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo && video
         on {
+            // (GC #21959) An add only if the receiver made for it took the offer's video m-line (a new mid). An offer
+            // that reuses the call's section (a restart during a drop still pending here) leaves it unassociated.
+            madeVideo = updateAdded?.let { id -> pc.transceivers.firstOrNull { it.sender.id() == id }?.mid } != null
             requireVideoNotMoved(pc)
             requireAllMediaEncrypted(pc)
             if (!withVideo) liveVideo(pc)?.let(::stopVideo)
@@ -442,11 +445,18 @@ class WebRtcMediaEngine private constructor(
         updateBegun = true
         existedBeforeUpdate = videoExisted
         updateAdded = null
+        madeVideo = false
         pendingAdd = added
     }
 
     /** Set by [beginUpdate]: the next video sender made belongs to the update in progress. */
     private var pendingAdd = false
+
+    /** (GC #21959) The update in progress made a new video transceiver ([updateAddsVideo]). */
+    @Volatile
+    private var madeVideo = false
+
+    override val updateAddsVideo: Boolean get() = madeVideo
 
     override suspend fun commitUpdateAnswer() {
         val pc = on { checkNotNull(connection) { "no call" } }
@@ -704,6 +714,7 @@ class WebRtcMediaEngine private constructor(
         videoExisted = true
         if (pendingAdd) {
             updateAdded = t.sender.id()
+            madeVideo = true // an own add's transceiver takes a new mid at its offer; an answer's is checked after the offer
             pendingAdd = false
         }
     }

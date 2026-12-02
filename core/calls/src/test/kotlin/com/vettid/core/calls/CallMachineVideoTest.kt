@@ -1367,9 +1367,12 @@ class CallMachineVideoTest {
         assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
 
-    /** (Item 1) A re-add after a drop reuses the call's section: undone, it is no add, and a late answer ends nothing. */
+    /**
+     * (The lead's ruling GC #21959) A re-add after a drop makes a new mid in the recycled m-line: undone after the other
+     * side applied it, the two sides would drift apart silently, so its late answer ends the call.
+     */
     @Test
-    fun aReAddUndoneIsNoAdd() = runTest {
+    fun aReAddUndoneThenAnsweredEndsTheCall() = runTest {
         val m = machine()
         callerActive(m, video = true)
         m.setVideo(false)
@@ -1382,7 +1385,7 @@ class CallMachineVideoTest {
         advanceTimeBy(60_000) // its window: undone
         signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_VIDEO))
         runCurrent()
-        assertTrue("a re-add's late answer ended the call", m.state.value is CallState.Live)
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
 
     /** (Nit) Their answer omitting the section our add just made is a malformed answer: FAILED, not an undone add. */
@@ -1397,6 +1400,63 @@ class CallMachineVideoTest {
         runCurrent()
         assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
         assertFalse("not recorded as an undone add", m.diagnostics.value.endedForAnUndoneAdd)
+    }
+
+    // --- (GC #21959) ---
+
+    /** (Item 1) A video call answered Voice only: a later add makes a new transceiver, so undone then answered, it ends. */
+    @Test
+    fun anAddAfterAVoiceOnlyAnswerIsAnAdd() = runTest {
+        val m = machine()
+        calleeActive(m, CallWire.MEDIA_VIDEO, withVideo = false)
+        m.setVideo(true)
+        runCurrent()
+        val seq = updatesSent().last { it.startsWith("updateOffer(") }.substringAfter("(").substringBefore(",").toInt()
+        advanceTimeBy(60_000) // undone
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** (Item 1) Our add answered audio, then added again and undone: still an add. */
+    @Test
+    fun anAddAfterOneAnsweredAudioIsAnAdd() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO)) // kept voice only
+        runCurrent()
+        m.setVideo(true)
+        runCurrent()
+        val seq = updatesSent().last { it.startsWith("updateOffer(") }.substringAfter("(").substringBefore(",").toInt()
+        advanceTimeBy(60_000)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+    }
+
+    /** (Item 2) The undone add's seq used again and refused as stale: its first copy was accepted, so the mark stays. */
+    @Test
+    fun aReusedSeqRefusedAsStaleKeepsTheMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") } // may have reached: marked at 1
+        m.setVideo(true)
+        runCurrent()
+        signalling.updateOfferResult = { seq ->
+            if (seq == 1) {
+                throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 1) })
+            }
+            com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
+        m.setVideo(false)
+        m.networkChanged()
+        advanceTimeBy(2_001) // seq 1 again, refused as stale
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO)) // the first copy's answer
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
 }
 
