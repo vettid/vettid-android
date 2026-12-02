@@ -302,7 +302,7 @@ class WalletsManager(
     /**
      * Each `wallet.list` read takes a number when it starts ([listReads]); a read whose number is below [listShown] is dropped
      * when it ends. [listShown] is the number of the read whose list is shown, or one past every read begun before a wallet was
-     * created, imported or deleted here ([showLocal]). So a slow read never puts an older list back over a newer one, nor a
+     * created, imported or deleted here, or deleted by the event ([showLocal]'s membership). So a slow read never puts an older list back over a newer one, nor a
      * deleted wallet back or a new one away; an older limit in a list is kept out per wallet by the version ([showList]). Reads
      * are ordered by when they began, which assumes the vault answers them in the order they were sent. Under [lock].
      */
@@ -310,21 +310,20 @@ class WalletsManager(
     private var listShown = 0L
 
     /**
-     * The number of the last read begun ([listReads]) when a wallet was created, imported or deleted here before the first list
-     * was shown ([showLocal]'s membership); 0: none. A first list from a read that began no later than that change may hide it
-     * (a wallet created while the list was loading),
-     * so it is not shown: the list is read again first ([refresh]); a read begun after the change needs no second one. Its
-     * resets (in [clear] and when a list is shown) are hygiene: read numbers only grow, so an old value never matches a
-     * later read. Under [lock].
+     * The number of the last read begun ([listReads]) when a wallet was created, imported or deleted here, or deleted by the
+     * event, before the first list was shown ([showLocal]'s membership); 0: none. A first list from a read that began no later
+     * than that change may hide it (a wallet created while the list was loading), so it is not shown: the list is read again
+     * first ([refresh]); a read begun after the change needs no second one. Its resets (in [clear] and when a list is shown)
+     * are hygiene: read numbers only grow, so an old value never matches a later read. Under [lock].
      */
     private var changedAt = 0L
 
     /**
      * (GC #20070, #22421) The order of what is shown of one wallet. The vault's `version` decides: a reload's answer, a list's
      * entry or a change's patch at a version older than the one shown never replaces it, so an older, higher limit is never put
-     * back. At the same version a number breaks the tie: a reload and a list read take one from [walletReads] when they begin, a
-     * change made here when its request is sent, and [walletAt] keeps, per wallet, the number of what is shown of it. Under
-     * [lock].
+     * back. At the same version a number breaks the tie for a reload; a list's entry at an equal version is shown ([showList]).
+     * A reload and a list read take a number from [walletReads] when they begin, a change made here when its request is sent,
+     * and [walletAt] keeps, per wallet, the number of what is shown of it. Under [lock].
      */
     private var walletReads = 0L
     private val walletAt = HashMap<String, Long>()
@@ -580,13 +579,13 @@ class WalletsManager(
             publish(g) { if (seq >= listShown) listFailureFlow.value = e.kind }
             throw e
         }
-        // The first list, from a read begun before a wallet was created, imported or deleted here, would hide that: it is not
-        // shown. The list is
-        // read again and that read is shown; only if it fails is this one (fail secure: the change stays hidden until Try
-        // again or the next event). A change made during the second read makes it stale too, so local changes bound this.
+        // The first list, from a read begun before a membership change (a wallet created, imported or deleted here, or deleted
+        // by the event), would hide that: it is not shown. The list is read again and that read is shown; only if it fails is
+        // this one (fail secure: the change stays hidden until Try again or the next event). A change made during the second
+        // read makes it stale too, so local changes bound this.
         var stale = staleFirstList(g, seq)
         afterStaleCheck()
-        // Such a change made here between the check above and the show makes the list stale now: it is read again (once more at
+        // A membership change between the check above and the show makes the list stale now: it is read again (once more at
         // most: a stale show is never refused as stale).
         var shown: Boolean?
         do {
@@ -602,14 +601,15 @@ class WalletsManager(
     @androidx.annotation.VisibleForTesting
     internal var afterStaleCheck: suspend () -> Unit = {}
 
-    /** Read [seq] of generation [g] is a first list begun no later than a wallet created, imported or deleted here ([changedAt]). */
+    /** Read [seq] of generation [g] is a first list begun no later than a membership change ([changedAt]). */
     private fun staleFirstList(g: Long, seq: Long): Boolean =
         synchronized(lock) { g == generation && seq >= listShown && !listRead && seq <= changedAt }
 
     /**
-     * Shows [list], read [seq] of generation [g]: true. False: not shown, the generation moved on, or a later read or a wallet
-     * created, imported or deleted here is shown (a list the read after it showed included). Null: not shown, because such a
-     * change made here since its stale check makes this first list stale now ([stale] false only). One check and one write
+     * Shows [list], read [seq] of generation [g]: true. False: not shown, the generation moved on, or a later read or a
+     * membership change (a wallet created, imported or deleted here, or deleted by the event) is shown (a list the read after
+     * it showed included). Null: not shown, because such a change since its stale check makes this first list stale now
+     * ([stale] false only). One check and one write
      * under the lock: no later read can be shown between them. Per wallet, the version decides; at an equal version the
      * list's entry is shown whatever the numbers (only tags and `spent_sats` can differ there: a stale `spent_sats` errs
      * high), so "the number breaks a tie" holds for reloads, not lists.
