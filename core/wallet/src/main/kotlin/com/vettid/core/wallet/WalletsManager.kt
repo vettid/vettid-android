@@ -310,8 +310,9 @@ class WalletsManager(
     private var listShown = 0L
 
     /**
-     * The number of the last read begun ([listReads]) when a change was made here before the first list was shown; 0: none. A
-     * first list from a read that began no later than that change may hide it (a wallet created while the list was loading),
+     * The number of the last read begun ([listReads]) when a wallet was created, imported or deleted here before the first list
+     * was shown ([showLocal]'s membership); 0: none. A first list from a read that began no later than that change may hide it
+     * (a wallet created while the list was loading),
      * so it is not shown: the list is read again first ([refresh]); a read begun after the change needs no second one. Its
      * resets (in [clear] and when a list is shown) are hygiene: read numbers only grow, so an old value never matches a
      * later read. Under [lock].
@@ -505,16 +506,21 @@ class WalletsManager(
 
     /**
      * A change this phone made and the vault confirmed (a limit lowered or raised, a wallet created, imported or deleted, an
-     * address type): shown at once. A wallet created, imported or deleted changes which wallets there are: every list read that
-     * began before it is dropped when it ends (its list would put the wallet back or take it away), and before the first list
-     * is read the change is kept for it ([changedAt]). A change of one wallet does not drop a list (GC #22464): the list's entry
-     * at an older version than the shown one keeps the shown one ([showList]), and a newer one (a further change on another
-     * device) is shown.
+     * address type, or the `wallet.deleted` event): shown at once. A [membership] change (a wallet created, imported or
+     * deleted, whether or not it was shown) changes which wallets there are: every list read that began before it is dropped
+     * when it ends (its list would put the wallet back or take it away), and before the first list is read the change is kept
+     * for it ([changedAt]). A change of one wallet does not drop a list (GC #22464): the list's entry at an older version than
+     * the shown one keeps the shown one ([showList]), and a newer one (a further change on another device) is shown.
      */
-    private fun showLocal(sentAt: Long? = null, change: (List<VaultWallet>) -> List<VaultWallet>) = synchronized(lock) {
-        val ids = walletsFlow.value.mapTo(HashSet()) { it.id }
+    private fun showLocal(
+        sentAt: Long? = null,
+        membership: Boolean = false,
+        change: (List<VaultWallet>) -> List<VaultWallet>,
+    ) = synchronized(lock) {
         showChanged(sentAt ?: ++walletReads, change)
-        if (walletsFlow.value.mapTo(HashSet()) { it.id } != ids) {
+        // GC #22508: by what the change was, not by whether the shown wallets changed (a wallet deleted before it was shown, a
+        // create or delete crossing two lists).
+        if (membership) {
             // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
             if (listRead) listShown = listReads + 1 else changedAt = listReads
         }
@@ -557,12 +563,13 @@ class WalletsManager(
             publish(g) { if (seq >= listShown) listFailureFlow.value = e.kind }
             throw e
         }
-        // The first list, from a read begun before a change made here, would hide that change: it is not shown. The list is
+        // The first list, from a read begun before a wallet was created, imported or deleted here, would hide that: it is not
+        // shown. The list is
         // read again and that read is shown; only if it fails is this one (fail secure: the change stays hidden until Try
         // again or the next event). A change made during the second read makes it stale too, so local changes bound this.
         var stale = staleFirstList(g, seq)
         afterStaleCheck()
-        // A change made here between the check above and the show makes the list stale now: it is read again (once more at
+        // Such a change made here between the check above and the show makes the list stale now: it is read again (once more at
         // most: a stale show is never refused as stale).
         var shown: Boolean?
         do {
@@ -578,15 +585,17 @@ class WalletsManager(
     @androidx.annotation.VisibleForTesting
     internal var afterStaleCheck: suspend () -> Unit = {}
 
-    /** Read [seq] of generation [g] is a first list begun no later than a change made here ([changedAt]). */
+    /** Read [seq] of generation [g] is a first list begun no later than a wallet created, imported or deleted here ([changedAt]). */
     private fun staleFirstList(g: Long, seq: Long): Boolean =
         synchronized(lock) { g == generation && seq >= listShown && !listRead && seq <= changedAt }
 
     /**
-     * Shows [list], read [seq] of generation [g]: true. False: not shown, the generation moved on or a later read or a
-     * change made here is shown (a list the read after it showed included). Null: not shown, because a change made here
-     * since its stale check makes this first list stale now ([stale] false only). One check and one write under the lock:
-     * no later read can be shown between them.
+     * Shows [list], read [seq] of generation [g]: true. False: not shown, the generation moved on, or a later read or a wallet
+     * created, imported or deleted here is shown (a list the read after it showed included). Null: not shown, because such a
+     * change made here since its stale check makes this first list stale now ([stale] false only). One check and one write
+     * under the lock: no later read can be shown between them. Per wallet, the version decides; at an equal version the
+     * list's entry is shown whatever the numbers (only tags and `spent_sats` can differ there: a stale `spent_sats` errs
+     * high), so "the number breaks a tie" holds for reloads, not lists.
      */
     private fun showList(g: Long, seq: Long, at: Long, list: List<VaultWallet>, stale: Boolean): Boolean? = synchronized(lock) {
         if (g != generation || seq < listShown) return@synchronized false
@@ -617,7 +626,7 @@ class WalletsManager(
             if (!open || !listedFlow.value) return
             if (kind == "wallet.deleted") {
                 VaultJson.str(body, "wallet_id")?.let { id ->
-                    showLocal { l -> l.filterNot { it.id == id } }
+                    showLocal(membership = true) { l -> l.filterNot { it.id == id } }
                     lookupsFlow.update { it - id }
                     transactionsFlow.update { it - id }
                     checked.keys.removeAll { it.first == id }
@@ -740,7 +749,7 @@ class WalletsManager(
             // The limit was chosen (or No limit) on the step before: a reset later does not ask this wallet's question again.
             flags.clearAskCaps(wallet.id)
             val kept = publish(g) {
-                showLocal(sentAt) { l -> l.filterNot { it.id == wallet.id } + wallet }
+                showLocal(sentAt, membership = true) { l -> l.filterNot { it.id == wallet.id } + wallet }
                 listedFlow.value = true
             }
             Triple(wallet, saved, kept)
@@ -795,7 +804,7 @@ class WalletsManager(
             val recorded = flags.setBackedUp(wallet.id) || flags.setBackedUp(wallet.id)
             flagsChangedFlow.update { it + 1 }
             val kept = publish(g) {
-                showLocal(sentAt) { l -> l.filterNot { it.id == wallet.id } + wallet }
+                showLocal(sentAt, membership = true) { l -> l.filterNot { it.id == wallet.id } + wallet }
                 listedFlow.value = true
             }
             ImportStep(wallet, saved, recorded, kept)
@@ -1109,7 +1118,7 @@ class WalletsManager(
             val sentAt = sending()
             vaultGuard { ops().delete(walletId, password) }
             publish(g) {
-                showLocal(sentAt) { l -> l.filterNot { it.id == walletId } }
+                showLocal(sentAt, membership = true) { l -> l.filterNot { it.id == walletId } }
                 lookupsFlow.update { it - walletId }
                 transactionsFlow.update { it - walletId }
                 checked.keys.removeAll { it.first == walletId }

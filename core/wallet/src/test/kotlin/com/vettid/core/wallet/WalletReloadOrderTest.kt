@@ -16,9 +16,9 @@ import org.junit.Test
 import java.time.Instant
 
 /**
- * (GC #20070) The order of a wallet's `wallet.get` reloads against the changes made here and the list reads: a reload answered
- * after something newer of that wallet is shown never puts its older state (a higher limit) back, and drops only the list
- * reads begun before it.
+ * (GC #20070, #22421) The order of a wallet's `wallet.get` reloads against the changes made here and the list reads: the vault's
+ * version decides, so an answer, a list entry or a patch at an older version than the one shown never puts its older state (a
+ * higher limit) back; at an equal version a reload's number breaks the tie. A reload drops no list read.
  */
 class WalletReloadOrderTest {
     private val ops = FakeWalletOps()
@@ -128,7 +128,7 @@ class WalletReloadOrderTest {
     }
 
     @Test
-    fun aListBegunBeforeAReloadIsDroppedWhenItEnds() = runBlocking {
+    fun aListReadBeforeAReloadKeepsTheReloadsNewerVersion() = runBlocking {
         val w = wallet()
         val m = manager()
         m.open()
