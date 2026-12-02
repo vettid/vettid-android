@@ -87,6 +87,9 @@ data class SendActions(
     val onDone: () -> Unit = {},
     val onAcknowledgeRecent: () -> Unit = {},
     val onDismissRecentNote: () -> Unit = {},
+    /** (Owner b, GC #20067) The leave question's Discard (leaves) and Cancel (stays). */
+    val onLeaveDiscard: () -> Unit = {},
+    val onCancelLeave: () -> Unit = {},
 )
 
 /** A payment typed and not sent: the daily owner check waits for it (VAULT-MESSAGING §3.6.5). */
@@ -117,6 +120,7 @@ fun SendScreen(state: SendUiState, actions: SendActions, modifier: Modifier = Mo
         state.step == SendStep.REVIEW -> ReviewStep(state, actions, modifier)
         else -> DoneStep(state, actions, modifier)
     }
+    if (state.leaveAsk) SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
 }
 
 @Composable

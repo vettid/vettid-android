@@ -69,6 +69,27 @@ class WalletsManagerTest {
         this.chain.history[WalletFixtures.address(chain, index).address] = ChainSummary(sats, unconfirmed, 1, 1)
     }
 
+    /**
+     * (Owner b, GC #20067) Send's typed, unsigned payment: held while its owner says so, let go only by that owner, and
+     * gone at every clear (a lock never asks).
+     */
+    @Test
+    fun aSendDraftIsHeldByItsOwnerAndGoesAtAClear() {
+        val m = manager()
+        val send = Any()
+        val other = Any()
+        assertFalse(m.sendDraft.value)
+        m.holdSendDraft(send, true)
+        assertTrue(m.sendDraft.value)
+        m.holdSendDraft(other, false)
+        assertTrue("another owner does not let it go", m.sendDraft.value)
+        m.holdSendDraft(send, false)
+        assertFalse(m.sendDraft.value)
+        m.holdSendDraft(send, true)
+        m.clear()
+        assertFalse("a clear drops it", m.sendDraft.value)
+    }
+
     /** A read that began before another and ends after it does not put its older list back over the newer one. */
     @Test
     fun anOlderReadThatEndsLastDoesNotReplaceANewerList() = runBlocking {

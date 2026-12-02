@@ -70,6 +70,7 @@ class CredentialWalletRowTest {
         val access = object : WalletAccess {
             override val shown: StateFlow<Boolean> = MutableStateFlow(true)
             override val wallets: StateFlow<List<WalletLabel>> = labels
+            override val sendDraft: StateFlow<Boolean> = MutableStateFlow(false)
         }
         val vm = CredentialViewModel(FakeVault(AppPhase.Unlocked), access)
         advanceUntilIdle()

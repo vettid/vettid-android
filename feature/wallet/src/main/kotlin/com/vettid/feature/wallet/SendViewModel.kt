@@ -106,7 +106,16 @@ data class SendUiState(
     /** The question above is out. */
     val checking: Boolean = false,
     val closed: Boolean = false,
+    /** (Owner b, GC #20067) "Discard this payment?" for a typed, unsigned payment, before Back leaves Send. */
+    val leaveAsk: Boolean = false,
 ) {
+    /**
+     * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Not once it is signed (DONE keeps its own
+     * Discard) nor while a request is out (a signing goes on whatever happens to the screen, and nothing would be dropped).
+     */
+    val holdsDraft: Boolean
+        get() = step != SendStep.DONE && !busy && (address.isNotEmpty() || amountText.isNotEmpty() || customFee.isNotEmpty())
+
     val amount: BtcFormat.Amount
         get() = when {
             amountText.isEmpty() -> BtcFormat.Amount.None
@@ -174,6 +183,8 @@ class SendViewModel internal constructor(
     private var seen = false
 
     init {
+        // (Owner b, GC #20067) The shell asks before a way out that would drop a typed, unsigned payment.
+        viewModelScope.launch { state.collect { wallets.holdSendDraft(this@SendViewModel, it.holdsDraft) } }
         viewModelScope.launch {
             combine(wallets.wallets, wallets.listed, wallets.flagsChanged, wallets.capsPending) { list, listed, _, _ ->
                 list.firstOrNull { it.id == walletId } to listed
@@ -203,6 +214,7 @@ class SendViewModel internal constructor(
     }
 
     override fun onCleared() {
+        wallets.holdSendDraft(this, false)
         engine.forget()
         super.onCleared()
     }
@@ -690,6 +702,15 @@ class SendViewModel internal constructor(
     }
 
     fun cancelDiscard() = mutable.update { it.copy(discardAsk = false) }
+
+    /** (Owner b, GC #20067) Back from Send: with a typed, unsigned payment it asks first ([leaveAsk]); whether it may leave now. */
+    fun askLeave(): Boolean {
+        if (!mutable.value.holdsDraft) return true
+        mutable.update { it.copy(leaveAsk = true) }
+        return false
+    }
+
+    fun cancelLeave() = mutable.update { it.copy(leaveAsk = false) }
 
     fun discard() {
         val s = mutable.value

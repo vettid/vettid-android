@@ -47,6 +47,9 @@ class SendViewModelTest {
     private val engine = FakeEngine()
     private val id = "01WALLET0000000000000000AA"
 
+    /** The manager of the latest [vm]. */
+    private lateinit var mgr: com.vettid.core.wallet.WalletsManager
+
     /** Changes the wallet the vault holds before the screen opens (a limit, say). */
     private var editWallet: (com.vettid.core.wallet.VaultWallet) -> com.vettid.core.wallet.VaultWallet = { it }
 
@@ -58,6 +61,7 @@ class SendViewModelTest {
         if (noteShown) flags.setPrivacyNoteShown(id)
         val m = manager(backgroundScope, ops, flags)
         m.open()
+        mgr = m
         return SendViewModel(SavedStateHandle(mapOf("walletId" to id)), m, FakeServerSettings(), engine)
     }
 
@@ -80,6 +84,55 @@ class SendViewModelTest {
         vm.review()
         eventually { vm.state.value.step == SendStep.REVIEW }
         return vm
+    }
+
+    // --- (Owner b, GC #20067) leaving a typed, unsigned payment ---
+
+    /** Typed and not signed: a draft the shell asks about, and Back asks; nothing typed leaves at once. */
+    @Test
+    fun aTypedPaymentIsADraftAndBackAsksFirst() = runTest {
+        val vm = vm()
+        eventually { vm.state.value.estimates != null }
+        assertFalse(mgr.sendDraft.value)
+        assertTrue("nothing typed: leaves at once", vm.askLeave())
+        assertFalse(vm.state.value.leaveAsk)
+        vm.setAddress(PAYEE)
+        eventually { mgr.sendDraft.value }
+        assertFalse("a draft: asks", vm.askLeave())
+        assertTrue(vm.state.value.leaveAsk)
+        vm.cancelLeave()
+        assertFalse(vm.state.value.leaveAsk)
+        // An amount alone and a fee alone are drafts too.
+        vm.setAddress("")
+        eventually { !mgr.sendDraft.value }
+        vm.setAmount("1")
+        eventually { mgr.sendDraft.value }
+        vm.setAmount("")
+        vm.setFeeChoice(FeeChoice.CUSTOM)
+        vm.setCustomFee("5")
+        eventually { mgr.sendDraft.value }
+    }
+
+    /** Reviewed and not signed is still a draft; signed (DONE) is not, and keeps its own Discard. */
+    @Test
+    fun aSignedPaymentIsNoLongerADraft() = runTest {
+        val vm = review()
+        eventually { mgr.sendDraft.value }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        eventually { !mgr.sendDraft.value }
+        assertTrue("signed: Back leaves as today", vm.askLeave())
+    }
+
+    /** The wallets cleared (a lock): the draft goes, and nothing asks. */
+    @Test
+    fun aLockDropsTheDraft() = runTest {
+        val vm = ready()
+        eventually { mgr.sendDraft.value }
+        mgr.clear()
+        eventually { !mgr.sendDraft.value }
+        eventually { vm.state.value.closed }
     }
 
     // --- the holds ---

@@ -211,6 +211,9 @@ class ShellViewModel @Inject constructor(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, OpenApprovals())
 
+    /** (Owner b, GC #20067) Send holds a typed, unsigned payment: the shell's ways out that would drop it ask first. */
+    val sendDraft: StateFlow<Boolean> = wallet.sendDraft
+
     val badges: StateFlow<ShellBadges> = combine(
         openApprovals,
         messages.conversations,
