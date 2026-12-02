@@ -56,6 +56,7 @@ data class PairUiState(
  * what the screen adds. Leaving the screen with a pairing not approved rejects it: an abandoned pairing grants nothing.
  */
 @HiltViewModel
+@Suppress("TooManyFunctions") // one per screen action, as PairingRepository
 class PairViewModel @Inject constructor(
     saved: SavedStateHandle,
     private val repo: PairingRepository,

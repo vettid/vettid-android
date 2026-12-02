@@ -435,8 +435,8 @@ class PairingManager(
         synchronized(lock) {
             if (toLink) {
                 // Only over a code of this screen's, shown (not a link, not a comparison, not while a request is out).
-                val st = flow.value.stage
-                if (!mayAct(owner) || flow.value.busy || st !is PairingStage.Code || st.code.short == null) return
+                val shortShown = (flow.value.stage as? PairingStage.Code)?.code?.short != null
+                if (!mayAct(owner) || flow.value.busy || !shortShown) return
             }
             wanted = role ?: this.role
             // A new screen starts with the code (0.1.147: the form goes back to a code only when the screen is left and opened
@@ -570,13 +570,13 @@ class PairingManager(
      * held becomes the link), or null when it carries neither (the cached copy, §6.7.2 step 6). A code that does not read is
      * never shown: its pairing is rejected and the link is made, so the member is never left without a way to pair.
      */
-    private suspend fun coded(body: JsonObject, role: PairRole, gen: Int): PairingCode? {
-        if (VaultJson.str(body, "link") != null) {
+    private suspend fun coded(body: JsonObject, role: PairRole, gen: Int): PairingCode? = when {
+        VaultJson.str(body, "link") != null -> {
             synchronized(lock) { if (gen == generation) form = PairForm.LINK }
-            return read(body, role)
+            read(body, role)
         }
-        if (VaultJson.str(body, "code") == null) return null
-        return readShort(body) ?: toLink(role, gen)
+        VaultJson.str(body, "code") == null -> null
+        else -> readShort(body) ?: toLink(role, gen)
     }
 
     /**
