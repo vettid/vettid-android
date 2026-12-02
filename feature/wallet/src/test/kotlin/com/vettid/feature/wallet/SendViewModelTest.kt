@@ -47,6 +47,9 @@ class SendViewModelTest {
     private val engine = FakeEngine()
     private val id = "01WALLET0000000000000000AA"
 
+    /** The manager of the latest [vm]. */
+    private lateinit var mgr: com.vettid.core.wallet.WalletsManager
+
     /** Changes the wallet the vault holds before the screen opens (a limit, say). */
     private var editWallet: (com.vettid.core.wallet.VaultWallet) -> com.vettid.core.wallet.VaultWallet = { it }
 
@@ -58,6 +61,7 @@ class SendViewModelTest {
         if (noteShown) flags.setPrivacyNoteShown(id)
         val m = manager(backgroundScope, ops, flags)
         m.open()
+        mgr = m
         return SendViewModel(SavedStateHandle(mapOf("walletId" to id)), m, FakeServerSettings(), engine)
     }
 
@@ -80,6 +84,464 @@ class SendViewModelTest {
         vm.review()
         eventually { vm.state.value.step == SendStep.REVIEW }
         return vm
+    }
+
+    // --- (Owner b, GC #20067) leaving a typed, unsigned payment ---
+
+    /** Typed and not signed: a draft the shell asks about, and Back asks; nothing typed leaves at once. */
+    @Test
+    fun aTypedPaymentIsADraftAndBackAsksFirst() = runTest {
+        val vm = vm()
+        eventually { vm.state.value.estimates != null }
+        assertFalse(mgr.sendDraft.value)
+        assertTrue("nothing typed: leaves at once", vm.askLeave())
+        assertFalse(vm.state.value.leaveAsk)
+        vm.setAddress(PAYEE)
+        eventually { mgr.sendDraft.value }
+        assertFalse("a draft: asks", vm.askLeave())
+        assertTrue(vm.state.value.leaveAsk)
+        vm.cancelLeave()
+        assertFalse(vm.state.value.leaveAsk)
+        // An amount alone and a fee alone are drafts too.
+        vm.setAddress("")
+        eventually { !mgr.sendDraft.value }
+        vm.setAmount("1")
+        eventually { mgr.sendDraft.value }
+        vm.setAmount("")
+        vm.setFeeChoice(FeeChoice.CUSTOM)
+        vm.setCustomFee("5")
+        eventually { mgr.sendDraft.value }
+    }
+
+    /** Reviewed and not signed is still a draft; signed (DONE) is not, and keeps its own Discard. */
+    @Test
+    fun aSignedPaymentIsNoLongerADraft() = runTest {
+        val vm = review()
+        eventually { mgr.sendDraft.value }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        eventually { !mgr.sendDraft.value }
+        assertTrue("signed: Back leaves as today", vm.askLeave())
+    }
+
+    /** A review being prepared is still a draft (nothing signed); a signing out is not (it goes on whatever happens). */
+    @Test
+    fun aReviewBeingPreparedIsADraftAndASigningIsNot() = runTest {
+        val vm = ready()
+        val prep = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.prepareGate = prep
+        vm.review()
+        eventually { vm.state.value.busy }
+        assertTrue("preparing: still a draft", vm.state.value.holdsDraft)
+        eventually { mgr.sendDraft.value }
+        prep.complete(Unit)
+        eventually { vm.state.value.step == SendStep.REVIEW && !vm.state.value.busy }
+        val sign = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.approveGate = sign
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.busy }
+        assertFalse("signing: no draft", vm.state.value.holdsDraft)
+        eventually { !mgr.sendDraft.value }
+        sign.complete(Unit)
+        eventually { vm.state.value.step == SendStep.DONE }
+    }
+
+    /** A signing the vault refused (its limit, an invalid payment): nothing was signed and what was typed stays: a draft. */
+    @Test
+    fun aRefusedSigningIsStillADraft() = runTest {
+        for (r in listOf(SendResult.CapExceeded(CapReason.PER_TX, null, null, null), SendResult.Refused("derivation_key", alarm = false))) {
+            val vm = approved(r)
+            eventually { mgr.sendDraft.value }
+            assertFalse("$r: asks", vm.askLeave())
+            assertTrue(vm.state.value.leaveAsk)
+        }
+    }
+
+    /**
+     * (GC #22403) Every outcome where something may have been signed: no leave question ("Nothing was signed or sent") on it,
+     * nor after Start over, until the payment is edited; then it is a new draft.
+     */
+    @Test
+    fun noQuestionWhereSomethingMayHaveBeenSigned() = runTest {
+        val results = listOf(
+            SendResult.Sent("ab".repeat(32)),
+            SendResult.BroadcastFailed(BroadcastCause.Server(ChainError.Timeout())),
+            SendResult.Unanswered,
+            SendResult.SignedDiffers,
+            SendResult.AlreadySigned,
+            SendResult.SignedUnreadable,
+            SendResult.Superseded,
+            SendResult.SignLapsed,
+            SendResult.DuplicateWallet,
+        )
+        var covered = 0
+        for (r in results) {
+            val vm = approved(r)
+            if (vm.state.value.step != SendStep.DONE) continue
+            covered++
+            assertFalse("$r: on DONE", vm.state.value.holdsDraft)
+            assertTrue("$r: leaves", vm.askLeave())
+            vm.startOver()
+            assertFalse("$r: after Start over", vm.state.value.holdsDraft)
+            assertTrue("$r: leaves after Start over", vm.askLeave())
+            vm.setAmount("0.002")
+            assertTrue("$r: edited, a new draft", vm.state.value.holdsDraft)
+        }
+        // Each ends on DONE: every one is covered.
+        assertEquals(results.size, covered)
+    }
+
+    /** (GC #22403) A refused signing (nothing signed) stays a draft after Start over too. */
+    @Test
+    fun aRefusedSigningIsADraftAfterStartOver() = runTest {
+        val vm = approved(SendResult.Refused("derivation_key", alarm = false))
+        vm.startOver()
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /** (GC #22403) A signed payment discarded: the form it leaves is no draft until edited. */
+    @Test
+    fun aDiscardedSignedPaymentIsNoDraft() = runTest {
+        // A Discard the screen offers: a signed payment that differs from the one reviewed.
+        val vm = approved(SendResult.SignedDiffers)
+        vm.askDiscard()
+        vm.discard()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.setAmount("41000")
+        assertTrue(vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22454) Back on the form after Start over from a signed outcome: no question until the payment is edited. */
+    private suspend fun TestScope.signedAgain(): SendViewModel {
+        val vm = approved(SendResult.SignedDiffers)
+        vm.startOver()
+        assertFalse(vm.state.value.holdsDraft)
+        return vm
+    }
+
+    /** (GC #22454) Every edit of what would be paid makes it a new draft. */
+    @Test
+    fun everyEditOfThePaymentMakesItADraft() = runTest {
+        val edits = listOf<Pair<String, (SendViewModel) -> Unit>>(
+            "fee choice" to { it.setFeeChoice(FeeChoice.FAST) },
+            "custom fee" to {
+                it.setFeeChoice(FeeChoice.CUSTOM)
+                it.setCustomFee("7")
+            },
+            "unconfirmed coins" to { it.setIncludeUnconfirmed(true) },
+            "send all" to { it.setSendAll(true) },
+            "a link with no amount" to { it.setAddress("bitcoin:$PAYEE") },
+            "the amount" to { it.setAmount("41000") },
+            "another payee" to { it.setAddress("tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl") },
+            // A refused link empties the payee and the amount: still a draft only while something else stays typed (here the
+            // custom fee); with nothing typed it leaves at once (aTypedPaymentIsADraftAndBackAsksFirst).
+            "a refused link, a custom fee typed" to {
+                it.setFeeChoice(FeeChoice.CUSTOM)
+                it.setCustomFee("7")
+                it.setAddress("bitcoin:$PAYEE?amount=-1")
+            },
+        )
+        for ((name, edit) in edits) {
+            val vm = signedAgain()
+            edit(vm)
+            assertTrue(name, vm.state.value.holdsDraft)
+            assertFalse(name, vm.askLeave())
+        }
+    }
+
+    /** (GC #22454, the lead's ruling) What does not change the payment does not make it a new draft. */
+    @Test
+    fun aSameValueIsNoEdit() = runTest {
+        val same = listOf<Pair<String, (SendViewModel) -> Unit>>(
+            "the same payee pasted again" to { it.setAddress(PAYEE) },
+            "the same payee scanned again" to { it.scanned(PAYEE) },
+            "the same amount" to { it.setAmount("40000") },
+            "a key the field drops" to { it.setAmount("40000x") },
+            "the chip already chosen" to { it.setFeeChoice(it.state.value.feeChoice) },
+            "the same amount in the other unit" to { it.setUnit(AmountUnit.BTC) },
+            "the same amount written otherwise" to {
+                it.setUnit(AmountUnit.BTC)
+                it.setAmount("0.00040")
+            },
+            "an edit undone" to {
+                it.setAmount("41000")
+                it.setAmount("40000")
+            },
+            "a box ticked and unticked" to {
+                it.setIncludeUnconfirmed(true)
+                it.setIncludeUnconfirmed(false)
+            },
+            "a link with the same payee and amount" to { it.setAddress("bitcoin:$PAYEE?amount=0.0004") },
+            "Send all on and off" to {
+                it.setSendAll(true)
+                it.setSendAll(false)
+            },
+            "another chip and back" to {
+                val chip = it.state.value.feeChoice
+                it.setFeeChoice(if (chip == FeeChoice.FAST) FeeChoice.SLOW else FeeChoice.FAST)
+                it.setFeeChoice(chip)
+            },
+            "Custom typed, then the chip signed" to {
+                val chip = it.state.value.feeChoice
+                it.setFeeChoice(FeeChoice.CUSTOM)
+                it.setCustomFee("7")
+                it.setFeeChoice(chip)
+            },
+        )
+        for ((name, edit) in same) {
+            val vm = signedAgain()
+            edit(vm)
+            assertFalse(name, vm.state.value.holdsDraft)
+            assertTrue(name, vm.askLeave())
+        }
+    }
+
+    /** Signs (an outcome where it may be signed) what the form holds, and goes back to the form. */
+    private suspend fun TestScope.signAgain(vm: SendViewModel) {
+        engine.approveResult = SendResult.SignedDiffers
+        vm.review()
+        eventually { vm.state.value.step == SendStep.REVIEW }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+    }
+
+    /** (GC #22515) Every payment that may be signed is kept: A, then B, then back to A asks nothing. */
+    @Test
+    fun everyPaymentThatMayBeSignedIsKept() = runTest {
+        val vm = signedAgain()
+        vm.setAmount("41000")
+        assertTrue(vm.state.value.holdsDraft)
+        signAgain(vm)
+        assertFalse("B may be signed", vm.state.value.holdsDraft)
+        vm.setAmount("40000")
+        assertFalse("A may be signed", vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.setAmount("42000")
+        assertTrue("C is new", vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22515) The payment kept is the one reviewed, not the form edited while the review was being prepared. */
+    @Test
+    fun thePaymentKeptIsTheOneReviewed() = runTest {
+        val vm = ready()
+        val prep = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.prepareGate = prep
+        engine.approveResult = SendResult.SignedDiffers
+        vm.review()
+        eventually { vm.state.value.busy }
+        vm.setAmount("41000")
+        prep.complete(Unit)
+        eventually { vm.state.value.step == SendStep.REVIEW && !vm.state.value.busy }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+        assertEquals("41000", vm.state.value.amountText)
+        assertTrue("41000 was never reviewed", vm.state.value.holdsDraft)
+        vm.setAmount("40000")
+        assertFalse("40000 was reviewed and may be signed", vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22515) Kept when its outcome comes: a refusal on Try again later does not undo it. */
+    @Test
+    fun aRefusalOnTryAgainKeepsThePaymentSigned() = runTest {
+        val vm = approved(SendResult.BroadcastFailed(BroadcastCause.Server(ChainError.Timeout())))
+        engine.retryResult = SendResult.CapExceeded(CapReason.PER_TX, null, null, null)
+        vm.retry()
+        eventually { vm.state.value.outcome is SendOutcome.CapExceeded }
+        vm.startOver()
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
+    /** (GC #22515) Nothing to send at the approval: nothing was signed, so it is a draft. */
+    @Test
+    fun nothingToSendAtTheApprovalIsADraft() = runTest {
+        engine.approveResult = SendResult.NothingToSend
+        val vm = review()
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.FORM && !vm.state.value.busy }
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /**
+     * (GC #22515) Under Send all the amount is not part of the payment: switching its unit is no edit, also when the amount
+     * box holds what does not read (the switch empties it).
+     */
+    @Test
+    fun aUnitSwitchUnderSendAllIsNoEdit() = runTest {
+        val vm = ready()
+        vm.setSendAll(true)
+        vm.setAmount("0")
+        eventually { vm.state.value.canReview }
+        signAgain(vm)
+        assertEquals("0", vm.state.value.amountText)
+        assertFalse(vm.state.value.holdsDraft)
+        vm.setUnit(AmountUnit.BTC)
+        assertFalse("BTC", vm.state.value.holdsDraft)
+        vm.setUnit(AmountUnit.SATS)
+        assertFalse("sats", vm.state.value.holdsDraft)
+        assertEquals("", vm.state.value.amountText)
+        vm.setSendAll(false)
+        assertTrue("Send all off: another payment", vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22491) The same custom rate written otherwise is the same payment. */
+    @Test
+    fun theSameRateWrittenOtherwiseIsNoEdit() = runTest {
+        for (written in listOf("7.", "07", "7.0")) {
+            engine.approveResult = SendResult.SignedDiffers
+            val vm = ready()
+            vm.setFeeChoice(FeeChoice.CUSTOM)
+            vm.setCustomFee("7")
+            vm.review()
+            eventually { vm.state.value.step == SendStep.REVIEW }
+            vm.setPassword("pw")
+            vm.approve()
+            eventually { vm.state.value.step == SendStep.DONE }
+            vm.startOver()
+            vm.setCustomFee(written)
+            assertFalse(written, vm.state.value.holdsDraft)
+            vm.setCustomFee("8")
+            assertTrue(written, vm.state.value.holdsDraft)
+        }
+    }
+
+    /**
+     * (GC #22491) The payment that may be signed, reviewed again unedited and refused by the vault (its limit): back on the
+     * form it is still that payment, no draft; and Back from that review keeps it so.
+     */
+    @Test
+    fun theSignedPaymentReviewedAgainStaysNoDraft() = runTest {
+        val vm = signedAgain()
+        engine.approveResult = SendResult.CapExceeded(CapReason.PER_TX, null, null, null)
+        vm.review()
+        eventually { vm.state.value.step == SendStep.REVIEW }
+        assertFalse("its review", vm.state.value.holdsDraft)
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+        assertFalse("after the refused signing", vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        val back = signedAgain()
+        back.review()
+        eventually { back.state.value.step == SendStep.REVIEW }
+        back.edit()
+        assertEquals(SendStep.FORM, back.state.value.step)
+        assertFalse("Back from its review", back.state.value.holdsDraft)
+    }
+
+    /** (GC #22454) Back from the review to the form: the payment is a draft. */
+    @Test
+    fun backFromTheReviewIsADraft() = runTest {
+        val vm = review()
+        vm.edit()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /**
+     * (GC #22454, #22515) An older payment still unsent, found at Review: its outcome screen asks nothing. The payment typed (Q)
+     * was never signed, so back on the form, after Start over or after Discard of the older one, Q is a draft and asks.
+     */
+    @Test
+    fun anUnsentPaymentFoundAtReviewLeavesTheTypedOneADraft() = runTest {
+        engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
+        val vm = ready()
+        vm.review()
+        eventually { vm.state.value.step == SendStep.DONE }
+        assertEquals(SendOutcome.Unsent, vm.state.value.outcome)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.startOver()
+        assertTrue("Start over: Q is a draft", vm.state.value.holdsDraft)
+        engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
+        vm.review()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.askDiscard()
+        vm.discard()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertTrue("Discard of the older one: Q is a draft", vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /**
+     * (GC #22454) Send opened over a payment still unsent: its outcome screen asks nothing, nor does its Discard. It pins the
+     * outcome (nothing is typed at the start), not what may have been signed.
+     */
+    @Test
+    fun anUnsentPaymentAtTheStartAsksNothing() = runTest {
+        engine.unsent = true
+        val vm = vm()
+        eventually { vm.state.value.step == SendStep.DONE }
+        assertEquals(SendOutcome.Unsent, vm.state.value.outcome)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.askDiscard()
+        vm.discard()
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
+    /** (GC #22403) The held notice of a signing not settled is no draft. */
+    @Test
+    fun aSigningNotSettledIsNoDraft() = runTest {
+        val vm = approved(SendResult.Held(SendHold.SIGN_UNSETTLED))
+        assertEquals(SendBlock.SIGN_UNSETTLED, vm.state.value.block)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
+    /** Send gone (Discard, then its screen popped): the draft goes with its view model, so nothing asks after. */
+    @Test
+    fun theDraftGoesWithTheScreen() = runTest {
+        val vm = ready()
+        eventually { mgr.sendDraft.value }
+        val store = androidx.lifecycle.ViewModelStore()
+        store.put("send", vm)
+        store.clear()
+        assertFalse(mgr.sendDraft.value)
+    }
+
+    /** Send's own ways out with a draft ask first: the system Back (but in the review, which goes back to the form) and the arrow. */
+    @Test
+    fun sendsWaysOutAsk() {
+        val dest = java.io.File("src/main/kotlin/com/vettid/feature/wallet/WalletDetailDestinations.kt").readLines().map { it.trim() }
+        for (line in listOf(
+            "BackHandler(enabled = state.step != SendStep.REVIEW && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }",
+            "onBack = { if (!state.swallowsBack && vm.askLeave()) leave() },",
+            "onCancelLeave = vm::cancelLeave,",
+        )) {
+            assertTrue(line, dest.contains(line))
+        }
+        // Declared before the one that swallows Back while a request is out: that one wins.
+        val leaveBack = dest.indexOf(
+            "BackHandler(enabled = state.step != SendStep.REVIEW && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }",
+        )
+        assertTrue(leaveBack in 0 until dest.indexOf("BackHandler(enabled = state.swallowsBack) {}"))
+        val discard = dest.indexOf("onLeaveDiscard = {")
+        assertEquals(listOf("vm.cancelLeave()", "leave()"), dest.subList(discard + 1, discard + 3))
+    }
+
+    /** The wallets cleared (a lock): the draft goes, and nothing asks. */
+    @Test
+    fun aLockDropsTheDraft() = runTest {
+        val vm = ready()
+        eventually { mgr.sendDraft.value }
+        mgr.clear()
+        eventually { !mgr.sendDraft.value }
+        eventually { vm.state.value.closed }
     }
 
     // --- the holds ---

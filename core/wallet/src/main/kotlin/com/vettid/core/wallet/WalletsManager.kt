@@ -217,6 +217,24 @@ class WalletsManager(
     private val openFlow = MutableStateFlow(false)
     val isOpen: StateFlow<Boolean> = openFlow.asStateFlow()
 
+    private var draftOwner: Any? = null
+    private val sendDraftFlow = MutableStateFlow(false)
+
+    /**
+     * (Owner b, GC #20067) Send holds a payment typed and not signed: the shell asks before a way out that would drop it
+     * ([holdSendDraft]). Memory only; false at every [clear] (a lock never asks).
+     */
+    val sendDraft: StateFlow<Boolean> = sendDraftFlow.asStateFlow()
+
+    /** Send ([owner], its view model) holds a typed, unsigned payment ([held]) or no longer does. Only its owner lets it go. */
+    fun holdSendDraft(owner: Any, held: Boolean) = synchronized(lock) {
+        when {
+            held -> draftOwner = owner
+            draftOwner === owner -> draftOwner = null
+        }
+        sendDraftFlow.value = draftOwner != null
+    }
+
     private val walletsFlow = MutableStateFlow<List<VaultWallet>>(emptyList())
     val wallets: StateFlow<List<VaultWallet>> = walletsFlow.asStateFlow()
 
@@ -409,6 +427,8 @@ class WalletsManager(
             generation++
             open = false
             openFlow.value = false
+            draftOwner = null
+            sendDraftFlow.value = false
             pendingRefresh?.cancel()
             pendingRefresh = null
             listedFlow.value = false

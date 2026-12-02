@@ -71,6 +71,38 @@ class SendScreenTest {
         }
     }
 
+    // --- (Owner b, GC #20067) leaving a typed, unsigned payment ---
+
+    @Test
+    fun leavingADraftAsksWithTheOwnersWords() {
+        var discarded = 0
+        var cancelled = 0
+        show(form().copy(leaveAsk = true), SendActions(onLeaveDiscard = { discarded++ }, onCancelLeave = { cancelled++ }))
+        rule.onNodeWithText("Discard this payment?").assertIsDisplayed()
+        rule.onNodeWithText("What you typed is dropped. Nothing was signed or sent.").assertIsDisplayed()
+        rule.onNodeWithText("Discard").performClick()
+        assertEquals(1, discarded)
+        show(form().copy(leaveAsk = true), SendActions(onLeaveDiscard = { discarded++ }, onCancelLeave = { cancelled++ }))
+        rule.onNodeWithText("Cancel").performClick()
+        assertEquals(1, cancelled)
+        show(form())
+        rule.onNodeWithTag("wallet_send_leave_confirm").assertDoesNotExist()
+    }
+
+    /** (GC #22454) Not over a call's screen: the question waits until the call screen is gone. */
+    @Test
+    fun theLeaveQuestionWaitsUnderACall() {
+        val call = androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.vettid.core.ui.components.LocalCallScreenShown provides call.value,
+            ) { SendScreen(form().copy(leaveAsk = true), SendActions(), secure = false) }
+        }
+        rule.onNodeWithTag("wallet_send_leave_confirm").assertDoesNotExist()
+        call.value = false
+        rule.onNodeWithTag("wallet_send_leave_confirm").assertExists()
+    }
+
     // --- the form ---
 
     @Test
