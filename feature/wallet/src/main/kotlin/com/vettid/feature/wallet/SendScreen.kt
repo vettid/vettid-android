@@ -104,6 +104,13 @@ private val SendUiState.holdsInput: Boolean
 fun SendScreen(state: SendUiState, actions: SendActions, modifier: Modifier = Modifier, secure: Boolean = true) {
     HoldsInput(state.holdsInput)
     if (secure) SecureWindow()
+    SendStepShown(state, actions, modifier)
+    if (state.leaveAsk) SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
+}
+
+/** The step on screen. */
+@Composable
+private fun SendStepShown(state: SendUiState, actions: SendActions, modifier: Modifier) {
     when {
         state.closed || state.loading && state.block == null && state.network == null -> FormScaffold(
             title = stringResource(R.string.wallet_send),
@@ -120,7 +127,6 @@ fun SendScreen(state: SendUiState, actions: SendActions, modifier: Modifier = Mo
         state.step == SendStep.REVIEW -> ReviewStep(state, actions, modifier)
         else -> DoneStep(state, actions, modifier)
     }
-    if (state.leaveAsk) SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
 }
 
 @Composable
