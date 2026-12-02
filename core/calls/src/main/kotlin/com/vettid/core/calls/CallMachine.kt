@@ -2100,6 +2100,9 @@ internal class CallMachine(
         // Answered and applied (counted as accepted when the answer came: onUpdateAnswer). (GC #21941 item 4) A completed
         // exchange: the marks of undone adds before it go.
         clearUndoneAdds(s, m.update)
+        // (The pair on #474, nit) A rollback at this seq was of an earlier copy: this one is applied, so a late answer at
+        // it asks for no restoring offer.
+        if (s.rolledBackUpdate == m.update) s.rolledBackUpdate = null
         if (s.ownUpdateRestart) {
             // The restart went through, unless the network changed again since this offer was made (GC #21848 item 4).
             if (s.ownRestartGen == s.restartGen) s.restartIce = false

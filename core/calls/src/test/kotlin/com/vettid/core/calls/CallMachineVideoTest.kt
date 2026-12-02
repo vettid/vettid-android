@@ -1875,5 +1875,28 @@ class CallMachineVideoTest {
         runCurrent()
         assertTrue(m.state.value is CallState.Live)
     }
-}
 
+    /**
+     * (The pair on #474, nit) An own restart rolled back, its seq used again and that offer answered and applied: a late
+     * copy of an answer at that seq asks for no restoring offer.
+     */
+    @Test
+    fun aReusedSeqAppliedClearsItsRollbackMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged() // the restart again, at the same seq (no response: its vault never said it had it)
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 again: ${updatesSent()}", updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        val sent = updatesSent().size
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertEquals("no restoring offer: ${updatesSent()}", sent, updatesSent().size)
+        assertTrue(m.state.value is CallState.Live)
+    }
+}
