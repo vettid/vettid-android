@@ -205,14 +205,112 @@ class SendViewModelTest {
     /** (GC #22403) A signed payment discarded: the form it leaves is no draft until edited. */
     @Test
     fun aDiscardedSignedPaymentIsNoDraft() = runTest {
-        val vm = approved(SendResult.Refused("derivation_key", alarm = false))
+        // A Discard the screen offers: a signed payment that differs from the one reviewed.
+        val vm = approved(SendResult.SignedDiffers)
         vm.askDiscard()
         vm.discard()
         assertEquals(SendStep.FORM, vm.state.value.step)
         assertFalse(vm.state.value.holdsDraft)
         assertTrue(vm.askLeave())
-        vm.setAddress(PAYEE)
+        vm.setAmount("41000")
         assertTrue(vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22454) Back on the form after Start over from a signed outcome: no question until the payment is edited. */
+    private suspend fun TestScope.signedAgain(): SendViewModel {
+        val vm = approved(SendResult.SignedDiffers)
+        vm.startOver()
+        assertFalse(vm.state.value.holdsDraft)
+        return vm
+    }
+
+    /** (GC #22454) Every edit of what would be paid makes it a new draft. */
+    @Test
+    fun everyEditOfThePaymentMakesItADraft() = runTest {
+        val edits = listOf<Pair<String, (SendViewModel) -> Unit>>(
+            "fee choice" to { it.setFeeChoice(FeeChoice.FAST) },
+            "custom fee" to { it.setCustomFee("7") },
+            "unconfirmed coins" to { it.setIncludeUnconfirmed(true) },
+            "send all" to { it.setSendAll(true) },
+            "a link with no amount" to { it.setAddress("bitcoin:$PAYEE") },
+            "the amount" to { it.setAmount("41000") },
+            "a refused link, a custom fee typed" to {
+                it.setCustomFee("7")
+                it.setAddress("bitcoin:$PAYEE?amount=-1")
+            },
+        )
+        for ((name, edit) in edits) {
+            val vm = signedAgain()
+            edit(vm)
+            assertTrue(name, vm.state.value.holdsDraft)
+            assertFalse(name, vm.askLeave())
+        }
+    }
+
+    /** (GC #22454, the lead's ruling) What does not change the payment does not make it a new draft. */
+    @Test
+    fun aSameValueIsNoEdit() = runTest {
+        val same = listOf<Pair<String, (SendViewModel) -> Unit>>(
+            "the same payee pasted again" to { it.setAddress(PAYEE) },
+            "the same payee scanned again" to { it.scanned(PAYEE) },
+            "the same amount" to { it.setAmount("40000") },
+            "a key the field drops" to { it.setAmount("40000x") },
+            "the chip already chosen" to { it.setFeeChoice(it.state.value.feeChoice) },
+            "the same amount in the other unit" to { it.setUnit(AmountUnit.BTC) },
+        )
+        for ((name, edit) in same) {
+            val vm = signedAgain()
+            edit(vm)
+            assertFalse(name, vm.state.value.holdsDraft)
+            assertTrue(name, vm.askLeave())
+        }
+    }
+
+    /** (GC #22454) Back from the review to the form: the payment is a draft. */
+    @Test
+    fun backFromTheReviewIsADraft() = runTest {
+        val vm = review()
+        vm.edit()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /** (GC #22454) A payment prepared but not sent (Unsent): no question on it, after Start over, nor after its Discard. */
+    @Test
+    fun anUnsentPaymentAsksNothing() = runTest {
+        engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
+        val vm = ready()
+        vm.review()
+        eventually { vm.state.value.step == SendStep.DONE }
+        assertEquals(SendOutcome.Unsent, vm.state.value.outcome)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.startOver()
+        assertFalse(vm.state.value.holdsDraft)
+        engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
+        vm.review()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.askDiscard()
+        vm.discard()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
+    /** (GC #22454) Send opened over a payment still unsent: its outcome screen asks nothing, nor does its Discard. */
+    @Test
+    fun anUnsentPaymentAtTheStartAsksNothing() = runTest {
+        engine.unsent = true
+        val vm = vm()
+        eventually { vm.state.value.step == SendStep.DONE }
+        assertEquals(SendOutcome.Unsent, vm.state.value.outcome)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.askDiscard()
+        vm.discard()
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
     }
 
     /** (GC #22403) The held notice of a signing not settled is no draft. */

@@ -38,6 +38,7 @@ import com.vettid.core.chain.AddressFamily
 import com.vettid.core.chain.ChainServer
 import com.vettid.core.chain.Network
 import com.vettid.core.data.vault.messageRes
+import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.FormScaffold
@@ -105,7 +106,10 @@ fun SendScreen(state: SendUiState, actions: SendActions, modifier: Modifier = Mo
     HoldsInput(state.holdsInput)
     if (secure) SecureWindow()
     SendStepShown(state, actions, modifier)
-    if (state.leaveAsk) SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
+    // Not over a call's screen (the shell's question waits there too).
+    if (state.leaveAsk && !LocalCallScreenShown.current) {
+        SendLeaveQuestion(onDiscard = actions.onLeaveDiscard, onCancel = actions.onCancelLeave)
+    }
 }
 
 /** The step on screen. */

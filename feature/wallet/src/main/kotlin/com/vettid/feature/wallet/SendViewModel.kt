@@ -362,6 +362,16 @@ class SendViewModel internal constructor(
 
     // --- Who and how much ---
 
+    /**
+     * (GC #22454, the lead's ruling) An edit of the payment: it is a new draft, whatever may have been signed before
+     * ([SendUiState.maySigned] clears), only when what would be paid changed (a re-paste of the same payee, a filtered key or
+     * the chip already chosen changes nothing).
+     */
+    private fun editPayment(edit: (SendUiState) -> SendUiState) = mutable.update { s ->
+        val n = edit(s)
+        if (n.payment() == s.payment()) n else n.copy(maySigned = false)
+    }
+
     /** Typed or pasted: spaces at either end are removed; a `bitcoin:` URI gives its address and its amount. */
     fun setAddress(text: String) {
         val parsed = SendInput.parse(text)
@@ -375,7 +385,7 @@ class SendViewModel internal constructor(
     }
 
     private fun applyPayee(p: SendInput.Parsed) {
-        mutable.update { s ->
+        editPayment { s ->
             val issue = s.network?.let { SendInput.issue(it, p.address) }
             when {
                 // A link refused whole fills nothing in.
@@ -383,7 +393,7 @@ class SendViewModel internal constructor(
                 p.refused -> s.copy(
                     address = "", addressIssue = null, amountText = "", sendAll = false, linkRefused = true, problem = null,
                     tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null,
-                ).edited()
+                )
                 // A link with an amount sets it; a link without one clears the field (an earlier amount is not the link's).
                 // Either way the amount changed, so a 10% fee agreed to for the earlier one no longer stands.
                 p.isLink && p.amountSats == null -> s.copy(
@@ -396,7 +406,7 @@ class SendViewModel internal constructor(
                             tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null,
                         )
                     } ?: s
-                    withAmount.copy(address = p.address, addressIssue = issue, linkRefused = false, problem = null).edited()
+                    withAmount.copy(address = p.address, addressIssue = issue, linkRefused = false, problem = null)
                 }
             }
         }
@@ -408,7 +418,7 @@ class SendViewModel internal constructor(
 
     fun scanUnavailable() = mutable.update { it.copy(scanUnavailable = true) }
 
-    fun setAmount(text: String) = mutable.update {
+    fun setAmount(text: String) = editPayment {
         val filtered = if (it.unit == AmountUnit.BTC) BtcFormat.filter(text) else text.filter { c -> c in '0'..'9' }
         it.copy(amountText = filtered, problem = null).unagreed()
     }
@@ -420,18 +430,18 @@ class SendViewModel internal constructor(
         s.copy(unit = unit, amountText = text ?: "")
     }
 
-    fun setSendAll(on: Boolean) = mutable.update { it.copy(sendAll = on, problem = null).unagreed() }
+    fun setSendAll(on: Boolean) = editPayment { it.copy(sendAll = on, problem = null).unagreed() }
 
     fun setFeeChoice(choice: FeeChoice) =
-        mutable.update { it.copy(feeChoice = choice, problem = null).unagreed() }
+        editPayment { it.copy(feeChoice = choice, problem = null).unagreed() }
 
     fun setCustomFee(text: String) =
-        mutable.update {
+        editPayment {
             it.copy(customFee = SendFees.filterCustom(text), problem = null).unagreed()
         }
 
     fun setIncludeUnconfirmed(on: Boolean) =
-        mutable.update { it.copy(includeUnconfirmed = on, problem = null).unagreed() }
+        editPayment { it.copy(includeUnconfirmed = on, problem = null).unagreed() }
 
     // --- Review ---
 
@@ -773,10 +783,11 @@ class SendViewModel internal constructor(
 
 /** An edit of the payment: the 10% agreement and the question asked about it no longer stand. */
 private fun SendUiState.unagreed(): SendUiState =
-    copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null).edited()
+    copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null)
 
-/** (GC #22403) The payment was edited: it is a new draft, whatever may have been signed before. */
-private fun SendUiState.edited(): SendUiState = copy(maySigned = false)
+/** What would be paid: the payee, the amount (its value, whatever unit it is typed in), Send all, the fee, unconfirmed coins. */
+private fun SendUiState.payment(): List<Any?> =
+    listOf(address, amount, sendAll, feeChoice, customFee, includeUnconfirmed)
 
 /** (GC #22403) The vault refused the signing itself (its limit, an invalid payment): nothing was signed. */
 internal fun nothingSigned(outcome: SendOutcome?): Boolean = outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt

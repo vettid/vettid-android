@@ -89,6 +89,20 @@ class SendScreenTest {
         rule.onNodeWithTag("wallet_send_leave_confirm").assertDoesNotExist()
     }
 
+    /** (GC #22454) Not over a call's screen: the question waits until the call screen is gone. */
+    @Test
+    fun theLeaveQuestionWaitsUnderACall() {
+        val call = androidx.compose.runtime.mutableStateOf(true)
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.vettid.core.ui.components.LocalCallScreenShown provides call.value,
+            ) { SendScreen(form().copy(leaveAsk = true), SendActions(), secure = false) }
+        }
+        rule.onNodeWithTag("wallet_send_leave_confirm").assertDoesNotExist()
+        call.value = false
+        rule.onNodeWithTag("wallet_send_leave_confirm").assertExists()
+    }
+
     // --- the form ---
 
     @Test
