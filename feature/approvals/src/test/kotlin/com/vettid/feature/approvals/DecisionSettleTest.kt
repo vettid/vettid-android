@@ -288,4 +288,103 @@ class DecisionSettleTest {
         org.junit.Assert.assertTrue(src.any { it.startsWith("onOpen = { navigate(ApprovalDetailRoute(it, swapped = false)) },") })
         org.junit.Assert.assertEquals("the route is made in one place in the list", 1, src.count { "ApprovalDetailRoute(it" in it })
     }
+
+    /**
+     * (owner decision GC #21550, 2) A request open when a cover comes up (the app lock, the vault's unlock: the open app's
+     * screens leave and come back, their state saved) is not settled on the first frame after it lifts.
+     */
+    @Test
+    fun aRequestRestoredAfterTheLockIsNotSettledOnItsFirstFrame() {
+        rule.mainClock.autoAdvance = false
+        var locked by androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            if (locked) {
+                Text("locked")
+            } else {
+                holder.SaveableStateProvider("app") {
+                    val settled by rememberDecisionSettled(swapped = false)
+                    frames += settled
+                    Text(if (settled) "settled" else "settling")
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        // The lock engages: the app arms the second as it does so, then the open app's screens leave.
+        ApprovalsDeciding.coverUp()
+        locked = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("locked").assertExists()
+        frames.clear()
+        locked = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("the first frame after the lock", false, frames.first())
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** (GC #21550, 2) Under the daily check: not settled on the first frame after the check lifts. */
+    @Test
+    fun aRequestUnderTheDailyCheckIsNotSettledOnTheFirstFrameAfterIt() {
+        rule.mainClock.autoAdvance = false
+        var covered by androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCheckCovered provides covered) {
+                val settled by rememberDecisionSettled(swapped = false)
+                frames += settled
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        ApprovalsDeciding.coverUp()
+        covered = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 2)
+        frames.clear()
+        covered = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("the first frame after the check", false, frames.first())
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** A screen opened since the last cover, not swapped, is live at once; a rotation keeps it so. */
+    @Test
+    fun aScreenOpenedSinceTheLastCoverIsLive() {
+        ApprovalsDeciding.coverUp()
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /**
+     * (GC #21550, 2) A live screen, still in front, settles again when a cover comes up (its epoch changes), then goes live
+     * after the second.
+     */
+    @Test
+    fun aLiveScreenSettlesAgainWhenACoverComesUp() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+        ApprovalsDeciding.coverUp()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(100) // the new epoch, then the effect's reset: a few frames, well under the second
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
 }
