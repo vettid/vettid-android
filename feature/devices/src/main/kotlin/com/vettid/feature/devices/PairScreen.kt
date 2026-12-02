@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,7 +125,8 @@ fun PairScreen(state: PairUiState, actions: PairActions, modifier: Modifier = Mo
     }
     // Another pairing's code shown (Show a link instead: the short code's pairing was rejected): the copied one is worthless.
     val shownId = (stage as? PairingStage.Code)?.code?.pairingId
-    var lastShown by remember { mutableStateOf<String?>(null) }
+    // Saved (an id only) so that a rotation between the two codes still clears the copied one.
+    var lastShown by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(shownId) {
         if (shownId != null) {
             if (lastShown != null && lastShown != shownId) PairingClipboard.ended(context)

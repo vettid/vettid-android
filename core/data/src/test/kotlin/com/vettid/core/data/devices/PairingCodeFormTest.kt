@@ -8,6 +8,7 @@ import com.vettid.core.crypto.invite.InviteQr
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -65,8 +66,17 @@ class PairingCodeFormTest {
 
         override suspend fun approve(pairingId: String, sessionSeconds: Int?) = Unit
 
+        /** When set, the next reject waits for it (once); [rejectEntered] says it got there. */
+        @Volatile var holdReject: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        val rejectEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+
         override suspend fun reject(pairingId: String) {
             calls += "reject:$pairingId"
+            holdReject?.let {
+                holdReject = null
+                rejectEntered.complete(Unit)
+                it.await()
+            }
         }
     }
 
@@ -114,6 +124,8 @@ class PairingCodeFormTest {
             "https://relay.example.org" to "relay.example.org",
             "https://xn--bcher-kva.example:65535" to "xn--bcher-kva.example:65535",
             "https://relay:1" to "relay:1",
+            // A host of 253 characters, DNS's longest.
+            "https://" + ("a".repeat(63) + ".").repeat(3) + "b".repeat(61) to ("a".repeat(63) + ".").repeat(3) + "b".repeat(61),
         )) {
             val ops = Ops(coded("p1", r = r))
             val m = manager(ops)
@@ -131,6 +143,8 @@ class PairingCodeFormTest {
             "https://10.0.0.1", "https://[::1]", "https://relay.example.org:0", "https://relay.example.org:x", "https://user@relay.example.org",
             "https://relay.example.org/path", "https://-relay.example.org", "https://relay.example.org:08443", "https://relay.example.org:65536",
             "https://relay.123", "https://relay.example.org?x", "https://relay.example.org#x", "https://relay-.example.org", " https://relay.example.org",
+            // A host of 254 characters: over DNS's 253.
+            "https://" + ("a".repeat(63) + ".").repeat(3) + "b".repeat(62),
         )
         val cases = badCodes.map { coded("p1", code = it) } + badRelays.map { coded("p1", r = it) }
         for (answer in cases) {
@@ -352,6 +366,129 @@ class PairingCodeFormTest {
     }
 
     /** A screen opened from a feed item (claim) starts with the code, after another screen left on the link or while it is still held. */
+    /**
+     * (GC #22582) Show a link instead superseded while its reject is out (the screen left and another opened, the screen left,
+     * a lock): it asks for nothing after the reject, neither a link nor a code that would cancel the new screen's.
+     */
+    @Test
+    fun aSupersededShowALinkAsksForNothing() = runTest {
+        for (way in listOf("leave and a new screen", "leave", "lock")) {
+            val ops = Ops(coded("p1"), coded("p2"), linked("p9"))
+            val m = manager(ops)
+            val screen = Any()
+            m.start(PairRole.AGENT, screen)
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            ops.holdReject = gate
+            val showing = backgroundScope.launch { m.showLink(screen) }
+            pump { ops.rejectEntered.isCompleted }
+            when (way) {
+                "leave and a new screen" -> {
+                    m.leave(screen)
+                    runCurrent()
+                    m.start(PairRole.AGENT, Any())
+                }
+                "leave" -> {
+                    m.leave(screen)
+                    runCurrent()
+                }
+                else -> m.clear()
+            }
+            gate.complete(Unit)
+            pump { showing.isCompleted }
+            val creates = ops.calls.filter { it.startsWith("create") }
+            val expected = if (way == "leave and a new screen") listOf("create:code", "create:code") else listOf("create:code")
+            assertEquals(way, expected, creates)
+            m.clear()
+        }
+    }
+
+    @Test
+    fun aLinkAnswerToTheReAskStillRejectsTheCodelessPairing() = runTest {
+        val ops = Ops(codeless("p1"), linked("p2"))
+        val m = manager(ops)
+        m.start(PairRole.AGENT, Any())
+        runCurrent()
+        assertEquals("p2", m.code().pairingId)
+        pump { "reject:p1" in ops.calls }
+    }
+
+    /** `claim_unavailable` to the re-ask goes to the link, the code-less pairing rejected before the link is asked for. */
+    @Test
+    fun claimUnavailableOnTheReAskGoesToTheLink() = runTest {
+        val ops = Ops(codeless("p1"), "claim_unavailable", linked("p3"))
+        val m = manager(ops)
+        m.start(PairRole.AGENT, Any())
+        runCurrent()
+        assertEquals("p3", m.code().pairingId)
+        assertTrue(ops.calls.toString(), ops.calls.indexOf("reject:p1") in 0 until ops.calls.indexOf("create:link"))
+    }
+
+    /** (§6.7.2 step 6 b) Every code-less pairing is rejected before the link is asked for. */
+    @Test
+    fun codelessPairingsAreRejectedBeforeTheLinkIsAskedFor() = runTest {
+        val ops = Ops(codeless("p1"), codeless("p2"), linked("p3"))
+        val m = manager(ops)
+        m.start(PairRole.AGENT, Any())
+        runCurrent()
+        val link = ops.calls.indexOf("create:link")
+        assertTrue(ops.calls.toString(), ops.calls.indexOf("reject:p1") in 0 until link && ops.calls.indexOf("reject:p2") in 0 until link)
+    }
+
+    /** A code answer with no readable `exp` is never shown: rejected, and the link is made. */
+    @Test
+    fun aCodeWithoutAReadableExpGoesToTheLink() = runTest {
+        for (exp in listOf(null, "soon")) {
+            val body = if (exp == null) obj("""{"pairing_id":"p1","code":"7K3QM9P2","r":"$builtIn"}""") else obj("""{"pairing_id":"p1","code":"7K3QM9P2","exp":"$exp","r":"$builtIn"}""")
+            val ops = Ops(body, linked("p2"))
+            val m = manager(ops)
+            m.start(PairRole.AGENT, Any())
+            runCurrent()
+            assertEquals("p2", m.code().pairingId)
+            assertTrue(ops.calls.indexOf("reject:p1") in 0 until ops.calls.indexOf("create:link"))
+            m.clear()
+        }
+    }
+
+    /** After each of the vault's fallbacks the form held is the link: New code on that screen makes a link. */
+    @Test
+    fun theFormAfterEachFallbackIsTheLink() = runTest {
+        // Each case's answers are made at its own start (the clock moves on between cases).
+        for ((name, first) in listOf<Pair<String, () -> List<Any>>>(
+            "claim_unavailable" to { listOf("claim_unavailable", linked("p1")) },
+            "code-less twice" to { listOf(codeless("p0"), codeless("p00"), linked("p1")) },
+            "an unreadable code" to { listOf(coded("p0", code = "0000OOOO"), linked("p1")) },
+            "a link answer" to { listOf(linked("p1")) },
+        )) {
+            val ops = Ops(*first().toTypedArray())
+            val m = manager(ops)
+            val screen = Any()
+            m.start(PairRole.AGENT, screen)
+            runCurrent()
+            assertEquals(name, "p1", m.code().pairingId)
+            expire()
+            ops.queue.addLast(linked("p2")) // made now: not expired
+            m.start(PairRole.AGENT, screen)
+            assertEquals(name, "p2", m.code().pairingId)
+            assertEquals(name, "create:link", ops.calls.last { it.startsWith("create") })
+            m.clear()
+        }
+    }
+
+    /** A new screen starts with the code even when the one before it never left (its leave not called). */
+    @Test
+    fun aNewScreenStartsWithTheCodeWithoutALeaveBeforeIt() = runTest {
+        val ops = Ops(coded("p1"), linked("p2"), coded("p3"))
+        val m = manager(ops)
+        val first = Any()
+        m.start(PairRole.AGENT, first)
+        m.showLink(first)
+        runCurrent()
+        expire()
+        m.start(PairRole.AGENT, Any())
+        assertEquals("p3", m.code().pairingId)
+        assertEquals("create:code", ops.calls.last { it.startsWith("create") })
+    }
+
     @Test
     fun aClaimingScreenStartsWithTheCode() = runTest {
         for (left in listOf(true, false)) {

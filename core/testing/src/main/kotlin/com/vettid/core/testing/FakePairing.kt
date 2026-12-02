@@ -24,7 +24,7 @@ class FakePairing : PairingRepository {
         calls += "link"
     }
 
-        /** The pairing id the last approval was bound to. */
+    /** The pairing id the last approval was bound to. */
     var approvedId: String? = null
 
     override fun claim(owner: Any) {

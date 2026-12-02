@@ -253,8 +253,8 @@ class PairingManager(
 ) : PairingRepository {
     /**
      * (0.1.143, 0.1.147) The form the next pairing is asked for: the code, until the link was asked for (Show a link instead,
-     * or the vault's fallback); back to the code only when the screen is left ([cancel]) or a new screen takes the pairing.
-     * Under [lock].
+     * or the vault's fallback); back to the code only when the screen is left ([cancel]), a new screen takes the pairing
+     * ([begin], [claim]), or at a lock ([clear]: the lead's ruling, GC #22582). Under [lock].
      */
     private var form = PairForm.CODE
 
@@ -335,6 +335,8 @@ class PairingManager(
     fun clear() {
         synchronized(lock) {
             generation++
+            // A lock: the next screen starts with the code, even one still open behind the lock (fail-safe, one tap; the
+            // lead's ruling, GC #22582, the ANDROID-PLAN 0.1.147 erratum).
             form = PairForm.CODE
             timer?.cancel()
             timer = null
@@ -481,7 +483,8 @@ class PairingManager(
             flow.value = PairingState(PairingStage.Creating, busy = true)
         }
         // "Show a link instead" (0.1.143): the code is rejected first, then the link is asked for; any other replaced pairing in
-        // the background.
+        // the background. Best effort, as every reject here: one that fails (the vault ends the code itself within its
+        // minutes) does not stop the link.
         replaced?.let { id -> if (toLink) withContext(NonCancellable) { sendReject(id) } else scope.launch { sendReject(id) } }
         // Once sent, the answer is applied (or rejected) whatever became of the caller: a cancelled screen must neither strand
         // the pairing in Creating nor leave an unwanted code at the vault.
@@ -514,13 +517,18 @@ class PairingManager(
      * vault before 0.94.0) or `claim_unavailable` goes to the link at once, as does a code answer that does not read (its
      * pairing rejected). A code-less answer (the vault's cached copy, step 6) is asked again once with a new request; still
      * code-less, or a `limit` on that re-ask, the link is made. Every code-less pairing is rejected, however the re-ask ends.
-     * (When the re-ask brings a code, the code-less pairing is not: the new one replaced it.) From the link on, the form held
-     * is the link ([form]). A start superseded meanwhile (a new start, a leave, a lock) asks
-     * nothing more: a second code request would cancel the code another start shows (one live code per vault).
+     * (When the re-ask brings a code, the code-less pairing is not: the new one replaced it.) The code-less pairings are rejected
+     * before the link is asked for (§6.7.2 step 6 b), each best effort as every reject here: one that fails does not stop the
+     * link. From the link on, the form held is the link ([form]). A start superseded meanwhile (a new start, a leave, a lock)
+     * asks nothing more: a second code request would cancel the code another start shows (one live code per vault, and five
+     * codes an hour). The checks are made under the lock just before each request; a start superseded between a check and its
+     * request (the request is already out) is caught by its answer, which [begin] drops and rejects.
      */
     @Suppress("ReturnCount")
     private suspend fun obtain(role: PairRole, gen: Int): PairingCode {
-        if (synchronized(lock) { form } == PairForm.LINK) return vaultGuard { read(ops().create(role), role) }
+        // The form and the generation under one lock: a start superseded (Show a link instead's own reject is awaited first)
+        // asks for nothing, whatever form the screen that superseded it reset.
+        if (heldForm(gen) == PairForm.LINK) return vaultGuard { read(ops().create(role), role) }
         val first = try {
             vaultGuard { ops().create(role, code = true) }
         } catch (e: VaultFailure) {
@@ -531,35 +539,54 @@ class PairingManager(
         try {
             coded(first, role, gen)?.let { return it }
             VaultJson.str(first, "pairing_id")?.takeIf { it.isNotEmpty() }?.let { codeless += it }
-            current(gen)
-            val again = try {
-                vaultGuard { ops().create(role, code = true) }
-            } catch (e: VaultFailure) {
-                if (e.code == CLAIM_UNAVAILABLE || e.code == LIMIT) return toLink(role, gen)
-                throw e
-            }
-            coded(again, role, gen)?.let {
-                // The re-ask's code: its new pairing replaced the code-less one at the vault (one live code), and is not
-                // rejected here, whatever its id.
-                if (it.short != null) codeless.clear()
-                return it
-            }
-            VaultJson.str(again, "pairing_id")?.takeIf { it.isNotEmpty() }?.let { codeless += it }
-            return toLink(role, gen)
+            return reAsk(role, gen, codeless)
         } finally {
+            // What is left (a failure on the way): rejected in the background.
             codeless.forEach { id -> scope.launch { sendReject(id) } }
         }
     }
 
-    /** Throws when the start [gen] was superseded: nothing more is asked for it. */
-    private fun current(gen: Int) {
-        if (synchronized(lock) { gen != generation }) throw VaultFailure(FailureKind.OTHER, "superseded")
+    /** The form held for the start [gen]; throws when it was superseded (nothing more is asked for it). Under [lock]. */
+    private fun heldForm(gen: Int): PairForm =
+        synchronized(lock) { if (gen != generation) null else form } ?: throw VaultFailure(FailureKind.OTHER, SUPERSEDED)
+
+    /**
+     * §6.7.2 step 6: a code-less answer is asked again once, with a new request. [codeless] holds the code-less pairings; those
+     * still in it when this ends are the caller's to reject.
+     */
+    @Suppress("ReturnCount") // each end of the re-ask: a code, the link
+    private suspend fun reAsk(role: PairRole, gen: Int, codeless: MutableList<String>): PairingCode {
+        current(gen)
+        val again = try {
+            vaultGuard { ops().create(role, code = true) }
+        } catch (e: VaultFailure) {
+            if (e.code == CLAIM_UNAVAILABLE || e.code == LIMIT) return toLink(role, gen, codeless)
+            throw e
+        }
+        coded(again, role, gen)?.let {
+            // The re-ask's code: its new pairing replaced the code-less one at the vault (one live code), and is not rejected
+            // here, whatever its id.
+            if (it.short != null) codeless.clear()
+            return it
+        }
+        VaultJson.str(again, "pairing_id")?.takeIf { it.isNotEmpty() }?.let { codeless += it }
+        return toLink(role, gen, codeless)
     }
 
-    /** From here on the link (0.1.147): only for the start still current. */
-    private suspend fun toLink(role: PairRole, gen: Int): PairingCode {
+    /** Throws when the start [gen] was superseded: nothing more is asked for it. */
+    private fun current(gen: Int) {
+        if (synchronized(lock) { gen != generation }) throw VaultFailure(FailureKind.OTHER, SUPERSEDED)
+    }
+
+    /**
+     * From here on the link (0.1.147): only for the start still current. The pairings in [rejectFirst] are rejected before the
+     * link is asked for (§6.7.2 step 6 b), and taken out of the list (so they are not sent again).
+     */
+    private suspend fun toLink(role: PairRole, gen: Int, rejectFirst: MutableList<String> = mutableListOf()): PairingCode {
+        rejectFirst.forEach { sendReject(it) }
+        rejectFirst.clear()
         synchronized(lock) {
-            if (gen != generation) throw VaultFailure(FailureKind.OTHER, "superseded")
+            if (gen != generation) throw VaultFailure(FailureKind.OTHER, SUPERSEDED)
             form = PairForm.LINK
         }
         return vaultGuard { read(ops().create(role), role) }
@@ -576,23 +603,21 @@ class PairingManager(
             read(body, role)
         }
         VaultJson.str(body, "code") == null -> null
-        else -> readShort(body) ?: toLink(role, gen)
+        else -> readShort(body) ?: toLink(role, gen, listOfNotNull(VaultJson.str(body, "pairing_id")).toMutableList())
     }
 
     /**
      * A code answer `{pairing_id, code, exp, r}`: [code] exactly 8 symbols of the §6.7.2 alphabet and `r` a canonical relay
-     * (`https://`, a lower-case DNS host, `:port` only when not 443); else null, and it is never shown (rejected by its id).
-     * The relay is shown when it is not the app's built-in one.
+     * (`https://`, a lower-case DNS host, `:port` only when not 443) and a readable `exp`; else null, and it is never shown
+     * (the caller rejects it and makes the link). The relay is shown when it is not the app's built-in one.
      */
     private fun readShort(body: JsonObject): PairingCode? {
         val id = VaultJson.str(body, "pairing_id")?.takeIf { it.isNotEmpty() } ?: throw VaultFailure(FailureKind.OTHER, "unreadable_result")
         val code = VaultJson.str(body, "code")?.takeIf { CODE.matches(it) }
         val r = VaultJson.str(body, "r")?.takeIf { canonicalRelay(it) }
-        if (code == null || r == null) {
-            scope.launch { sendReject(id) }
-            return null
-        }
-        val exp = listOfNotNull(ApprovalParser.instant(VaultJson.str(body, "exp")), now().plus(CODE_MAX)).min()
+        val vaultExp = ApprovalParser.instant(VaultJson.str(body, "exp"))
+        if (code == null || r == null || vaultExp == null) return null
+        val exp = minOf(vaultExp, now().plus(CODE_MAX))
         val relay = r.takeIf { it != builtInRelay() }?.removePrefix("https://")
         return PairingCode(id, link = null, exp = exp, short = code, relay = relay)
     }
@@ -920,6 +945,7 @@ class PairingManager(
             return host.length <= MAX_HOST && (port == null || port in 1..MAX_PORT && port != HTTPS_PORT)
         }
         const val CLAIM_UNAVAILABLE = "claim_unavailable"
+        const val SUPERSEDED = "superseded"
         const val LIMIT = "limit"
 
         /** The six digits, from "123456" or "123 456"; null for anything else. */

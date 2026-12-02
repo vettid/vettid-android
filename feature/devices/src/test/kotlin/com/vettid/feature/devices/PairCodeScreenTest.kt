@@ -18,6 +18,7 @@ import com.vettid.core.data.devices.PairingCode
 import com.vettid.core.data.devices.PairingStage
 import com.vettid.core.data.devices.PairingState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +106,18 @@ class PairCodeScreenTest {
         stage.value = PairingStage.Code(PairingCode("p2", link, exp))
         rule.waitForIdle()
         assertEquals(null, cm.primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
+    /** The whole pairing flow keeps the window out of screenshots and the recent-apps preview (`FLAG_SECURE`). */
+    @Test
+    fun theCodeScreenIsSecure() {
+        lateinit var activity: android.app.Activity
+        rule.setContent {
+            activity = androidx.activity.compose.LocalActivity.current!!
+            PairScreen(PairUiState(PairingState(PairingStage.Code(short()))), PairActions(), now = { now })
+        }
+        rule.waitForIdle()
+        assertTrue(activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
     }
 
     @Test
