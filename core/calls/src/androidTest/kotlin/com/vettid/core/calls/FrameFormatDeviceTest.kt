@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vettid.core.crypto.Bytes
 import com.vettid.core.crypto.call.CallFrames
+import com.vettid.core.crypto.call.CallMedia
 import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.crypto.kdf.Hkdf
@@ -279,6 +280,83 @@ class FrameFormatDeviceTest {
         }
     }
 
+    /**
+     * (The lead's ruling GC #21848, 1; GC #21889 item 7, N2) Video dropped, then this side's add offered and rolled back
+     * before the other side saw it: the next offer has the call's one video m-line (rejected), never a second, and the
+     * other side takes it.
+     */
+    @Test
+    fun aRolledBackAddLeavesOneVideoSection() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, _ ->
+            val (a, b) = c.engines
+            runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
+                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
+                a.createUpdateOffer(iceRestart = false, video = true) // the add, never seen by the other side
+                a.rollbackUpdate()
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                assertEquals("one video m-line: $next", 1, Regex("(?m)^m=video ").findAll(next).count())
+                CallMedia.requireSections(next, CallWire.MEDIA_AUDIO, videoExisted = true)
+                val answer = b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
+            }
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("a rolled-back add: the next offer kept one video m-line")
+        }
+    }
+
+    /**
+     * (GC #21941 nit) A voice call's first add, rolled back before the other side saw it: the next offer has no video
+     * m-line at all, and the other side takes it.
+     */
+    @Test
+    fun aFirstAddRolledBackLeavesNoVideoSection() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys, voice = true) { c, _ ->
+            val (a, b) = c.engines
+            runBlocking {
+                a.createUpdateOffer(iceRestart = false, video = true)
+                a.rollbackUpdate()
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                assertEquals("no video m-line: $next", 0, Regex("(?m)^m=video ").findAll(next).count())
+                val answer = b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
+            }
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("a first add rolled back: the next offer had no video m-line")
+        }
+    }
+
+    /**
+     * (The lead's ruling GC #21959) Video dropped on both sides, then A re-adds (a new mid in the recycled m-line), B
+     * prepares and commits it, and A rolls back: A's next offer no longer matches what B has, and B refuses it. The
+     * machine ends such a call as an ordinary failure; this shows the stack's side of it.
+     */
+    @Test
+    fun aReAddUndoneAfterTheOtherSideAppliedItIsRefused() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, _ ->
+            val (a, b) = c.engines
+            val refused = runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
+                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
+                val add = a.createUpdateOffer(iceRestart = false, video = true)
+                b.prepareUpdateAnswer(add, CallWire.MEDIA_VIDEO, acceptVideo = true)
+                b.commitUpdateAnswer() // the other side applied the re-add
+                a.rollbackUpdate() // its answer was not used here
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                runCatching { b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false) }.exceptionOrNull()
+            }
+            report("a re-add undone after the other side applied it: the next offer ${if (refused != null) "refused (${refused.javaClass.simpleName})" else "taken"}")
+            assertNotNull("the other side refuses the drifted offer", refused)
+        }
+    }
+
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 
@@ -286,6 +364,8 @@ class FrameFormatDeviceTest {
     private fun videoCall(
         keys: VideoKeys,
         calleeVideo: Pair<ByteArray, ByteArray> = keys.calleeVideo to keys.callerVideo,
+        /** A voice call between two video-capable engines (no video section yet). */
+        voice: Boolean = false,
         verify: (Call, Int) -> Unit,
     ) = runBlocking {
         val relay = Relay(null)
@@ -300,13 +380,14 @@ class FrameFormatDeviceTest {
             launch(Dispatchers.IO) { b.events.collect { c.eventsB += it } },
         )
         try {
-            val offer = a.createOffer(s1, video = true)
+            val offer = a.createOffer(s1, video = !voice)
+            val media = if (voice) CallWire.MEDIA_AUDIO else CallWire.MEDIA_VIDEO
             val opusType = Regex("""a=rtpmap:(\d+) opus""", RegexOption.IGNORE_CASE).find(offer)!!.groupValues[1].toInt()
             a.startGathering(emptyList())
-            val answer = b.acceptOffer(offer, emptyList(), s1, CallWire.MEDIA_VIDEO, acceptVideo = true)
+            val answer = b.acceptOffer(offer, emptyList(), s1, media, acceptVideo = !voice)
             b.setKeys(s1, keys.callee.copyOf(), keys.caller.copyOf(), calleeVideo.first.copyOf(), calleeVideo.second.copyOf())
             a.setKeys(s1, keys.caller.copyOf(), keys.callee.copyOf(), keys.callerVideo.copyOf(), keys.calleeVideo.copyOf())
-            a.acceptAnswer(answer, CallWire.MEDIA_VIDEO)
+            a.acceptAnswer(answer, media)
             fun forB() = c.eventsA.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.caller(it.candidate) }
             fun forA() = c.eventsB.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.callee(it.candidate) }
             withTimeoutOrNull(EVENT_WAIT_MS) { while (forB() == null || forA() == null) delay(POLL_MS) }

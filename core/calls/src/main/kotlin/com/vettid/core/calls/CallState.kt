@@ -113,6 +113,10 @@ sealed interface CallState {
          * until its receiver first decrypts a frame, whatever [muted] says. The screen shows the wait.
          */
         val microphoneHeld: Boolean = false,
+        /** (C4) The call carries video now (both ways: no one-way video in C4). */
+        val video: Boolean = false,
+        /** (C4) The other side asks to add video: the member chooses ([CallMachine.answerVideoOffer]); the camera waits. */
+        val videoAsked: Boolean = false,
     ) : CallState
 
     /** The last call, until it is dismissed or another begins. */
@@ -135,6 +139,11 @@ data class CallDiagnostics(
     /** From the answer (tapped here, or received) to the first media. */
     val answerToMediaMs: Long? = null,
     val media: MediaDiagnostics? = null,
+    /**
+     * (C4, the lead's ruling GC #21848) The call ended because the other side applied a video add this device had rolled
+     * back: the two sides' m-lines differ and no offer can reconcile them. Recorded, never shown as a security failure.
+     */
+    val endedForAnUndoneAdd: Boolean = false,
 )
 
 /**
@@ -165,6 +174,10 @@ data class CallTimings(
      * after the last change (chosen; not in the spec).
      */
     val networkSettle: Duration = Duration.ofSeconds(2),
+    /** (C4, VAULT-MESSAGING 0.98.0 "Nonce uniqueness of video") Every call ends this long after its answer. */
+    val maxCall: Duration = Duration.ofHours(12),
+    /** (C4, the lead's note GC #21537) A second inbound video stream this long ends the call (a re-added sender's overlap). */
+    val videoStreamWindow: Duration = Duration.ofSeconds(3),
     /** (C4) An update offer refused `busy` (the other side's offer won at its vault) is sent again this long after. */
     val updateBusyRetry: Duration = Duration.ofSeconds(30),
     /** The caller rings for the offer's lifetime, kept within these bounds whatever the two clocks say. */

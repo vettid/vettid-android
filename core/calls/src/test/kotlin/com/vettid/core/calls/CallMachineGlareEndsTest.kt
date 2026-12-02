@@ -306,7 +306,7 @@ class CallMachineGlareEndsTest {
         val m = machine()
         m.call("conn-1")
         runCurrent()
-        val keys = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        val keys = fourKeys(MediaSuite.AES_128_GCM, 5, 6)
         signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys))
         signalling.deliver(SignalEvent.Ice(CALL_ID, listOf(candidate(9))))
         runCurrent()

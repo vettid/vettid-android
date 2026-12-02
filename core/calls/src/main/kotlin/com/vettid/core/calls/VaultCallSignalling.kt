@@ -169,6 +169,7 @@ internal class VaultCallSignalling(
         }
         return SignalEvent.Offer(
             call.callId, call.connectionId, call.sdp, call.exp, call.ringFor, call.ice.servers, call.negotiated.chosen, call.formTwo,
+            call.media,
         )
     }
 
@@ -186,7 +187,7 @@ internal class VaultCallSignalling(
         return try {
             val accepted = gateway.accept(call, e.message, identity(call.connectionId))
             accepted.updates?.let { u -> synchronized(lock) { keepUpdatable(u, call.connectionId) } }
-            SignalEvent.Answer(accepted.callId, accepted.sdp, handOver(accepted.keys))
+            SignalEvent.Answer(accepted.callId, accepted.sdp, handOver(accepted.keys), formTwo = accepted.updates != null)
         } catch (x: CancellationException) {
             throw x
         } catch (@Suppress("TooGenericExceptionCaught") x: Exception) {
@@ -217,19 +218,54 @@ internal class VaultCallSignalling(
     }
 
     private fun updatableCall(callId: String): CallUpdates =
-        synchronized(lock) { updatable[callId]?.first } ?: throw CallSecurityException("this call cannot be updated")
+        synchronized(lock) { updatable[callId]?.first } ?: throw CallNotUpdatableException(callId)
 
-    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
-        gateway.updateOffer(updatableCall(callId), seq, media, sdp)
+    /**
+     * (GC #21941 item 3) This device's own SDP against its media, checked here before anything goes: a failure is not
+     * secure. The gateway's own refusals (a malformed vault reply, the SDP's size) stay ordinary failures.
+     */
+    private fun ownUpdateSdp(sdp: String, media: String) {
+        try {
+            com.vettid.core.crypto.call.CallMedia.requireSections(sdp, media, videoExisted = null)
+        } catch (e: com.vettid.core.crypto.CryptoException) {
+            throw CallSecurityException("call.update sdp", e)
+        }
+    }
 
-    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) =
-        gateway.updateAnswer(updatableCall(callId), seq, media, sdp, window)
+    override suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow {
+        val u = updatableCall(callId)
+        ownUpdateSdp(sdp, media)
+        return gateway.updateOffer(u, seq, media, sdp)
+    }
+
+    override suspend fun updateAnswer(callId: String, seq: Int, media: String, sdp: String, window: java.time.Duration) {
+        val u = updatableCall(callId)
+        ownUpdateSdp(sdp, media)
+        gateway.updateAnswer(u, seq, media, sdp, window)
+    }
+
+    /** Tests: the copies a failed hand-over made, after it wiped them. */
+    internal var handOverFailedForTest: (List<ByteArray>) -> Unit = {}
 
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
-    private fun handOver(keys: CallKeys): MediaKeys = try {
-        MediaKeys(keys.suite, keys.send(), keys.receive())
-    } finally {
-        keys.destroy()
+    private fun handOver(keys: CallKeys): MediaKeys {
+        // The copies made so far are wiped if the hand-over fails (GC #21848 item 6).
+        val made = mutableListOf<ByteArray>()
+        try {
+            val send = keys.send().also { made += it }
+            val receive = keys.receive().also { made += it }
+            // Every call has its four keys (CallKeys.derive): none missing is handed over, fail closed.
+            val sendVideo = keys.sendVideo()?.also { made += it }
+            val receiveVideo = keys.receiveVideo()?.also { made += it }
+            if (sendVideo == null || receiveVideo == null) throw CallSecurityException("no video keys")
+            return MediaKeys(keys.suite, send, receive, sendVideo, receiveVideo)
+        } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
+            made.forEach { it.fill(0) }
+            handOverFailedForTest(made)
+            throw e
+        } finally {
+            keys.destroy()
+        }
     }
 
     /** The vault ended [callId]: its key goes, and if no call here has that id while a start is out, it is remembered. */

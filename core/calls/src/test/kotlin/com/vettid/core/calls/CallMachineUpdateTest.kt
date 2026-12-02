@@ -23,6 +23,7 @@ import java.time.Duration
  * network, one open offer at a time, the caller winning a glare, `busy` and a stale `seq`, the offerer's rollback at
  * its window's end, and the answerer setting its answer only after its vault's `{}`.
  */
+@Suppress("LargeClass") // One class: every test shares the fakes and the helpers below.
 @OptIn(ExperimentalCoroutinesApi::class)
 class CallMachineUpdateTest {
     private val signalling = FakeSignalling()
@@ -33,14 +34,14 @@ class CallMachineUpdateTest {
         timings,
     )
 
-    private fun keys() = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+    private fun keys() = fourKeys(MediaSuite.AES_128_GCM, 5, 6)
 
     /** An outgoing form 2 call, active. */
     private fun TestScope.callerActive(m: CallMachine, formTwo: Boolean = true): FakeEngine {
         signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), formTwo) }
         m.call("conn-1")
         runCurrent()
-        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys()))
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = formTwo))
         runCurrent()
         val engine = engines.last
         engine.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
@@ -397,7 +398,10 @@ class CallMachineUpdateTest {
         val engine = callerActive(m)
         val gate = kotlinx.coroutines.channels.Channel<Unit>(1)
         signalling.updateGate = gate
-        signalling.updateOfferResult = { throw VaultOpException("call.update", "busy") }
+        signalling.updateOfferResult = { seq ->
+            if (seq == 1) throw VaultOpException("call.update", "busy")
+            UpdateWindow(T0.plusSeconds(30), T0)
+        }
         m.networkChanged()
         advanceTimeBy(2_001)
         // The callee's offer comes while the caller's own is out: set aside.
@@ -410,17 +414,14 @@ class CallMachineUpdateTest {
         // The caller's own is refused busy (the callee's was first at the vault): the callee's is answered before
         // anything new is offered, and the rollback runs before the answer is made.
         gate.trySend(Unit)
+        signalling.updateGate = null
         runCurrent()
         assertEquals("updateAnswer(1, audio)", updatesSent()[1])
         val rollback = engine.calls.indexOf("rollbackUpdate")
         assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
         assertTrue(engine.calls.contains("commitUpdateAnswer"))
-        // Then the owed change, above both, once the 30 s after busy are over.
-        signalling.updateGate = null
-        signalling.updateOfferResult = { UpdateWindow(T0.plusSeconds(30), T0) }
-        advanceTimeBy(29_999)
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)"), updatesSent())
-        advanceTimeBy(2)
+        // Then the owed change, above both: at once, since the other side's offer has been handled (GC #21468), not at the
+        // end of the 30 s.
         assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
@@ -433,17 +434,19 @@ class CallMachineUpdateTest {
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
         runCurrent()
         assertTrue(engine.calls.contains("rollbackUpdate"))
-        assertEquals(listOf("updateOffer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+        // (C4) An engine without video answers the video offer audio (its section rejected), then its owed change goes.
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
     }
 
     @Test
-    fun videoIsNotTakenUpBeforeTheMediaPart() = runTest {
+    fun anEngineWithoutVideoAnswersVideoAudio() = runTest {
         val m = machine()
         val engine = calleeActive(m)
         signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
         runCurrent()
-        assertEquals(emptyList<String>(), updatesSent())
-        assertFalse(engine.calls.contains("prepareUpdateAnswer"))
+        // ("Media in an update") No video here: answered audio, its section rejected; nothing is asked of the member.
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        assertTrue(engine.calls.contains("prepareUpdateAnswer"))
 
         // A video answer to this device's audio offer is not used.
         m.networkChanged()
@@ -468,7 +471,8 @@ class CallMachineUpdateTest {
         runCurrent()
         val rollback = engine.calls.indexOf("rollbackUpdate")
         assertTrue(rollback >= 0 && engine.calls.indexOf("prepareUpdateAnswer") > rollback)
-        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)"), updatesSent())
+        // Then its own change again, above both (GC #21354).
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
     }
 
     @Test
@@ -522,7 +526,7 @@ class CallMachineUpdateTest {
             signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
             m.call("conn-1")
             runCurrent()
-            signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys()))
+            signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
             runCurrent()
             engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
             runCurrent()
@@ -677,4 +681,345 @@ class CallMachineUpdateTest {
         runCurrent()
         assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
     }
+
+    /** (C4, the lead's note GC #21537) The engine gets all four keys in the one hand-over, four distinct keys, then wiped. */
+    @Test
+    fun theEngineGetsFourDistinctKeysAtOnce() = runTest {
+        val m = machine()
+        val handed = MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", handed))
+        runCurrent()
+        val e = engines.last
+        val four = listOf(e.sendKey!!, e.receiveKey!!, e.sendVideoKey!!, e.receiveVideoKey!!)
+        assertEquals(4, four.map { it.toList() }.toSet().size)
+        assertEquals("one hand-over", 1, e.calls.count { it == "setKeys" })
+        val wiped = listOf(handed.send, handed.receive, handed.sendVideo!!, handed.receiveVideo!!).all { k -> k.all { it == 0.toByte() } }
+        assertTrue("wiped after", wiped)
+    }
+
+    /** (GC #21468) The machine's form 2 is the answer's: a call placed in form 2 and answered in form 1 is not updated. */
+    @Test
+    fun theFormIsTheAnswers() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = false))
+        runCurrent()
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** (GC #21468) An offer that comes while the call first connects is held and answered once it is active. */
+    @Test
+    fun anOfferWhileTheCallFirstConnectsIsAnsweredOnceActive() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertEquals("not while connecting", emptyList<String>(), updatesSent())
+        advanceTimeBy(5_000)
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        assertEquals("its window counted from receipt", Duration.ofSeconds(25), signalling.answerWindows.single())
+    }
+
+    /** (GC #21468) One whose window ended before the call was active is not answered. */
+    @Test
+    fun anEarlyOfferPastItsWindowIsNotAnswered() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        signalling.deliver(SignalEvent.Answer(CALL_ID, "v=0\r\ns=answer\r\n", keys(), formTwo = true))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, lasts = 5))
+        runCurrent()
+        advanceTimeBy(6_000)
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    // --- (GC #21354) the rules the pair found untested, and the mutants that survived ---
+
+    /** A refused offer's held candidates are dropped: a later candidate goes alone. */
+    @Test
+    fun aRefusedOffersCandidatesAreDroppedNotSentLater() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.ice.clear()
+        engine.emit(MediaEvent.LocalCandidate(candidate(8)))
+        advanceTimeBy(500)
+        g.trySend(Unit)
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(9)))
+        advanceTimeBy(1_000)
+        assertEquals(listOf(listOf(candidate(9))), signalling.ice)
+    }
+
+    /** A call that still rings is not updated on a change of network. */
+    @Test
+    fun aRingingCallIsNotUpdated() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1")
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(3_000)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** The answerer's accepted answer starts the 256 count again too. */
+    @Test
+    fun theAnswerersAcceptedAnswerStartsTheCountAgain() = runTest {
+        val m = machine(CallTimings(maxIceMessages = 2))
+        val engine = calleeActive(m)
+        signalling.ice.clear()
+        repeat(3) {
+            engine.emit(MediaEvent.LocalCandidate(candidate(40 + it)))
+            advanceTimeBy(2_000)
+        }
+        assertEquals(2, signalling.ice.size)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        engine.emit(MediaEvent.LocalCandidate(candidate(50)))
+        advanceTimeBy(2_000)
+        assertEquals(3, signalling.ice.size)
+    }
+
+    /** No offer of this device's own while it answers the other side's: it goes after. */
+    @Test
+    fun noOwnOfferWhileAnswering() = runTest {
+        val m = machine()
+        calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals(listOf("updateAnswer(1, audio)", "updateOffer(2, audio)"), updatesSent())
+    }
+
+    /** No offer while the other side's offer waits (set aside by the caller): it is owed. */
+    @Test
+    fun noOwnOfferWhileThePeersOfferWaits() = runTest {
+        val m = machine()
+        callerActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1)) // set aside
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(listOf("updateOffer(1, audio)"), updatesSent())
+    }
+
+    /** The callee's own offer not yet accepted by its vault is rolled back for the caller's, never set aside. */
+    @Test
+    fun theCalleesUnacceptedOfferIsRolledBackNotSetAside() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateGate = g
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        assertTrue(engine.calls.contains("rollbackUpdate"))
+        assertTrue("updateAnswer(1, audio)" in signalling.sent)
+    }
+
+    /** (GC #21354) The caller that rolls back its open offer for the other side's (in its grace) owes its own change. */
+    @Test
+    fun theCallerRolledBackInItsGraceSendsItsChangeAgain() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        advanceTimeBy(31_000)
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        assertEquals(listOf("updateOffer(1, audio)", "updateAnswer(2, audio)", "updateOffer(3, audio)"), updatesSent())
+    }
+
+    /** (GC #21354) The answer's window timer queued just before the vault's {}: stale, it clears nothing. */
+    @Test
+    fun aStaleAnswerWindowDoesNotUndoTheAnswer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        val commit = gate()
+        engine.commitGate = commit
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, lasts = 2))
+        runCurrent()
+        // The {} and the window's end at the same instant: the {} is handled first, the window's message is stale.
+        g.trySend(Unit)
+        advanceTimeBy(2_001)
+        engine.onCommitUpdateAnswer = { throw IllegalStateException("setLocalDescription") }
+        commit.trySend(Unit)
+        runCurrent()
+        // The commit failed after the {}: a restoring offer follows (the answer was not undone by the stale window).
+        assertEquals("updateOffer(2, audio)", updatesSent().last())
+    }
+
+    /** (GC #21795 item 2) A restart refused busy, then on a stale seq, is resent as a restart each time, until one applies. */
+    @Test
+    fun aResentRestartIsARestart() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        var attempt = 0
+        signalling.updateOfferResult = {
+            when (attempt++) {
+                0 -> throw VaultOpException("call.update", "busy")
+                1 -> throw VaultOpException("call.update", "bad_request", "", buildJsonObject { put("highest", 3) })
+                else -> UpdateWindow(T0.plusSeconds(30), T0)
+            }
+        }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        advanceTimeBy(30_001)
+        advanceTimeBy(30_001)
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals("sent ${updatesSent()}", 3, offers.size)
+        assertTrue("every resend a restart: $offers", offers.all { it == "updateOffer(restart=true)" })
+        // Answered and applied: the restart is done, and a later change is no restart.
+        val seq = updatesSent().last().substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq))
+        runCurrent()
+        engine.videoCapable = true // a change of the member's: an offer that is no restart
+        m.setVideo(true)
+        runCurrent()
+        assertEquals("updateOffer(restart=false)", engine.calls.last { it.startsWith("updateOffer(restart=") })
+    }
+
+    /**
+     * (GC #21795 item 5, T03) The window's message queued just behind the vault's {} that cancelled it (the order a real
+     * dispatcher can make): stale, it does not undo the committed answer.
+     */
+    @Test
+    fun aWindowMessageQueuedAfterItsCancelIsStale() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        val gen = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW")) { "no window while the answer is out" }
+        g.trySend(Unit) // the vault's {}
+        runCurrent()
+        assertEquals("the {} cancelled the window", null, m.timerGenForTest("UPDATE_ANSWER_WINDOW"))
+        m.queueTimerForTest("UPDATE_ANSWER_WINDOW", gen)
+        runCurrent()
+        assertFalse("the committed answer was undone", engine.calls.contains("rollbackUpdate"))
+        assertEquals(listOf("updateAnswer(1, audio)"), updatesSent())
+    }
+
+    /** (GC #21795 item 5, Opus F6) An earlier window's message cannot expire a newer answer under way. */
+    @Test
+    fun anEarlierWindowCannotExpireANewerAnswer() = runTest {
+        val m = machine()
+        val engine = calleeActive(m)
+        val g1 = gate()
+        signalling.updateAnswerGate = g1
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1))
+        runCurrent()
+        val first = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW"))
+        g1.trySend(Unit)
+        runCurrent()
+        val g = gate()
+        signalling.updateAnswerGate = g
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 2))
+        runCurrent()
+        val second = checkNotNull(m.timerGenForTest("UPDATE_ANSWER_WINDOW")) { "the newer answer's window" }
+        assertTrue(second != first)
+        m.queueTimerForTest("UPDATE_ANSWER_WINDOW", first)
+        runCurrent()
+        assertFalse("a newer answer expired by an earlier window", engine.calls.contains("rollbackUpdate"))
+        g.trySend(Unit)
+        runCurrent()
+        assertEquals("updateAnswer(2, audio)", updatesSent().last())
+        assertFalse(engine.calls.contains("rollbackUpdate"))
+    }
+
+    // --- (GC #21848 items 4 and 5) ---
+
+    /** A second change of network while the first restart's offer is open: that offer's answer does not end the restart. */
+    @Test
+    fun aSecondNetworkChangeDuringARestartStillRestarts() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        m.networkChanged() // the restart's offer (seq 1) is still open
+        advanceTimeBy(2_001)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1))
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals(listOf("updateOffer(restart=true)", "updateOffer(restart=true)"), offers)
+    }
+
+    /** An own offer that was no restart, answered and applied, leaves a restart owed meanwhile owed. */
+    @Test
+    fun anAppliedNonRestartOfferLeavesTheRestartOwed() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.videoCapable = true
+        m.setVideo(true) // the member's change: no restart
+        runCurrent()
+        m.networkChanged()
+        advanceTimeBy(2_001) // owed, waiting for the open offer
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        val offers = engine.calls.filter { it.startsWith("updateOffer(restart=") }
+        assertEquals(listOf("updateOffer(restart=false)", "updateOffer(restart=true)"), offers)
+    }
+
+    /** This device's own offer breaking the SSRC or Sections rule ends the call as not encrypted, never retried. */
+    @Test
+    fun anOwnOfferBreakingTheRulesEndsTheCall() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onCreateUpdateOffer = { throw MediaNotEncryptedException("a video sender reuses an SSRC") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+        assertEquals(emptyList<String>(), updatesSent())
+    }
+
+    /** The signalling refusing this device's own offer as not secure (its SDP against its media) ends the call too. */
+    @Test
+    fun anOwnOfferRefusedAsNotSecureEndsTheCall() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw CallSecurityException("call: sdp") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+    }
 }
+

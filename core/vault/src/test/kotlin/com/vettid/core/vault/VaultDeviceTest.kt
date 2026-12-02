@@ -10353,6 +10353,13 @@ class VaultDeviceTest {
             assertTrue("not its vault", !u.peerDeviceIk.contentEquals(peer.vault.publicKey))
             assertTrue(u.peerIk.contentEquals(peer.vault.publicKey))
 
+            // (GC #21354) This device's own SDP is checked before anything is signed: a video update with no video section
+            // is refused, and nothing is deposited.
+            assertThrows(CallMessageException::class.java) {
+                runBlocking { api.callUpdateOffer(u, 1, "video", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
+            }
+            assertEquals("nothing deposited", null, deposits.poll(300, TimeUnit.MILLISECONDS))
+
             // This device's offer.
             val offering = async(Dispatchers.IO) { api.callUpdateOffer(u, 1, "audio", sdp, emptyList(), java.time.Duration.ofSeconds(10)) }
             val up = v.open(nextDeposit().second)
@@ -10429,8 +10436,8 @@ class VaultDeviceTest {
 
     /**
      * (C4, the pair on #473) The vault client ties a call's SDP to its signed `media`: a `call.start` whose SDP does not
-     * carry its media is refused before anything is signed or sent; a `call.offer` likewise before it rings; and a video
-     * offer is not rung until the call machine takes video up (C4 part 3 (ii)).
+     * carry its media is refused before anything is signed or sent; a `call.offer` likewise before it rings; a well-formed
+     * video offer rings, as a video call; and this device's own answer and update are tied the same way.
      */
     @OptIn(MadeByCallApi::class)
     @Test
@@ -10457,10 +10464,13 @@ class VaultDeviceTest {
             val mismatched = d.awaitEvent("call.offer")
             val e1 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(mismatched, peer.pinned) } }
             assertEquals("an open video section under media audio", "call: sdp", e1.message)
+            // A video call rings (C4 part 3 (ii)); video over an audio SDP is refused by the tie alone.
             d.handle(v.seal("call.offer", v.signedOffer(peer, "video", sdp + videoSection)))
-            val video = d.awaitEvent("call.offer")
-            val e2 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(video, peer.pinned) } }
-            assertEquals("not rung before part 3 (ii)", "call: video calls come with C4 part 3 (ii)", e2.message)
+            assertEquals("rung as a video call", "video", api.callIncoming(d.awaitEvent("call.offer"), peer.pinned).media)
+            d.handle(v.seal("call.offer", v.signedOffer(peer, "video", sdp)))
+            val noVideo = d.awaitEvent("call.offer")
+            val e2 = assertThrows(CallMessageException::class.java) { runBlocking { api.callIncoming(noVideo, peer.pinned) } }
+            assertEquals("video over an audio SDP", "call: sdp", e2.message)
             // This device's own answer (GC #21779): one whose SDP does not match the call's media is refused, nothing deposited.
             val e3 = assertThrows(CallMessageException::class.java) { runBlocking { api.callAnswer(call, sdp + videoSection) } }
             assertEquals("call: sdp", e3.message)

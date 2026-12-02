@@ -456,6 +456,12 @@ class CallsController(
      */
     fun networkChanged() = machine.networkChanged()
 
+    /**
+     * (C4, the lead's ruling GC #21334) The app went to the background or came back: a live call's camera stops in the
+     * background only (not for a system dialog, Control Center or the app switcher) and comes back with the member's choice.
+     */
+    fun appInBackground(background: Boolean) = machine.appInBackground(background)
+
     fun setMuted(muted: Boolean) {
         note("set mute=$muted")
         machine.setMuted(muted)

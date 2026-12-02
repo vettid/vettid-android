@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import java.time.Instant
 
 const val CALL_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T50"
+
+/** (C4) An open video section, as an SDP with video carries it. */
+const val VIDEO_SECTION = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendrecv\r\na=rtpmap:96 VP8/90000\r\n"
 const val GLARE_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T4Z"
 const val OTHER_ID = "01JB2Z6V9K3M4N5P6Q7R8S9T4Y"
 val T0: Instant = Instant.parse("2026-10-12T10:00:00Z")
@@ -71,6 +74,18 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         return "v=0\r\ns=answer\r\nm=audio 9 X 111\r\n"
     }
 
+    /** (C4) The video keys the engine was handed with audio's (copies), or null. */
+    var sendVideoKey: ByteArray? = null
+    var receiveVideoKey: ByteArray? = null
+
+    override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray, sendVideo: ByteArray, receiveVideo: ByteArray) {
+        sendVideoKey = sendVideo.copyOf()
+        receiveVideoKey = receiveVideo.copyOf()
+        sendVideo.fill(0)
+        receiveVideo.fill(0)
+        setKeys(suite, send, receive)
+    }
+
     override suspend fun setKeys(suite: MediaSuite, send: ByteArray, receive: ByteArray) {
         calls += "setKeys"
         if (suite != madeFor) {
@@ -104,12 +119,17 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     var streams = 1
 
+    /** (C4) The video streams the stack reports, by SSRC: packets received so far. */
+    val videoPackets = mutableMapOf<Long, Long>()
+
     /** The candidate pair the stack reports: relayed, direct, or none yet (null). */
     var relayed: Boolean? = null
 
     override suspend fun diagnostics(): MediaDiagnostics? = MediaDiagnostics(
         packetsSent = 1,
         inboundAudioStreams = streams,
+        inboundVideoStreams = videoPackets.size,
+        inboundVideoPackets = videoPackets.toMap(),
         local = relayed?.let { CandidateInfo(if (it) "relay" else "host", "udp", "wifi") },
         remote = relayed?.let { CandidateInfo("host", "udp", "") },
     )
@@ -127,8 +147,81 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
     /** What preparing an update answer does (throw: an offer that cannot be answered). */
     var onPrepareUpdateAnswer: () -> Unit = {}
 
+    // (C4) Video: off unless the test turns it on. What was asked of video is recorded apart from [calls].
+
+    /** Whether this engine has video. */
+    var videoCapable = false
+    override val video: Boolean get() = videoCapable
+
+    /** The video asked for, in order: "offer", "answer(accept)", "answer(decline)", "update(video)", "update(audio)". */
+    val videoCalls = mutableListOf<String>()
+
+    /** The member's camera, as last set. */
+    var cameraOn: Boolean? = null
+
+    override suspend fun createOffer(suite: MediaSuite, video: Boolean): String {
+        if (video) videoCalls += "offer"
+        val sdp = createOffer(suite)
+        return if (video) sdp + VIDEO_SECTION else sdp
+    }
+
+    override suspend fun acceptOffer(
+        sdp: String,
+        servers: List<CallWire.IceServer>,
+        suite: MediaSuite,
+        offerMedia: String,
+        acceptVideo: Boolean,
+    ): String {
+        if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        videoLive = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo
+        negotiatedVideo = videoLive
+        return acceptOffer(sdp, servers, suite)
+    }
+
+    override suspend fun acceptAnswer(sdp: String, offerMedia: String) {
+        videoLive = offerMedia == CallWire.MEDIA_VIDEO && sdp.contains("m=video 9")
+        negotiatedVideo = videoLive
+        acceptAnswer(sdp)
+    }
+
+    // (GC #21959) As the engine: an own update that makes a new video transceiver (this side's section not live) is an
+    // add; an answer is an add when the other side's video m-line is new to the call as last negotiated (an offer that
+    // reuses the section, a restart during a drop still pending here, is none).
+    private var videoLive = false
+    private var negotiatedVideo = false
+    private var preparedLive = false
+    override var updateAddsVideo = false
+
+    override suspend fun createUpdateOffer(iceRestart: Boolean, video: Boolean): String {
+        videoCalls += if (video) "update(video)" else "update(audio)"
+        updateAddsVideo = video && !videoLive
+        if (!video) videoLive = false // a drop stops the section at once
+        return createUpdateOffer(iceRestart)
+    }
+
+    override suspend fun acceptUpdateAnswer(sdp: String, media: String) {
+        acceptUpdateAnswer(sdp)
+        videoLive = media == CallWire.MEDIA_VIDEO
+        negotiatedVideo = videoLive
+    }
+
+    override suspend fun prepareUpdateAnswer(sdp: String, offerMedia: String, acceptVideo: Boolean): String {
+        if (offerMedia == CallWire.MEDIA_VIDEO) videoCalls += if (acceptVideo) "answer(accept)" else "answer(decline)"
+        updateAddsVideo = offerMedia == CallWire.MEDIA_VIDEO && !negotiatedVideo
+        preparedLive = offerMedia == CallWire.MEDIA_VIDEO && acceptVideo
+        return prepareUpdateAnswer(sdp)
+    }
+
+    override fun setCameraOn(on: Boolean) {
+        cameraOn = on
+    }
+
+    /** What making an own update offer does (throw: an offer that breaks a rule). */
+    var onCreateUpdateOffer: () -> Unit = {}
+
     override suspend fun createUpdateOffer(iceRestart: Boolean): String {
         calls += "updateOffer(restart=$iceRestart)"
+        onCreateUpdateOffer()
         return "v=0\r\ns=update\r\nm=audio 9 X 111\r\n"
     }
 
@@ -155,6 +248,8 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
         commitGate?.receive()
         calls += "commitUpdateAnswer"
         onCommitUpdateAnswer()
+        videoLive = preparedLive
+        negotiatedVideo = preparedLive
     }
 
     override suspend fun rollbackUpdate() {
@@ -210,7 +305,7 @@ open class FakeSignalling : CallSignalling {
     /** (C2) As if the vault were C2. */
     var c2 = false
     override val formTwo: Boolean get() = c2
-    var answerResult: () -> MediaKeys = { MediaKeys(MediaSuite.AES_128_GCM, ByteArray(32) { 1 }, ByteArray(32) { 2 }) }
+    var answerResult: () -> MediaKeys = { fourKeys(MediaSuite.AES_128_GCM, 1, 2) }
 
     fun deliver(e: SignalEvent) {
         channel.trySend(e)
@@ -402,7 +497,9 @@ class Exchange {
     private fun keys(n: CallMedia.Negotiated, caller: Boolean): MediaKeys {
         val a = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, CALL_ID)
         val b = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, CALL_ID)
-        return if (caller) MediaKeys(n.chosen, a, b) else MediaKeys(n.chosen, b, a)
+        val av = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLER, CALL_ID)
+        val bv = CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLEE, CALL_ID)
+        return if (caller) MediaKeys(n.chosen, a, b, av, bv) else MediaKeys(n.chosen, b, a, bv, av)
     }
 
     /**
@@ -417,3 +514,7 @@ class Exchange {
         }
     }
 }
+
+/** (C4) A call's four keys for a test: audio's [send] and [receive] fills, video's 7 and 8. */
+fun fourKeys(suite: MediaSuite, send: Int, receive: Int) =
+    MediaKeys(suite, ByteArray(32) { send.toByte() }, ByteArray(32) { receive.toByte() }, ByteArray(32) { 7 }, ByteArray(32) { 8 })

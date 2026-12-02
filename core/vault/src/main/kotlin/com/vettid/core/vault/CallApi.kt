@@ -116,7 +116,14 @@ class CallMessageException(message: String, cause: Throwable? = null) : java.io.
  * The two frame keys of a call on this device (CallMedia): [send] encrypts the frames this device sends, [receive]
  * decrypts the other device's. They exist only on the two devices of the call. [destroy] wipes them.
  */
-class CallKeys @MadeByCallApi constructor(val suite: MediaSuite, private val sendKey: ByteArray, private val receiveKey: ByteArray) {
+class CallKeys @MadeByCallApi constructor(
+    val suite: MediaSuite,
+    private val sendKey: ByteArray,
+    private val receiveKey: ByteArray,
+    /** (C4, "Video frames") The video direction keys (`k_dir_video`), this device's sender's and receiver's. */
+    private val sendVideoKey: ByteArray? = null,
+    private val receiveVideoKey: ByteArray? = null,
+) {
     @Volatile
     private var live = true
 
@@ -132,22 +139,54 @@ class CallKeys @MadeByCallApi constructor(val suite: MediaSuite, private val sen
         return receiveKey.copyOf()
     }
 
+    /** (C4) A copy of this device's video sender's key, or null when none was derived. */
+    fun sendVideo(): ByteArray? {
+        check(live) { "call keys destroyed" }
+        return sendVideoKey?.copyOf()
+    }
+
+    /** (C4) A copy of this device's video receiver's key, or null. */
+    fun receiveVideo(): ByteArray? {
+        check(live) { "call keys destroyed" }
+        return receiveVideoKey?.copyOf()
+    }
+
     fun destroy() {
         live = false
         Bytes.wipe(sendKey, receiveKey)
+        sendVideoKey?.fill(0)
+        receiveVideoKey?.fill(0)
     }
 
     override fun toString(): String = "CallKeys(suite=${suite.id}, [redacted])"
 
     internal companion object {
-        /** Derives both direction keys from [kCall] and wipes it. */
+        /**
+         * Derives the four direction keys from [kCall], audio's and (C4, "Video frames": each device derives all four
+         * before it wipes `k_call`) video's, and wipes it.
+         */
         @OptIn(MadeByCallApi::class)
-        fun derive(kCall: ByteArray, n: CallMedia.Negotiated, callId: String, caller: Boolean): CallKeys = try {
-            val fromCaller = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId)
-            val fromCallee = CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId)
-            if (caller) CallKeys(n.chosen, fromCaller, fromCallee) else CallKeys(n.chosen, fromCallee, fromCaller)
-        } finally {
-            Bytes.wipe(kCall)
+        fun derive(kCall: ByteArray, n: CallMedia.Negotiated, callId: String, caller: Boolean): CallKeys {
+            // (GC #21795) Whatever fails, every key made so far is wiped with k_call: none outlives a failed derive.
+            val made = mutableListOf<ByteArray>()
+            fun keep(k: ByteArray) = k.also { made += it }
+            var done = false
+            try {
+                val fromCaller = keep(CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId))
+                val fromCallee = keep(CallMedia.directionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId))
+                val videoFromCaller = keep(CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLER, callId))
+                val videoFromCallee = keep(CallMedia.videoDirectionKey(kCall, n, CallMedia.DIRECTION_CALLEE, callId))
+                val keys = if (caller) {
+                    CallKeys(n.chosen, fromCaller, fromCallee, videoFromCaller, videoFromCallee)
+                } else {
+                    CallKeys(n.chosen, fromCallee, fromCaller, videoFromCallee, videoFromCaller)
+                }
+                done = true
+                return keys
+            } finally {
+                Bytes.wipe(kCall)
+                if (!done) made.forEach { it.fill(0) }
+            }
         }
     }
 }
@@ -493,9 +532,6 @@ fun VaultApi.callIncoming(
     val callId = o.callId()
     val media = o.need("media")
     if (media != CallWire.MEDIA_AUDIO && media != CallWire.MEDIA_VIDEO) throw CallMessageException("media")
-    // (C4 part 3 (i)) A video call is not rung until the call machine takes video up (part 3 (ii) lifts this): it would
-    // ring and then end as not encrypted.
-    if (media == CallWire.MEDIA_VIDEO) throw CallMessageException("video calls come with C4 part 3 (ii)")
     val sdp = sdpOf(o, media)
     val ek = o.b64("ek", Suite.EK_SIZE)
     val exp = checked("exp") { Timestamps.parseMillis(o.need("exp")) }

@@ -42,6 +42,7 @@ import java.time.Duration
  * the identity of the right connection, and key material does not outlive its use.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass") // one class per adapter, as CallMachineTest
 class VaultCallSignallingTest {
     private val s1 = MediaSuite.AES_128_GCM
 
@@ -110,7 +111,22 @@ class VaultCallSignallingTest {
             sdp: String,
         ): com.vettid.core.vault.UpdateWindow {
             asked += "updateOffer(${u.callId}, $seq)"
+            updateFailure?.let { throw it }
             return com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
+
+        /** What `call.update` throws, as the vault's own check of this device's SDP against its media does. */
+        var updateFailure: Exception? = null
+
+        override suspend fun updateAnswer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+            window: java.time.Duration,
+        ) {
+            asked += "updateAnswer(${u.callId}, $seq)"
+            updateFailure?.let { throw it }
         }
     }
 
@@ -157,8 +173,9 @@ class VaultCallSignallingTest {
         chosen: MediaSuite = s1,
         offered: List<Int> = listOf(1),
         parties: CallWire.Parties? = null,
+        media: String = "audio",
     ) = IncomingCall(
-        CALL_ID, connectionId, "audio", "v=0\r\n", T0.plusSeconds(45), Duration.ofSeconds(45),
+        CALL_ID, connectionId, media, "v=0\r\n", T0.plusSeconds(45), Duration.ofSeconds(45),
         CallWire.IceConfig(CALL_ID, T0.plusSeconds(600), emptyList()), CallMedia.Negotiated(chosen, offered), ByteArray(1216), parties,
     )
 
@@ -167,7 +184,7 @@ class VaultCallSignallingTest {
         listOf(1), KemPrivateKey.generate(),
     )
 
-    private fun keys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+    private fun keys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
 
     @Test
     fun anOfferRingsOnlyAfterItsChecksAgainstItsConnectionsIdentity() = runTest {
@@ -784,7 +801,8 @@ class VaultCallSignallingTest {
         gateway.channel.send(updateEvent)
         runCurrent()
         assertTrue(out.isEmpty())
-        assertThrows(CallSecurityException::class.java) {
+        // (GC #21889 item 4) Not a security failure: nothing was sent.
+        assertThrows(CallNotUpdatableException::class.java) {
             kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
         }
 
@@ -802,7 +820,23 @@ class VaultCallSignallingTest {
         runCurrent()
         assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
-        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", AUDIO_SDP).lasts)
+
+        // (GC #21941 item 3) This device's own SDP failing its check against its media: not secure, and nothing goes.
+        gateway.asked.clear()
+        assertThrows(CallSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "video", AUDIO_SDP) }
+        }
+        assertThrows(CallSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateAnswer(CALL_ID, 3, "video", AUDIO_SDP, java.time.Duration.ofSeconds(30)) }
+        }
+        assertEquals("nothing sent", emptyList<String>(), gateway.asked)
+        // The gateway's own refusals (a malformed reply, the size) stay ordinary failures.
+        gateway.updateFailure = CallMessageException("update window")
+        assertThrows(CallMessageException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "audio", AUDIO_SDP) }
+        }
+        gateway.updateFailure = null
 
         // One that fails its checks is counted and dropped.
         out.clear()
@@ -841,7 +875,82 @@ class VaultCallSignallingTest {
         runCurrent()
         assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
-        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", AUDIO_SDP).lasts)
+    }
+
+    /** (Mutant K03) The video keys reach the machine with audio's, from the answer here and from the other side's. */
+    @Test
+    fun theVideoKeysAreHandedOverWithAudios() = runTest {
+        val s = signalling()
+        gateway.incoming = { incomingCall() }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        gateway.answerKeys = videoKeys()
+        val handed = s.answer(CALL_ID, "v=0", listOf(s1))
+        assertTrue(handed.sendVideo!!.all { it == 7.toByte() } && handed.receiveVideo!!.all { it == 8.toByte() })
+
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", videoKeys(), null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        val answer = out.filterIsInstance<SignalEvent.Answer>().single()
+        assertTrue(answer.keys.sendVideo!!.all { it == 7.toByte() } && answer.keys.receiveVideo!!.all { it == 8.toByte() })
+    }
+
+    /** (Mutant F02) A form 1 answer (no updates) to this device's form 2 offer: not form 2 for the machine, never updatable. */
+    @Test
+    fun aFormOneAnswerIsNotUpdatable() = runTest {
+        val s = signalling(c2 = true, keys = mapOf("conn-1" to ByteArray(32) { 2 }))
+        gateway.start = { outgoingCall() }
+        gateway.accept = { AcceptedCall(CALL_ID, "v=0 answer", keys(), null) }
+        backgroundScope.launch { s.start("conn-1", "v=0", listOf(s1)) }
+        runCurrent()
+        gateway.channel.send(answerEvent())
+        runCurrent()
+        assertFalse((out.filterIsInstance<SignalEvent.Answer>().single()).formTwo)
+        assertThrows(CallNotUpdatableException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
+        }
+    }
+
+    private fun videoKeys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
+
+    /** (GC #21779) Keys without the video keys are never handed over: the answer fails closed. */
+    @Test
+    fun keysWithoutVideoKeysAreNotHandedOver() = runTest {
+        val s = signalling()
+        gateway.incoming = { incomingCall() }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        gateway.answerKeys = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        var copies: List<ByteArray> = emptyList()
+        s.handOverFailedForTest = { copies = it }
+        assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.answer(CALL_ID, "v=0", listOf(s1)) } }
+        // (GC #21889, M19) The audio keys' copies it made are wiped.
+        assertEquals(2, copies.size)
+        assertTrue(copies.all { k -> k.all { it == 0.toByte() } })
+    }
+
+    /** (GC #21795 item 6, I7) A video call's media reaches the machine with its offer. */
+    @Test
+    fun aVideoOffersMediaReachesTheMachine() = runTest {
+        signalling()
+        gateway.incoming = { incomingCall(media = "video") }
+        gateway.channel.send(offerEvent())
+        runCurrent()
+        assertEquals("video", out.filterIsInstance<SignalEvent.Offer>().single().media)
+    }
+
+    /** (GC #21795 item 6, K04b/K05) MediaKeys.wipe zeroes the video keys too. */
+    @Test
+    fun mediaKeysWipeTheVideoKeys() {
+        val k = MediaKeys(s1, ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }, ByteArray(32) { 4 })
+        k.wipe()
+        for (b in listOf(k.send, k.receive, k.sendVideo, k.receiveVideo)) assertTrue(b.all { it == 0.toByte() })
     }
 }
 
+/** A well-formed audio SDP for this device's own updates (one Opus section). */
+private const val AUDIO_SDP = "v=0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n"

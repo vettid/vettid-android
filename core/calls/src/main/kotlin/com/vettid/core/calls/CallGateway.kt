@@ -218,7 +218,10 @@ internal open class CallOps {
         onCallId: (String) -> Unit = {},
         wanted: () -> Boolean = { true },
     ): OutgoingCall = api().callStart(
-        connectionId, sdp, suites, peerIk = peerIk, faults = faults, testBuild = testBuild, onCallId = onCallId, stillWanted = wanted,
+        connectionId, sdp, suites,
+        // (C4) The call's media is what its offer carries: video with an open video section (the engine's video offer).
+        media = com.vettid.core.crypto.call.CallMedia.mediaOf(sdp),
+        peerIk = peerIk, faults = faults, testBuild = testBuild, onCallId = onCallId, stillWanted = wanted,
     )
 
     @Suppress("LongParameterList") // callAnswer's own parameters

@@ -13,8 +13,17 @@ import java.time.Duration
 import java.time.Instant
 
 /** The two frame keys of a call on their way from the signalling to the media engine, which wipes them. */
-class MediaKeys(val suite: MediaSuite, val send: ByteArray, val receive: ByteArray) {
-    fun wipe() = Bytes.wipe(send, receive)
+class MediaKeys(
+    val suite: MediaSuite,
+    val send: ByteArray,
+    val receive: ByteArray,
+    /** (C4) The video direction keys: handed to the engine with audio's in one `setKeys`, always (GC #21779). */
+    val sendVideo: ByteArray,
+    val receiveVideo: ByteArray,
+) {
+    fun wipe() {
+        Bytes.wipe(send, receive, sendVideo, receiveVideo)
+    }
 
     override fun toString(): String = "MediaKeys(suite=${suite.id}, [redacted])"
 }
@@ -39,6 +48,12 @@ class CallRefusedException(val code: String, cause: Throwable? = null) : IOExcep
  */
 class CallSecurityException(what: String, cause: Throwable? = null) : IOException("call not secure: $what", cause)
 
+/**
+ * (C4, GC #21889 item 4) The call cannot be updated: it has gone (a hang-up race) or is in form 1. Nothing was sent; not a
+ * security failure.
+ */
+class CallNotUpdatableException(callId: String) : IllegalStateException("this call cannot be updated: $callId")
+
 /** What reaches the call from the vault. Offers and answers arrive here **already verified** (signatures, suites). */
 sealed interface SignalEvent {
     class Offer(
@@ -54,6 +69,8 @@ sealed interface SignalEvent {
         val suite: MediaSuite,
         /** (C2) The offer carried form 2, so this device answers in form 2 (and holds its media until a frame decrypts). */
         val formTwo: Boolean = false,
+        /** (C4) The offer's signed `media`: a video call may be answered with or without video (the member's choice). */
+        val media: String = CallWire.MEDIA_AUDIO,
     ) : SignalEvent {
         /** No SDP (it holds addresses) and no server credentials. */
         override fun toString(): String = "Offer($callId)"
@@ -63,7 +80,8 @@ sealed interface SignalEvent {
     data class Ringing(val callId: String) : SignalEvent
 
     /** The callee answered: its SDP and this call's keys. */
-    class Answer(val callId: String, val sdp: String, val keys: MediaKeys) : SignalEvent
+    /** [formTwo]: (C4, the lead's note GC #21468) the answer was in form 2, so the call can be updated. */
+    class Answer(val callId: String, val sdp: String, val keys: MediaKeys, val formTwo: Boolean = false) : SignalEvent
 
     /** An answer arrived that does not verify: the call must not go on. */
     data class AnswerRejected(val callId: String) : SignalEvent
@@ -151,7 +169,8 @@ internal interface CallSignalling {
     /**
      * (C4) This device's `call.update` offer for an active form 2 call: the vault's window once it has accepted it,
      * or [VaultOpException] (`not_found`, `bad_request` with `highest`, `busy`, `limit`, `unsupported_type`). A call
-     * that cannot be updated (form 1) throws [CallSecurityException].
+     * that cannot be updated (gone, or form 1) throws [CallNotUpdatableException]; this device's SDP failing its own
+     * check against [media], [CallSecurityException].
      */
     suspend fun updateOffer(callId: String, seq: Int, media: String, sdp: String): UpdateWindow =
         throw VaultOpException("call.update", "unsupported_type")
