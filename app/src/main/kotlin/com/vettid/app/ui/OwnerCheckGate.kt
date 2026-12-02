@@ -400,10 +400,18 @@ internal fun rememberOwnerCheckMode(
         val (g, list, a) = now
         ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
     }) { latched = true }
-    GuardCoversWhileLatched(latched, guard)
-    val undecided = wantsCover || (gate.gated && !mark.passed && !latched && !settled && !gate.overdue)
+    // (GC #20021) A check the member asks for (VOLUNTARY, HOLD_OFF) covers the shell as a due one does, so it wipes the
+    // secrets first, while the dialogs still compose (VAULT-MESSAGING §3.6.5), and shows only then.
+    var askedCovered by remember { mutableStateOf(false) }
+    val askedNow by rememberUpdatedState(asked)
+    CoverWhenWanted(asked != null && !latched, guard, stillWanted = { askedNow != null }) { askedCovered = true }
+    SideEffect { if (asked == null) askedCovered = false }
+    val askedShown = asked != null && askedCovered
+    GuardCoversWhileLatched(latched || askedShown, guard)
+    val undecided = wantsCover || (asked != null && !askedShown && !latched) ||
+        (gate.gated && !mark.passed && !latched && !settled && !gate.overdue)
     return OwnerCheckCover(
-        mode = if (latched) OwnerCheckMode.GATED else asked,
+        mode = if (latched) OwnerCheckMode.GATED else asked?.takeIf { askedShown },
         undecided = undecided,
         release = {
             latched = false
@@ -413,8 +421,9 @@ internal fun rememberOwnerCheckMode(
 }
 
 /**
- * (#17918) The guard covers exactly while the check is [latched]: also a latch restored from saved state, and its end however it
- * comes (a pass, or `gated` false for long enough).
+ * (#17918) The guard covers exactly while the check covers the shell ([latched]: a due check, also one restored from saved
+ * state; or (GC #20021) one the member asked for, once shown), and lets go when it ends however it comes (a pass, `gated`
+ * false for long enough, the member's check closed).
  */
 @Composable
 private fun GuardCoversWhileLatched(latched: Boolean, guard: InputGuard) {

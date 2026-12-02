@@ -66,6 +66,10 @@ class OwnerCheckInputTest {
 
     private var cover: OwnerCheckCover? = null
 
+    /** (GC #20021) A check the member asked for ("Check now", or the hold's), as AppShell passes it. */
+    private var asked by mutableStateOf<OwnerCheckMode?>(null)
+    private var shellGuard: InputGuard? = null
+
     private fun due(overdue: Boolean = false, deadline: Instant? = null) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = deadline)
         // With the clock held by hand nothing else tells the composition that state changed.
@@ -85,7 +89,8 @@ class OwnerCheckInputTest {
     @Composable
     private fun Shell() {
         val guard = remember { InputGuard() }
-        val covering = rememberOwnerCheckMode(gate, onList = screen == Screen.DRAWER, guard = guard, asked = null, holds = { tickShowing })
+        shellGuard = guard
+        val covering = rememberOwnerCheckMode(gate, onList = screen == Screen.DRAWER, guard = guard, asked = asked, holds = { tickShowing })
         cover = covering
         val mode = covering.mode
         Box {
@@ -126,6 +131,7 @@ class OwnerCheckInputTest {
                 }
             }
             if (mode == OwnerCheckMode.GATED) Text("check", Modifier.testTag("check"))
+            if (mode == OwnerCheckMode.VOLUNTARY || mode == OwnerCheckMode.HOLD_OFF) Text("asked", Modifier.testTag("asked"))
             // The call screen is drawn after the shell, above everything in it (CallOverlay).
             if (callUp) Text("call", Modifier.testTag("call"))
         }
@@ -272,6 +278,38 @@ class OwnerCheckInputTest {
         rule.waitForIdle()
         checkShown()
         assertEquals("draft", rule.onNodeWithTag("editor").fetchSemanticsNode().config.editableText())
+    }
+
+    /**
+     * (GC #20021) A check the member asks for covers the shell as a due one does: a PIN typed in a dialog is wiped before the
+     * dialog is hidden, for "Check now" and for the hold's check alike; the guard covers while it shows and lets go after.
+     */
+    @Test
+    fun `a check the member asks for wipes a PIN in a dialog first`() {
+        for (mode in listOf(OwnerCheckMode.VOLUNTARY, OwnerCheckMode.HOLD_OFF)) {
+            asked = null
+            screen = Screen.SECRET_DIALOG
+            pin = "1234"
+            if (mode == OwnerCheckMode.VOLUNTARY) show()
+            rule.waitForIdle()
+            rule.onNodeWithTag("dialog_pin").assertExists()
+            asked = mode
+            rule.waitForIdle()
+            rule.onNodeWithTag("asked").assertExists()
+            assertEquals("$mode: wiped", "", pin)
+            rule.onNodeWithTag("dialog_pin").assertDoesNotExist()
+            assertEquals("$mode: the guard covers while it shows", true, shellGuard!!.covering)
+            assertEquals(mode, cover!!.mode)
+            // The member's check ends: the dialog is back, and what is typed now is kept.
+            asked = null
+            rule.waitForIdle()
+            rule.onNodeWithTag("asked").assertDoesNotExist()
+            assertEquals("$mode: the guard lets go", false, shellGuard!!.covering)
+            rule.onNodeWithTag("dialog_pin").assertExists()
+            pin = "5678"
+            rule.waitForIdle()
+            assertEquals("5678", pin)
+        }
     }
 
     @Test
