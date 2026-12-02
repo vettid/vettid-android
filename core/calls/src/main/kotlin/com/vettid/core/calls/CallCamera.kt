@@ -138,6 +138,7 @@ internal class CallCamera(
         stopBlack()
         if (capturing) runCatching { capturer?.stopCapture() }
         capturing = false
+        captureGen++ // an event of the capture stopped here is stale
         runCatching { capturer?.dispose() }
         capturer = null
     }
@@ -166,8 +167,10 @@ internal class CallCamera(
         made = cameras.createCapturer(
             name,
             events {
-                val gen = captureGen // read where the event fires: a capture started after it is not stopped by it
-                post { if (capturer === made && gen == captureGen) failed() }
+                // The capture this event belongs to: the one running when it fired. Its own capture since stopped on
+                // purpose (capturing false), or a newer one started, is not stopped by it (GC #21938 nit).
+                val gen = captureGen
+                post { if (capturer === made && capturing && gen == captureGen) failed() }
             },
         )
         return made
@@ -195,6 +198,7 @@ internal class CallCamera(
         } else {
             if (capturing) runCatching { cam.stopCapture() }
             capturing = false
+            captureGen++ // an event of the capture stopped on purpose is stale
             startBlack()
         }
     }

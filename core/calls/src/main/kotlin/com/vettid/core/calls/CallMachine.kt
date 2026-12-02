@@ -2290,10 +2290,7 @@ internal class CallMachine(
      * (or while away) is held and shown on the return, so the toggle off never comes without its reason.
      */
     private fun cameraStoppedLine(s: Session) {
-        if (inBackground) {
-            s.cameraStoppedLineOwed = true
-            return
-        }
+        // In the background the camera is already off ([applyCamera]): a stop is told only while it ran, in front.
         s.cameraStoppedLineAtMs = elapsedMs()
         line(s, CallNotice.CAMERA_STOPPED)
     }

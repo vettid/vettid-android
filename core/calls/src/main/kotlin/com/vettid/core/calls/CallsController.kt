@@ -445,20 +445,27 @@ class CallsController(
             }
         }
         scope.launch { machine.state.collect { around(it) } }
-        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a headset or
-        // Bluetooth has the audio (they keep it); dropping video leaves the route as it is. Once per time video comes on,
-        // so the member's own choice after that stands.
+        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a wired or
+        // Bluetooth headset is connected (decided by what is connected, not the route: Bluetooth's route reads the
+        // earpiece while it comes up, GC #21938); dropping video leaves the route as it is. (The lead's ruling GC #21938)
+        // When the last headset leaves during video, the call goes to the speaker, unless the member chose a route since.
         scope.launch {
             var moved: String? = null
-            combine(machine.state, audio.state) { s, a -> s to a.route }.collect { (s, route) ->
+            var hadHeadset = false
+            combine(machine.state, audio.state) { s, a -> s to a }.collect { (s, a) ->
                 val live = s as? CallState.Live
-                val video = live?.video == true
-                if (!video) {
-                    moved = null
-                } else if (moved != live?.callId && route != null) {
-                    moved = live?.callId
-                    if (route == AudioRoute.EARPIECE) audio.setRoute(AudioRoute.SPEAKER)
+                val headset = AudioRoute.WIRED in a.available || AudioRoute.BLUETOOTH in a.available
+                when {
+                    live?.video != true -> moved = null
+                    a.route == null -> Unit // no call audio yet
+                    moved != live.callId -> {
+                        moved = live.callId
+                        memberRouteChosen = false
+                        if (!headset && a.route != AudioRoute.SPEAKER) audio.setRoute(AudioRoute.SPEAKER)
+                    }
+                    hadHeadset && !headset && !memberRouteChosen && a.route != AudioRoute.SPEAKER -> audio.setRoute(AudioRoute.SPEAKER)
                 }
+                hadHeadset = headset
             }
         }
         // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
@@ -618,8 +625,13 @@ class CallsController(
 
     override fun setRoute(route: AudioRoute) {
         note("set route=$route")
+        memberRouteChosen = true
         audio.setRoute(route)
     }
+
+    /** (GC #21938) The member chose a route during this video: a headset leaving does not move it. */
+    @Volatile
+    private var memberRouteChosen = false
 
     /** A tap on one of the call screen's toggles ([what]: mute or speaker), before anything is decided of it. */
     override fun tapped(what: String) = note("tap $what")

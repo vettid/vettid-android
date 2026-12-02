@@ -89,7 +89,37 @@ class CallsControllerTest {
             val n = com.vettid.core.crypto.call.CallMedia.Negotiated(MediaSuite.AES_128_GCM, listOf(1))
             return IncomingCall(
                 CALL_ID, "conn-1", incomingMedia, "v=0", T0.plusSeconds(45), Duration.ofSeconds(45), ice, n, ByteArray(1216), incomingParties,
+                incomingParties?.let { com.vettid.core.vault.CallUpdates(CALL_ID, it, ByteArray(32) { 3 }, caller = false) },
             )
+        }
+
+        override suspend fun updateOffer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+        ): com.vettid.core.vault.UpdateWindow {
+            sent += "updateOffer($seq, $media)"
+            return com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0)
+        }
+
+        /** (C4) The other side's `call.update` as the gateway's checks return it. */
+        var updateIn: () -> com.vettid.core.vault.ReceivedUpdate = { error("no update") }
+
+        override suspend fun updateIn(
+            event: VaultMessage,
+            u: com.vettid.core.vault.CallUpdates,
+            pinnedFingerprint: String,
+        ): com.vettid.core.vault.ReceivedUpdate = updateIn()
+
+        override suspend fun updateAnswer(
+            u: com.vettid.core.vault.CallUpdates,
+            seq: Int,
+            media: String,
+            sdp: String,
+            window: Duration,
+        ) {
+            sent += "updateAnswer($seq, $media)"
         }
 
         /** Answers and keep-alives, in the order they went out. */
@@ -217,9 +247,19 @@ class CallsControllerTest {
         /** The route the phone takes at the start: the earpiece, or a headset when one is connected. */
         var startRoute = AudioRoute.EARPIECE
 
+        /** The routes the phone has; a headset adds its own. */
+        var available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+
         override fun start() {
+            if (on) return // as AndroidCallAudio: a second start changes nothing
             on = true
-            state.value = AudioState(startRoute, listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER))
+            state.value = AudioState(startRoute, available)
+        }
+
+        /** The phone reports a change of what is connected (and the route it moved to). */
+        fun connected(available: List<AudioRoute>, route: AudioRoute) {
+            this.available = available
+            state.value = AudioState(route, available)
         }
 
         override fun setRoute(route: AudioRoute) {
@@ -2256,6 +2296,7 @@ class CallsControllerTest {
     @Test
     fun aHeadsetKeepsAVideoCallsAudio() = runTest {
         audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
         val c = videoController()
         liveVideoCall(c, active = false)
         camera = true
@@ -2313,6 +2354,113 @@ class CallsControllerTest {
         c.call("conn-2")
         runCurrent()
         assertEquals(made, videoEngines.created.size)
+    }
+
+    // --- (GC #21938) the speaker by what is connected ---
+
+    private var updateIds = 0
+
+    /** The other side's `call.update` [role] at [seq] with [media], through the gateway. */
+    private suspend fun TestScope.peerUpdate(role: String, seq: Int, media: String) {
+        vault.gateway.updateIn = {
+            com.vettid.core.vault.ReceivedUpdate(
+                CALL_ID, seq, role, media, "v=0\r\n",
+                if (role == "offer") com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) else null,
+            )
+        }
+        val id = "01JB2Z6V9K3M4N5P6Q7R8S9U%02d".format(updateIds++)
+        val inner = Inner(id = id, type = "call.update", ts = T0, body = """{"call_id":"$CALL_ID"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Update(VaultMessage(inner)))
+        runCurrent()
+    }
+
+    /** A voice call, answered and active, with video then added (the other side's answer carries it). */
+    private suspend fun TestScope.videoAdded(c: CallsController): FakeEngine {
+        liveVideoCall(c, active = true)
+        camera = true
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 1, "video")
+        assertTrue("video on", (c.state.value as CallState.Live).video)
+        return videoEngines.created.last() as FakeEngine
+    }
+
+    /** (Item 1) Bluetooth connected: its route reads the earpiece while it comes up; nothing moves to the speaker. */
+    @Test
+    fun aBluetoothHeadsetKeepsAVideoCall() = runTest {
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.BLUETOOTH)
+        val c = videoController()
+        liveVideoCall(c, active = false)
+        camera = true
+        c.answer(withVideo = true)
+        runCurrent()
+        audio.connected(audio.available, AudioRoute.BLUETOOTH)
+        runCurrent()
+        assertEquals(null, audio.chosen)
+    }
+
+    /** (Item 3) Video added to a voice call moves it to the speaker. */
+    @Test
+    fun addingVideoMovesToTheSpeaker() = runTest {
+        val c = videoController()
+        videoAdded(c)
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (Item 3) Voice only keeps the route; added again, it moves again. */
+    @Test
+    fun voiceOnlyKeepsTheRouteAndAnAddMovesAgain() = runTest {
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.EARPIECE) // the member's choice
+        c.setVideo(false)
+        runCurrent()
+        peerUpdate("answer", 2, "audio") // the drop's audio offer, answered
+        assertEquals("Voice only keeps the route", AudioRoute.EARPIECE, audio.state.value.route)
+        c.setVideo(true)
+        runCurrent()
+        peerUpdate("answer", 3, "video")
+        assertEquals("added again: to the speaker again", AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    /** (Item 2, the lead's ruling) The last headset unplugged during video: to the speaker, unless the member chose since. */
+    @Test
+    fun aHeadsetUnpluggedDuringVideoGoesToTheSpeaker() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        assertEquals("the headset keeps it", AudioRoute.WIRED, audio.state.value.route)
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+    }
+
+    @Test
+    fun aHeadsetUnpluggedAfterTheMembersChoiceKeepsIt() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.WIRED) // the member's own choice
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
+        runCurrent()
+        assertEquals(AudioRoute.EARPIECE, audio.state.value.route)
+    }
+
+    /** (Item 4) Without a camera, the other side's ask accepted is answered audio. */
+    @Test
+    fun withoutACameraAnAcceptIsAnsweredAudio() = runTest {
+        videoEngines.video = false
+        val c = videoController()
+        liveVideoCall(c, active = true)
+        peerUpdate("offer", 1, "video")
+        assertTrue("asked", (c.state.value as CallState.Live).videoAsked)
+        c.answerVideoOffer(true)
+        runCurrent()
+        val engine = videoEngines.created.last() as FakeEngine
+        assertEquals(listOf("answer(decline)", "answer(decline)"), engine.videoCalls)
+        assertTrue(vault.gateway.sent.contains("updateAnswer(1, audio)"))
     }
 }
 
