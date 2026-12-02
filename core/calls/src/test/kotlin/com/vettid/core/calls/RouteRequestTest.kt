@@ -75,14 +75,59 @@ class RouteRequestTest {
     fun theRerouteKeepsTheMembersSpeaker() {
         val phone = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
         val to = AndroidCallAudio::rerouteTo
-        assertEquals("a headset leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone, false))
-        assertEquals("one of two headsets leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, false))
-        assertEquals("a headset added takes it", AudioRoute.WIRED, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, true))
-        assertEquals("a headset added that is no call route yet: the speaker stays", null, to(AudioRoute.SPEAKER, phone, true))
-        assertEquals("a headset leaving from itself: the earpiece", AudioRoute.EARPIECE, to(AudioRoute.WIRED, phone, false))
+        val none = emptySet<AudioRoute>()
+        val wired = setOf(AudioRoute.WIRED)
+        val bt = setOf(AudioRoute.BLUETOOTH)
+        assertEquals("a headset leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone, none))
+        assertEquals("one of two headsets leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, none))
+        assertEquals("a headset added takes it", AudioRoute.WIRED, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, wired))
+        assertEquals("a headset added that is no call route yet: the speaker stays", null, to(AudioRoute.SPEAKER, phone, wired))
+        assertEquals("a headset leaving from itself: the earpiece", AudioRoute.EARPIECE, to(AudioRoute.WIRED, phone, none))
         val both = phone + AudioRoute.BLUETOOTH + AudioRoute.WIRED
-        assertEquals("Bluetooth first", AudioRoute.BLUETOOTH, to(AudioRoute.EARPIECE, both, false))
-        assertEquals("already there", null, to(AudioRoute.EARPIECE, phone, false))
+        assertEquals("Bluetooth first", AudioRoute.BLUETOOTH, to(AudioRoute.EARPIECE, both, none))
+        assertEquals("already there", null, to(AudioRoute.EARPIECE, phone, none))
+        // (GC #22027 item 1) Earbuds already connected: a headset added keeps the speaker unless it is the route preferred.
+        val earbuds = listOf(AudioRoute.BLUETOOTH, AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+        assertEquals("a wired headset added, not listed yet: the speaker stays", null, to(AudioRoute.SPEAKER, earbuds, wired))
+        assertEquals("listed, but the earbuds are preferred: the speaker stays", null, to(AudioRoute.SPEAKER, earbuds + AudioRoute.WIRED, wired))
+        assertEquals("a Bluetooth headset added takes it", AudioRoute.BLUETOOTH, to(AudioRoute.SPEAKER, earbuds, bt))
+    }
+
+    /** (GC #22027 item 1) A headset listed late as a call route: its mark is kept until it shows, and then reroutes. */
+    @Test
+    fun aHeadsetListedLateStillTakesTheCall() {
+        val w = HeadsetWatch()
+        w.seed(listOf(1, 2))
+        val phone = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+        assertTrue(w.added(listOf(3 to AudioRoute.WIRED)))
+        // The device callback's refresh: the route not listed yet.
+        assertTrue(AndroidCallAudio.rerouteDue(true, w.addedRoutes, phone))
+        assertEquals(null, AndroidCallAudio.rerouteTo(AudioRoute.SPEAKER, phone, w.addedRoutes))
+        w.shown(phone)
+        assertEquals("the mark kept", setOf(AudioRoute.WIRED), w.addedRoutes)
+        // A later change (no device callback) lists it: the reroute is due, and takes the call.
+        val listed = phone + AudioRoute.WIRED
+        assertFalse("nothing due without the mark", AndroidCallAudio.rerouteDue(false, emptySet(), listed))
+        assertTrue(AndroidCallAudio.rerouteDue(false, w.addedRoutes, listed))
+        assertEquals(AudioRoute.WIRED, AndroidCallAudio.rerouteTo(AudioRoute.SPEAKER, listed, w.addedRoutes))
+        w.shown(listed)
+        assertTrue("used", w.addedRoutes.isEmpty())
+        assertFalse(AndroidCallAudio.rerouteDue(false, w.addedRoutes, listed))
+    }
+
+    /** (GC #22027 item 1) A mark goes with its device's removal, and at the call's end (stop). */
+    @Test
+    fun aMarkGoesWithItsDeviceAndAtStop() {
+        val w = HeadsetWatch()
+        w.seed(listOf(1))
+        w.added(listOf(3 to AudioRoute.WIRED, 4 to AudioRoute.BLUETOOTH))
+        w.removed(listOf(3))
+        assertEquals(setOf(AudioRoute.BLUETOOTH), w.addedRoutes)
+        w.clear()
+        assertTrue(w.addedRoutes.isEmpty())
+        w.added(listOf(5 to AudioRoute.WIRED))
+        w.seed(listOf(1))
+        assertTrue("a new start", w.addedRoutes.isEmpty())
     }
 }
 

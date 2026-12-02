@@ -1,38 +1,61 @@
 package com.vettid.core.calls
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** (C4, GC #22003) One camera switch at a time; only its own running capture's failure is a camera failure. */
 class CameraSwitchTest {
+    private var now = 0L
+    private val s = CameraSwitch({ now })
+
     /** A double tap: the second switch does not start, and the stack's "already in progress" stops nothing. */
     @Test
     fun aSecondSwitchWhileOneRunsDoesNothing() {
-        val s = CameraSwitch()
-        assertTrue(s.begin(captureGen = 1))
-        assertFalse("a second tap while one runs", s.begin(captureGen = 1))
-        s.done()
-        assertTrue("after the first ends, a new one may start", s.begin(captureGen = 1))
+        val first = s.begin()
+        assertNotEquals(CameraSwitch.NONE, first)
+        assertEquals("a second tap while one runs", CameraSwitch.NONE, s.begin())
+        s.done(first)
+        assertNotEquals("after the first ends, a new one may start", CameraSwitch.NONE, s.begin())
     }
 
     @Test
     fun aSwitchFailingForItsRunningCaptureIsTheCameraFailing() {
-        val s = CameraSwitch()
-        s.begin(captureGen = 4)
-        assertTrue(s.error(captureGen = 4, capturing = true))
+        val id = s.begin()
+        assertEquals(SwitchError.FAILED, s.error(id, startedGen = 4, captureGen = 4, capturing = true, same = true))
         assertFalse("it ended the switch", s.switching)
     }
 
-    /** A real failure, then Camera off and on: the old switch's late error does not stop the new capture. */
+    /** Stale errors are no failure: another capturer, the camera off, Camera off and on meanwhile. */
     @Test
-    fun aStaleErrorStopsNothing() {
-        val s = CameraSwitch()
-        s.begin(captureGen = 4)
-        assertFalse("another capture runs now", s.error(captureGen = 6, capturing = true))
-        s.begin(captureGen = 6)
-        assertFalse("its capture stopped", s.error(captureGen = 6, capturing = false))
-        assertFalse("no switch of ours running", CameraSwitch().error(captureGen = 6, capturing = true))
+    fun staleErrors() {
+        assertEquals("a capturer let go since", SwitchError.NONE, s.error(s.begin(), 4, 4, capturing = true, same = false))
+        assertEquals("its capture stopped: let go", SwitchError.LET_GO, s.error(s.begin(), 4, 5, capturing = false, same = true))
+        assertEquals("stopped, same capture", SwitchError.LET_GO, s.error(s.begin(), 4, 4, capturing = false, same = true))
+        // (GC #22027 item 2) Camera off and on during the switch: the capture restarted, on either camera.
+        assertEquals("restarted", SwitchError.RESTART, s.error(s.begin(), 4, 6, capturing = true, same = true))
+        assertFalse(s.switching)
+    }
+
+    /** (GC #22021 item 1) A switch never answered holds the next back for the timeout only; its late answer ends nothing. */
+    @Test
+    fun aSwitchNeverAnsweredTimesOut() {
+        val old = s.begin()
+        now = CameraSwitch.TIMEOUT_MS - 1
+        assertEquals("still running", CameraSwitch.NONE, s.begin())
+        assertTrue(s.switching)
+        now = CameraSwitch.TIMEOUT_MS
+        assertFalse(s.switching)
+        val next = s.begin()
+        assertNotEquals(CameraSwitch.NONE, next)
+        s.done(old)
+        assertTrue("the old one's late answer does not end the new one", s.switching)
+        assertEquals("nor its late error, on the same capture", SwitchError.NONE, s.error(old, 4, 4, capturing = true, same = true))
+        assertTrue(s.switching)
+        s.done(next)
+        assertFalse(s.switching)
     }
 
     /** (GC #22019) Camera on reopens a camera let go; Camera off never does, nor a voice track or one still held. */

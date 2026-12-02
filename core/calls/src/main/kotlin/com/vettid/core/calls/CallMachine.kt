@@ -1329,10 +1329,13 @@ internal class CallMachine(
             }
             // (GC #21845 item 4; owner decision a, GC #21846) The camera stopped on its own: off (the Camera toggle shows
             // off, the self-view goes), the call goes on with audio and the other side's video, and one line says why.
-            MediaEvent.CameraStopped -> if (s.cameraApplied == true) {
+            // (GC #22021 item 3) The engine tells it only of a camera it was running on the member's choice, so a stop
+            // that comes after the app went to the background (the camera turned off for it meanwhile) is still one:
+            // the choice goes off, and the line waits for the return.
+            MediaEvent.CameraStopped -> if (s.videoOn && s.cameraChoice) {
                 s.cameraChoice = false
                 publish(s)
-                cameraStoppedLine(s)
+                if (inBackground) s.cameraStoppedLineOwed = true else cameraStoppedLine(s)
             }
         }
     }

@@ -1524,6 +1524,49 @@ class CallMachineVideoTest {
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
     }
 
+    /**
+     * (GC #22021 item 3) The app gone to the background before the engine's stop arrives (the camera turned off for the
+     * background meanwhile): the choice still goes off, the line waits for the return, and the return starts nothing.
+     */
+    @Test
+    fun aCameraStopArrivingAfterTheBackgroundIsStillTold() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertTrue("not told while away", told.isEmpty())
+        assertFalse(live(m).cameraOn)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_STOPPED), told.map { it.notice })
+        assertEquals("the return starts no camera", false, engine.cameraOn)
+        assertFalse(live(m).cameraRunning)
+    }
+
+    /** (GC #22021 item 3) A stop arriving after the member turned the camera off says nothing. */
+    @Test
+    fun aCameraStopAfterCameraOffSaysNothing() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        m.setCameraOn(false)
+        runCurrent()
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        m.setCameraOn(true)
+        runCurrent()
+        assertTrue("the member's choice stands", live(m).cameraRunning)
+    }
+
     /** (GC #21900 item 4) The camera stopping while away: its line waits for the return. */
     @Test
     fun aCameraStoppedWhileAwayIsToldOnTheReturn() = runTest {

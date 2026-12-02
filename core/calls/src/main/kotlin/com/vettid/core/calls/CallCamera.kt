@@ -1,6 +1,7 @@
 package com.vettid.core.calls
 
 import android.content.Context
+import android.os.SystemClock
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.EglBase
@@ -58,14 +59,14 @@ internal class CallCamera(
             val ctx = checkNotNull(context) { "no video here" }
             val eglContext = checkNotNull(egl) { "no video here" }.eglBaseContext
             val helper = textures ?: SurfaceTextureHelper.create("vettid-camera", eglContext).also { textures = it }
-            capturer = open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) }
+            capturer = openInitialized(ctx, helper, s)
         }
         return factory.createVideoTrack(TRACK_ID, s).also {
             it.setEnabled(!held) // the hold may come before the track (GC #21795)
             // The member's own picture, to the call screen's self-view (shown only while the camera is on).
             if (camera) it.addSink(CallVideo.self)
             videoTrack = it
-            if (camera) apply()
+            if (camera) apply() // (GC #22027 item 3) black frames when no camera was found
         }
     }
 
@@ -83,7 +84,7 @@ internal class CallCamera(
         facingsSeen ?: context?.let { facings(it) }?.takeIf { it.isNotEmpty() }?.also { facingsSeen = it } ?: emptySet()
 
     /** (GC #22003) One switch at a time, judged against its capture. */
-    private val switching = CameraSwitch()
+    private val switching = CameraSwitch(SystemClock::elapsedRealtime)
 
     /** The current track is a camera track: Camera on (re)opens the camera if it was let go. */
     private var cameraTrack = false
@@ -121,7 +122,7 @@ internal class CallCamera(
         val helper = textures
         val s = source
         if (ctx != null && helper != null && s != null) {
-            capturer = runCatching { open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) } }.getOrNull()
+            capturer = runCatching { openInitialized(ctx, helper, s) }.getOrNull()
         }
         if (capturer == null) {
             wanted = false
@@ -149,29 +150,48 @@ internal class CallCamera(
         val ctx = context ?: return
         val cameras = Camera2Enumerator(ctx)
         val other = runCatching { cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) != front } }.getOrNull() ?: return
-        if (!switching.begin(captureGen)) return
+        val id = switching.begin()
+        if (id == CameraSwitch.NONE) return
+        val startedGen = captureGen
         cam.switchCamera(
             object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
-                    switching.done()
-                    front = isFrontCamera
-                    done(isFrontCamera)
+                    switching.done(id)
+                    // (GC #22021 item 2) Only for the capturer in use: one let go since says nothing of the camera now.
+                    if (capturer === cam) {
+                        front = isFrontCamera
+                        done(isFrontCamera)
+                    }
                 }
 
                 // (GC #21981, #22003) A switch that fails for its own running capture is the camera failing: its capture
                 // stopped, off, and told; the capturer is let go (it may be left on the other camera), and Camera on
-                // opens it fresh. A stale error does nothing.
+                // opens it fresh. A stale error is no failure ([CameraSwitch.error]).
                 override fun onCameraSwitchError(errorDescription: String?) = post {
-                    when {
-                        switching.error(captureGen, capturing && capturer === cam) -> failed(letGo = true)
-                        // (GC #22019) A stale error with the camera off: the capturer may be left on the other camera
-                        // (its name is the target already), so it is let go and Camera on opens it fresh. Not a failure.
-                        capturer === cam && !capturing -> letGo()
+                    when (switching.error(id, startedGen, captureGen, capturing, capturer === cam)) {
+                        SwitchError.FAILED -> failed(letGo = true)
+                        SwitchError.LET_GO -> letGo()
+                        SwitchError.RESTART -> restart()
+                        SwitchError.NONE -> Unit
                     }
                 }
             },
             other,
         )
+    }
+
+    /**
+     * (GC #22027 item 2) The capture running again after Camera off and on while a switch failed: it may be on either
+     * camera, so it stops, the capturer is let go and a fresh one opened (its facing read again), and the capture starts
+     * on it. One that cannot be opened is the camera failing ([reopen]): black frames, off, and told.
+     */
+    private fun restart() {
+        if (capturing) runCatching { capturer?.stopCapture() }
+        capturing = false
+        captureGen++
+        letGo()
+        reopen()
+        apply()
     }
 
     /**
@@ -201,13 +221,28 @@ internal class CallCamera(
         }
     }
 
+    /**
+     * A camera opened and initialised on [s], or null without one; (GC #22027 item 3) a capturer whose initialisation
+     * throws is disposed, and its facing told only once it is ready.
+     */
+    private fun openInitialized(ctx: Context, helper: SurfaceTextureHelper, s: VideoSource): CameraVideoCapturer? {
+        val made = open(ctx) ?: return null
+        try {
+            made.initialize(helper, ctx, s.capturerObserver)
+        } catch (e: RuntimeException) {
+            runCatching { made.dispose() }
+            throw e
+        }
+        onFacing(front)
+        return made
+    }
+
     private fun open(ctx: Context): CameraVideoCapturer? {
         val cameras = Camera2Enumerator(ctx)
         val name = cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) == front } ?: cameras.deviceNames.firstOrNull()
             ?: return null
         // The facing of the camera actually opened (a phone with a rear camera only is never mirrored).
         front = cameras.isFrontFacing(name)
-        onFacing(front)
         var made: CameraVideoCapturer? = null
         made = cameras.createCapturer(
             name,
@@ -233,7 +268,8 @@ internal class CallCamera(
     }
 
     private fun apply() {
-        val cam = capturer ?: return
+        // (GC #22027 item 3) No camera (none found, or one that could not be opened again): black frames.
+        val cam = capturer ?: return startBlack()
         if (wanted) {
             stopBlack()
             if (!capturing) {
