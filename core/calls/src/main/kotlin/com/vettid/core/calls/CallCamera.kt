@@ -53,6 +53,7 @@ internal class CallCamera(
         source?.dispose()
         val s = factory.createVideoSource(false)
         source = s
+        cameraTrack = camera
         if (camera) {
             val ctx = checkNotNull(context) { "no video here" }
             val eglContext = checkNotNull(egl) { "no video here" }.eglBaseContext
@@ -81,6 +82,12 @@ internal class CallCamera(
     private fun knownFacings(): Set<Boolean> =
         facingsSeen ?: context?.let { facings(it) }?.takeIf { it.isNotEmpty() }?.also { facingsSeen = it } ?: emptySet()
 
+    /** (GC #22003) One switch at a time, judged against its capture. */
+    private val switching = CameraSwitch()
+
+    /** The current track is a camera track: Camera on (re)opens the camera if it was let go. */
+    private var cameraTrack = false
+
     /** Bumped at each start and stop of capture: a camera event from another capture is stale (GC #21900, #21938). */
     @Volatile
     private var captureGen = 0
@@ -100,15 +107,26 @@ internal class CallCamera(
      */
     fun setWanted(on: Boolean, active: Boolean) {
         wanted = on
-        if (active && videoTrack != null && capturer != null) apply()
+        val live = active && videoTrack != null
+        if (live && on && cameraTrack && capturer == null) reopen()
+        if (live && capturer != null) apply()
+    }
+
+    /** (GC #22003) The camera let go after a failed switch, opened fresh (its facing read again at the open). */
+    private fun reopen() {
+        val ctx = context
+        val helper = textures
+        val s = source
+        if (ctx != null && helper != null && s != null) capturer = open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) }
     }
 
     /**
      * The other camera, only while capturing (the screen offers it only then; the stack refuses a switch of a camera
-     * that is not running). [done] is told the camera in use once the stack has switched; a failure (one camera, a
-     * switch already going) changes nothing.
+     * that is not running), and one switch at a time ([CameraSwitch]: a second tap while one runs does nothing). [done]
+     * is told the camera in use once the stack has switched. A switch that fails for its own running capture is the
+     * camera failing (GC #21981); any other error (a stale one) changes nothing.
      */
-    @Suppress("ReturnCount") // no camera, not running, no context, no camera the other way
+    @Suppress("ReturnCount") // no camera, not running, no context, no camera the other way, one running
     fun switch(done: (Boolean) -> Unit) {
         val cam = capturer ?: return
         if (!capturing) return
@@ -117,15 +135,21 @@ internal class CallCamera(
         val ctx = context ?: return
         val cameras = Camera2Enumerator(ctx)
         val other = runCatching { cameras.deviceNames.firstOrNull { cameras.isFrontFacing(it) != front } }.getOrNull() ?: return
+        if (!switching.begin(captureGen)) return
         cam.switchCamera(
             object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
+                    switching.done()
                     front = isFrontCamera
                     done(isFrontCamera)
                 }
 
-                // (GC #21981) A switch that fails is the camera failing: its capture stopped, off, and told.
-                override fun onCameraSwitchError(errorDescription: String?) = post { if (capturer === cam && capturing) failed() }
+                // (GC #21981, #22003) A switch that fails for its own running capture is the camera failing: its capture
+                // stopped, off, and told; the capturer is let go (it may be left on the other camera), and Camera on
+                // opens it fresh. A stale error does nothing.
+                override fun onCameraSwitchError(errorDescription: String?) = post {
+                    if (switching.error(captureGen, capturing && capturer === cam)) failed(letGo = true)
+                }
             },
             other,
         )
@@ -178,10 +202,15 @@ internal class CallCamera(
     }
 
     /** The camera stopped on its own: off (black frames, still encrypted) until the member turns it on again. */
-    private fun failed() {
+    private fun failed(letGo: Boolean = false) {
         if (capturing) runCatching { capturer?.stopCapture() }
         capturing = false
+        captureGen++
         wanted = false
+        if (letGo) {
+            runCatching { capturer?.dispose() }
+            capturer = null
+        }
         startBlack()
         onFailed()
     }

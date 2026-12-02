@@ -583,8 +583,8 @@ internal class CallMachine(
                 s.cameraChoice = m.on
                 publish(s)
             }
-            // The camera in use is told back by the engine (MediaEvent.Camera): a switch can fail (one camera, the
-            // camera not running).
+            // The camera in use is told back by the engine (MediaEvent.Camera). A switch while one runs does nothing; one
+            // that fails is the camera stopping (MediaEvent.CameraStopped, GC #21981, #22003).
             is Msg.SwitchCamera -> if (s != null && s.videoOn) s.engine?.switchCamera()
             is Msg.Background -> {
                 // The camera stops in the background only (not for a system dialog or the app switcher: #21334), and comes

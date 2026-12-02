@@ -158,6 +158,9 @@ class AndroidCallAudio(context: Context) : CallAudio {
         .setOnAudioFocusChangeListener { }
         .build()
 
+    /** (GC #22003) A headset was just added: the next reroute may take the call from the speaker. */
+    private var headsetAdded = false
+
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
             // A headset just added takes the call, as before: the member's pending tap does not keep it away. The
@@ -165,6 +168,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
             synchronized(this@AndroidCallAudio) {
                 if (headsets.added(added.map { it.id to routeOf(it) })) {
                     request.clear()
+                    headsetAdded = true
                 } else if (request.pending) {
                     rerouteOwed = true
                 }
@@ -231,7 +235,9 @@ class AndroidCallAudio(context: Context) : CallAudio {
         // The member's own request wins while it is kept: asked for again, and no reroute of ours over it.
         request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
         if (reroute && !request.pending) {
-            rerouteTo(manager.communicationDevice?.let(::routeOf), routes)?.let { to ->
+            val fresh = headsetAdded
+            headsetAdded = false
+            rerouteTo(manager.communicationDevice?.let(::routeOf), routes, fresh)?.let { to ->
                 available.firstOrNull { routeOf(it) == to }?.let { manager.setCommunicationDevice(it) }
             }
         }
@@ -247,11 +253,13 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
         /**
          * Where a change of the phone's devices moves the call from [current], or null to leave it: to a headset when one
-         * is there, else to the earpiece; the speaker the member chose stays, a headset leaving included (GC #21981).
+         * is there, else to the earpiece. The speaker stays through any change but a headset newly added ([headsetAdded]):
+         * a headset leaving, or one of two leaving (GC #21981, #22003).
          */
-        internal fun rerouteTo(current: AudioRoute?, routes: List<AudioRoute>): AudioRoute? {
+        internal fun rerouteTo(current: AudioRoute?, routes: List<AudioRoute>, headsetAdded: Boolean = false): AudioRoute? {
             val preferred = PREFERRED.firstOrNull { it in routes } ?: return null
-            val keep = current == AudioRoute.SPEAKER && preferred == AudioRoute.EARPIECE
+            // (The lead's ruling GC #22003) The speaker stands through any change but a headset newly added.
+            val keep = current == AudioRoute.SPEAKER && !headsetAdded
             return preferred.takeIf { it != current && !keep }
         }
 
