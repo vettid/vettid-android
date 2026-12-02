@@ -40,6 +40,12 @@ interface CallAudio {
 
     fun setRoute(route: AudioRoute)
 
+    /**
+     * (GC #22230 item 2, #22238) The member chose a route themselves: the headsets just added no longer take the call
+     * from the speaker. The app's own moves (to the speaker for video) do not call it.
+     */
+    fun memberChoseRoute() {}
+
     /** Gives the audio back. Safe to call without [start]. */
     fun stop()
 }
@@ -193,7 +199,9 @@ class AndroidCallAudio(context: Context) : CallAudio {
             // A headset just added takes the call, as before: the member's pending tap does not keep it away. The
             // callback's first call, at registration, lists the devices already there: those clear nothing.
             synchronized(this@AndroidCallAudio) {
-                if (headsets.added(added.map { it.id to routeOf(it) })) {
+                // (GC #22238 nit) Only an output is marked (a headset's microphone has its own id, never a call
+                // device); every id is known.
+                if (headsets.added(added.map { d -> d.id to routeOf(d)?.takeIf { d.isSink } })) {
                     request.clear()
                 } else if (request.pending) {
                     rerouteOwed = true
@@ -227,11 +235,15 @@ class AndroidCallAudio(context: Context) : CallAudio {
     @Synchronized
     override fun setRoute(route: AudioRoute) {
         if (!active || manager == null) return
-        headsets.clear() // (GC #22230 item 2) the member's choice after an add wins: no mark moves the call later
         request.ask(route)
         refresh(reroute = false) // asks the platform for it (once: the switch is asynchronous)
         main.removeCallbacks(holdEnded)
         main.postDelayed(holdEnded, RouteRequest.HOLD_MS + HOLD_SLACK_MS)
+    }
+
+    @Synchronized
+    override fun memberChoseRoute() {
+        headsets.clear() // the member's choice after an add wins: no mark moves the call later
     }
 
     private fun apply(route: AudioRoute) {
