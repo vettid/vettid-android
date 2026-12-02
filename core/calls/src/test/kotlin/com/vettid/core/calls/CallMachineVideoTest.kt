@@ -1923,4 +1923,29 @@ class CallMachineVideoTest {
         advanceTimeBy(10_000)
         assertTrue("the restoring offer: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(3,") })
     }
+
+    /**
+     * (GC #22230 item 3) A rolled-back restart's seq used again while that copy's vault response is still out: an answer
+     * at the seq may be the first copy's, so the mark stays until the vault accepts the reuse, and the next answer at the
+     * seq still asks for the restoring offer.
+     */
+    @Test
+    fun anAnswerAloneKeepsTheRollbackMarkOfAReusedSeq() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.updateGate = gate() // the reuse's response from its vault waits
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 again: ${updatesSent()}", updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO)) // the first copy's, maybe
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertTrue("the restoring offer: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(2,") })
+    }
 }
