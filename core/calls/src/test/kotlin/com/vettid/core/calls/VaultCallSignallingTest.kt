@@ -904,7 +904,9 @@ class VaultCallSignallingTest {
         gateway.channel.send(answerEvent())
         runCurrent()
         assertFalse((out.filterIsInstance<SignalEvent.Answer>().single()).formTwo)
-        assertThrows(CallNotUpdatableException::class.java) { kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") } }
+        assertThrows(CallNotUpdatableException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 1, "audio", "v=0\r\n") }
+        }
     }
 
     private fun videoKeys() = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 }, ByteArray(32) { 7 }, ByteArray(32) { 8 })
@@ -917,7 +919,12 @@ class VaultCallSignallingTest {
         gateway.channel.send(offerEvent())
         runCurrent()
         gateway.answerKeys = CallKeys(s1, ByteArray(32) { 5 }, ByteArray(32) { 6 })
+        var copies: List<ByteArray> = emptyList()
+        s.handOverFailedForTest = { copies = it }
         assertThrows(CallSecurityException::class.java) { kotlinx.coroutines.runBlocking { s.answer(CALL_ID, "v=0", listOf(s1)) } }
+        // (GC #21889, M19) The audio keys' copies it made are wiped.
+        assertEquals(2, copies.size)
+        assertTrue(copies.all { k -> k.all { it == 0.toByte() } })
     }
 
     /** (GC #21795 item 6, I7) A video call's media reaches the machine with its offer. */

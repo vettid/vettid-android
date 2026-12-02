@@ -233,6 +233,9 @@ internal class VaultCallSignalling(
         throw CallSecurityException("call.update", e)
     }
 
+    /** Tests: the copies a failed hand-over made, after it wiped them. */
+    internal var handOverFailedForTest: (List<ByteArray>) -> Unit = {}
+
     /** Rule 3: copies for the engine (which wipes them), and the originals destroyed here. */
     private fun handOver(keys: CallKeys): MediaKeys {
         // The copies made so far are wiped if the hand-over fails (GC #21848 item 6).
@@ -247,6 +250,7 @@ internal class VaultCallSignalling(
             return MediaKeys(keys.suite, send, receive, sendVideo, receiveVideo)
         } catch (@Suppress("TooGenericExceptionCaught") e: Throwable) {
             made.forEach { it.fill(0) }
+            handOverFailedForTest(made)
             throw e
         } finally {
             keys.destroy()

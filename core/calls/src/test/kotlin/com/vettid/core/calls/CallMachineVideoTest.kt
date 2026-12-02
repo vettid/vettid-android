@@ -1000,5 +1000,191 @@ class CallMachineVideoTest {
         assertFalse(m.diagnostics.value.endedForAnUndoneAdd)
         assertTrue(engine.calls.count { it == "rollbackUpdate" } >= 1)
     }
+
+    // --- (GC #21889) ---
+
+    /** The member's accept of the other side's video, its answer refused: the wish goes back, counted once. */
+    private fun kotlinx.coroutines.test.TestScope.anAcceptRefused(): Pair<CallMachine, FakeEngine> {
+        val m = machine()
+        val engine = callerActive(m)
+        signalling.updateAnswerResult = { throw VaultOpException("call.update", "limit") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.answerVideoOffer(true)
+        runCurrent()
+        signalling.updateAnswerResult = {}
+        assertFalse(live(m).video)
+        assertEquals("counted once", 1, m.changeFailures.value)
+        return m to engine
+    }
+
+    /** (Item 1) After an undone accept the Video button still asks. */
+    @Test
+    fun anUndoneAcceptLeavesTheVideoButtonWorking() = runTest {
+        val (m, _) = anAcceptRefused()
+        val before = updatesSent().size
+        m.setVideo(true)
+        runCurrent()
+        val add = updatesSent().drop(before).any { it.startsWith("updateOffer(") && it.endsWith("video)") }
+        assertTrue("the add goes: ${updatesSent()}", add)
+    }
+
+    /** (Item 1) After an undone accept a later offer carries no video nobody asked for. */
+    @Test
+    fun anUndoneAcceptSendsNoAddLater() = runTest {
+        val (m, _) = anAcceptRefused()
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        val offer = updatesSent().last { it.startsWith("updateOffer(") }
+        assertTrue("a restart in audio: $offer", offer.endsWith("audio)"))
+    }
+
+    /** (Item 7, M02) Our answer to their add, unanswered by its window, then the vault's {} to it: the call ends. */
+    @Test
+    fun anAcceptUndoneThenAcceptedEndsTheCall() = answerToTheirAddUndoneThenAccepted(accept = true)
+
+    @Test
+    fun aNotNowUndoneThenAcceptedEndsTheCall() = answerToTheirAddUndoneThenAccepted(accept = false)
+
+    private fun answerToTheirAddUndoneThenAccepted(accept: Boolean) = runTest {
+        run {
+            val m = machine()
+            callerActive(m)
+            val gate = gate()
+            signalling.updateAnswerGate = gate
+            signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+            runCurrent()
+            m.answerVideoOffer(accept) // with video, or "Not now": an answer to their add either way
+            runCurrent()
+            advanceTimeBy(31_000) // its window passes unanswered: rolled back
+            assertTrue("accept=$accept: live ${m.state.value} ${updatesSent()}", m.state.value is CallState.Live)
+            gate.trySend(Unit) // the vault's {} after all
+            runCurrent()
+            assertEquals("accept=$accept", CallEnd.FAILED, (m.state.value as CallState.Ended).reason)
+            assertTrue("marked", m.diagnostics.value.endedForAnUndoneAdd)
+        }
+    }
+
+    /** (Item 7, M12) The same with no {}: the next audio updates go both ways. */
+    @Test
+    fun anAnswerToTheirAddUndoneWithNoAcceptanceGoesOn() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateAnswerResult = { throw java.io.IOException("no response") }
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        m.answerVideoOffer(true)
+        runCurrent()
+        signalling.updateAnswerResult = {}
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        val own = updatesSent().last { it.startsWith("updateOffer(") }
+        val seq = own.substringAfter("(").substringBefore(",").toInt()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, seq, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, seq + 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue(updatesSent().any { it.startsWith("updateAnswer(${seq + 1}") })
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 7, M03) An own add the other side answered, which cannot be applied here: the call ends at once. */
+    @Test
+    fun anAnsweredAddRolledBackEndsAtOnce() = runTest {
+        val m = machine()
+        val engine = callerActive(m)
+        engine.onUpdateAnswer = { throw IllegalStateException("not usable") }
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, (m.state.value as CallState.Ended).reason)
+        assertTrue(m.diagnostics.value.endedForAnUndoneAdd)
+    }
+
+    /** (Item 2) An add the vault refused for good is no mark: an answer to that seq later is no evidence. */
+    @Test
+    fun anAddRefusedByTheVaultIsNoMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw VaultOpException("call.update", "limit") }
+        m.setVideo(true)
+        runCurrent()
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 2) The callee's add that lost a glare is set aside by the caller: no mark. */
+    @Test
+    fun aCalleesLostGlareIsNoMark() = runTest {
+        val m = machine()
+        calleeActive(m)
+        m.setVideo(true)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO)) // the caller's offer wins
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO)) // anything at that seq later
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /** (Item 2) A newer offer accepted clears the mark: a late answer to the undone add no longer ends the call. */
+    @Test
+    fun aNewerAcceptedOfferClearsTheMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        m.setVideo(true)
+        runCurrent()
+        advanceTimeBy(60_000) // the add's window: undone, marked
+        m.setVideo(false)
+        m.networkChanged()
+        advanceTimeBy(2_001) // a newer own offer, accepted by its vault (its window)
+        runCurrent()
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_VIDEO))
+        runCurrent()
+        assertTrue("a stale mark ended the call", m.state.value is CallState.Live)
+    }
+
+    /** (Item 3) The other side's SDP differing only in its video history: an ordinary failure, both ways. */
+    @Test
+    fun aVideoHistoryMismatchInTheirOffer() = videoHistoryMismatch("offer")
+
+    @Test
+    fun aVideoHistoryMismatchInTheirAnswer() = videoHistoryMismatch("answer")
+
+    private fun videoHistoryMismatch(way: String) = runTest {
+        run {
+            val m = machine()
+            val engine = callerActive(m)
+            if (way == "offer") {
+                engine.onPrepareUpdateAnswer = { throw VideoHistoryMismatchException("x") }
+                signalling.deliver(update(ReceivedUpdate.ROLE_OFFER, 1, CallWire.MEDIA_AUDIO))
+            } else {
+                engine.onUpdateAnswer = { throw VideoHistoryMismatchException("x") }
+                m.networkChanged()
+                advanceTimeBy(2_001)
+                signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+            }
+            runCurrent()
+            assertEquals(way, CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
+            assertTrue(m.diagnostics.value.endedForAnUndoneAdd)
+        }
+    }
+
+    /** (Item 7, M11) A placed video call's video and camera wait for the answer's video. */
+    @Test
+    fun aPlacedVideoCallsVideoWaitsForTheAnswer() = runTest {
+        val m = machine()
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
+        m.call("conn-1", video = true)
+        runCurrent()
+        assertFalse("not before the answer", live(m).video)
+        assertTrue(engines.last.cameraOn != true)
+        signalling.deliver(SignalEvent.Answer(CALL_ID, answerSdp + VIDEO_SECTION, keys(), formTwo = true))
+        runCurrent()
+        assertTrue(live(m).video)
+    }
 }
 

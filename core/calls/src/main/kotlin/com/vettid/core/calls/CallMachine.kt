@@ -1871,9 +1871,12 @@ internal class CallMachine(
             } catch (_: CallSecurityException) {
                 // (GC #21889 item 4) This device's own answer refused against its media: not encrypted.
                 Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED)
-            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-                // A refusal by this device's vault is definite; anything else may have reached the other side.
-                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = e !is VaultOpException && e !is CallNotUpdatableException)
+            } catch (_: VaultOpException) {
+                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = false) // refused by this device's vault: definite
+            } catch (_: CallNotUpdatableException) {
+                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = false) // never sent
+            } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                Msg.UpdateAnswered(s.seq, m.update, ok = false, reached = true) // it may have reached the other side
             }
             post(answered)
         }

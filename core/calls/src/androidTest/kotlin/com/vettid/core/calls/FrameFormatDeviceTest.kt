@@ -280,6 +280,34 @@ class FrameFormatDeviceTest {
         }
     }
 
+    /**
+     * (The lead's ruling GC #21848, 1; GC #21889 item 7, N2) Video dropped, then this side's add offered and rolled back
+     * before the other side saw it: the next offer has the call's one video m-line (rejected), never a second, and the
+     * other side takes it.
+     */
+    @Test
+    fun aRolledBackAddLeavesOneVideoSection() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys) { c, _ ->
+            val (a, b) = c.engines
+            runBlocking {
+                val drop = a.createUpdateOffer(iceRestart = false, video = false)
+                b.prepareUpdateAnswer(drop, CallWire.MEDIA_AUDIO, acceptVideo = false).also { b.commitUpdateAnswer() }
+                    .let { a.acceptUpdateAnswer(it, CallWire.MEDIA_AUDIO) }
+                a.createUpdateOffer(iceRestart = false, video = true) // the add, never seen by the other side
+                a.rollbackUpdate()
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                assertEquals("one video m-line: $next", 1, Regex("(?m)^m=video ").findAll(next).count())
+                CallMedia.requireSections(next, CallWire.MEDIA_AUDIO, videoExisted = true)
+                val answer = b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
+            }
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("a rolled-back add: the next offer kept one video m-line")
+        }
+    }
+
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 
