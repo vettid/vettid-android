@@ -1775,17 +1775,8 @@ internal class CallMachine(
                     s.ownUpdateOpen = true
                     ownOfferAccepted(s, u.seq, byVault = false)
                 }
-                if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO && s.undoneOwnAdd == u.seq) {
-                    // (GC #21986) The first copy's answer (our undone add) while its seq's reuse is out: the other side
-                    // applied the add.
-                    endForAnUndoneAdd(s)
-                    return
-                }
                 if (u.media == CallWire.MEDIA_VIDEO && s.ownUpdateMedia == CallWire.MEDIA_AUDIO) {
-                    // A video answer to this audio offer is not used: rolled back (the other side applied it, so a
-                    // restoring offer follows), the call as it was.
-                    rollBackOwn(s)
-                    updateWork(s)
+                    videoAnswerToAudio(s, u.seq)
                     return
                 }
                 s.ownAnswerMedia = u.media
@@ -1991,14 +1982,37 @@ internal class CallMachine(
         updateWork(s)
     }
 
-    private fun onUpdateApplied(s: Session, m: Msg.UpdateApplied) {
-        if (s.ownUpdate != m.update) return
-        if (!m.ok && s.undoneOwnAdd == m.update) {
-            // (GC #21986) An answer at the undone add's seq that does not apply: the first copy's, so the add was applied.
+    /**
+     * A video answer to this device's audio offer [seq]: not used, rolled back (the other side applied it, so a restoring
+     * offer follows), the call as it was. (GC #21986) At the undone add's seq while its reuse is out, it is the first
+     * copy's answer: the other side applied the add, and the call ends.
+     */
+    private fun videoAnswerToAudio(s: Session, seq: Int) {
+        if (s.undoneOwnAdd == seq) {
             endForAnUndoneAdd(s)
             return
         }
-        if (m.ok && s.undoneOwnAdd == m.update) s.undoneOwnAdd = null // the reuse's own answer, applied
+        rollBackOwn(s)
+        updateWork(s)
+    }
+
+    /**
+     * (GC #21986) The undone add's mark at [m]'s seq waits for that answer to apply: applied, it was the reuse's own
+     * answer and the mark goes; not applied, it was the first copy's (the add was applied there), and the call ends.
+     * Whether the call ended.
+     */
+    private fun undoneAddAnswerSettled(s: Session, m: Msg.UpdateApplied): Boolean {
+        val ends = s.undoneOwnAdd == m.update && !m.ok
+        when {
+            s.undoneOwnAdd != m.update -> Unit
+            m.ok -> s.undoneOwnAdd = null
+            else -> endForAnUndoneAdd(s)
+        }
+        return ends
+    }
+
+    private fun onUpdateApplied(s: Session, m: Msg.UpdateApplied) {
+        if (s.ownUpdate != m.update || undoneAddAnswerSettled(s, m)) return
         if (!m.ok) {
             // Not usable here, but the other side applied it: rolled back, and a restoring offer follows.
             rollBackOwn(s)
