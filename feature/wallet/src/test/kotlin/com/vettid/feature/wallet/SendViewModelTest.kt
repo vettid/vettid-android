@@ -277,6 +277,21 @@ class SendViewModelTest {
                 it.setIncludeUnconfirmed(false)
             },
             "a link with the same payee and amount" to { it.setAddress("bitcoin:$PAYEE?amount=0.0004") },
+            "Send all on and off" to {
+                it.setSendAll(true)
+                it.setSendAll(false)
+            },
+            "another chip and back" to {
+                val chip = it.state.value.feeChoice
+                it.setFeeChoice(if (chip == FeeChoice.FAST) FeeChoice.SLOW else FeeChoice.FAST)
+                it.setFeeChoice(chip)
+            },
+            "Custom typed, then the chip signed" to {
+                val chip = it.state.value.feeChoice
+                it.setFeeChoice(FeeChoice.CUSTOM)
+                it.setCustomFee("7")
+                it.setFeeChoice(chip)
+            },
         )
         for ((name, edit) in same) {
             val vm = signedAgain()
@@ -284,6 +299,93 @@ class SendViewModelTest {
             assertFalse(name, vm.state.value.holdsDraft)
             assertTrue(name, vm.askLeave())
         }
+    }
+
+    /** Signs (an outcome where it may be signed) what the form holds, and goes back to the form. */
+    private suspend fun TestScope.signAgain(vm: SendViewModel) {
+        engine.approveResult = SendResult.SignedDiffers
+        vm.review()
+        eventually { vm.state.value.step == SendStep.REVIEW }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+    }
+
+    /** (GC #22515) Every payment that may be signed is kept: A, then B, then back to A asks nothing. */
+    @Test
+    fun everyPaymentThatMayBeSignedIsKept() = runTest {
+        val vm = signedAgain()
+        vm.setAmount("41000")
+        assertTrue(vm.state.value.holdsDraft)
+        signAgain(vm)
+        assertFalse("B may be signed", vm.state.value.holdsDraft)
+        vm.setAmount("40000")
+        assertFalse("A may be signed", vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.setAmount("42000")
+        assertTrue("C is new", vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22515) The payment kept is the one reviewed, not the form edited while the review was being prepared. */
+    @Test
+    fun thePaymentKeptIsTheOneReviewed() = runTest {
+        val vm = ready()
+        val prep = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.prepareGate = prep
+        engine.approveResult = SendResult.SignedDiffers
+        vm.review()
+        eventually { vm.state.value.busy }
+        vm.setAmount("41000")
+        prep.complete(Unit)
+        eventually { vm.state.value.step == SendStep.REVIEW && !vm.state.value.busy }
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.DONE }
+        vm.startOver()
+        assertEquals("41000", vm.state.value.amountText)
+        assertTrue("41000 was never reviewed", vm.state.value.holdsDraft)
+        vm.setAmount("40000")
+        assertFalse("40000 was reviewed and may be signed", vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22515) Kept when its outcome comes: a refusal on Try again later does not undo it. */
+    @Test
+    fun aRefusalOnTryAgainKeepsThePaymentSigned() = runTest {
+        val vm = approved(SendResult.BroadcastFailed(BroadcastCause.Server(ChainError.Timeout())))
+        engine.retryResult = SendResult.CapExceeded(CapReason.PER_TX, null, null, null)
+        vm.retry()
+        eventually { vm.state.value.outcome is SendOutcome.CapExceeded }
+        vm.startOver()
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
+    /** (GC #22515) Nothing to send at the approval: nothing was signed, so it is a draft. */
+    @Test
+    fun nothingToSendAtTheApprovalIsADraft() = runTest {
+        engine.approveResult = SendResult.NothingToSend
+        val vm = review()
+        vm.setPassword("pw")
+        vm.approve()
+        eventually { vm.state.value.step == SendStep.FORM && !vm.state.value.busy }
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /** (GC #22515) Under Send all the amount is not part of the payment: switching its unit is no edit. */
+    @Test
+    fun aUnitSwitchUnderSendAllIsNoEdit() = runTest {
+        val vm = ready()
+        vm.setSendAll(true)
+        signAgain(vm)
+        assertFalse(vm.state.value.holdsDraft)
+        vm.setUnit(AmountUnit.BTC)
+        assertFalse("BTC", vm.state.value.holdsDraft)
+        vm.setUnit(AmountUnit.SATS)
+        assertFalse("sats", vm.state.value.holdsDraft)
+        vm.setSendAll(false)
+        assertTrue("Send all off: another payment", vm.state.value.holdsDraft)
     }
 
     /** (GC #22491) The same custom rate written otherwise is the same payment. */
@@ -342,9 +444,12 @@ class SendViewModelTest {
         assertFalse(vm.askLeave())
     }
 
-    /** (GC #22454) A payment prepared but not sent (Unsent): no question on it, after Start over, nor after its Discard. */
+    /**
+     * (GC #22454, #22515) An older payment still unsent, found at Review: its outcome screen asks nothing. The payment typed (Q)
+     * was never signed, so back on the form, after Start over or after Discard of the older one, Q is a draft and asks.
+     */
     @Test
-    fun anUnsentPaymentAsksNothing() = runTest {
+    fun anUnsentPaymentFoundAtReviewLeavesTheTypedOneADraft() = runTest {
         engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
         val vm = ready()
         vm.review()
@@ -353,15 +458,15 @@ class SendViewModelTest {
         assertFalse(vm.state.value.holdsDraft)
         assertTrue(vm.askLeave())
         vm.startOver()
-        assertFalse(vm.state.value.holdsDraft)
+        assertTrue("Start over: Q is a draft", vm.state.value.holdsDraft)
         engine.prepared = SendPrepared.Stopped(PrepareResult.Unsent)
         vm.review()
         eventually { vm.state.value.step == SendStep.DONE }
         vm.askDiscard()
         vm.discard()
         assertEquals(SendStep.FORM, vm.state.value.step)
-        assertFalse(vm.state.value.holdsDraft)
-        assertTrue(vm.askLeave())
+        assertTrue("Discard of the older one: Q is a draft", vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
     }
 
     /**
