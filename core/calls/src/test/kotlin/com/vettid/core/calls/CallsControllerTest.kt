@@ -2495,5 +2495,21 @@ class CallsControllerTest {
         runCurrent()
         assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
     }
+
+    /** (GC #21981) The member's Speaker during video stands when the headset leaves. */
+    @Test
+    fun theMembersSpeakerStandsWhenTheHeadsetLeaves() = runTest {
+        audio.startRoute = AudioRoute.WIRED
+        audio.available = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER, AudioRoute.WIRED)
+        val c = videoController()
+        videoAdded(c)
+        c.setRoute(AudioRoute.SPEAKER) // the member's choice
+        runCurrent()
+        val chosen = audio.chosen
+        audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.SPEAKER) // the router keeps it
+        runCurrent()
+        assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+        assertEquals("nothing more asked", chosen, audio.chosen)
+    }
 }
 

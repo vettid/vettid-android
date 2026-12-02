@@ -231,11 +231,8 @@ class AndroidCallAudio(context: Context) : CallAudio {
         // The member's own request wins while it is kept: asked for again, and no reroute of ours over it.
         request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
         if (reroute && !request.pending) {
-            val preferred = PREFERRED.firstOrNull { it in routes }
-            val current = manager.communicationDevice?.let(::routeOf)
-            val keep = current == AudioRoute.SPEAKER && preferred == AudioRoute.EARPIECE
-            if (preferred != null && preferred != current && !keep) {
-                available.firstOrNull { routeOf(it) == preferred }?.let { manager.setCommunicationDevice(it) }
+            rerouteTo(manager.communicationDevice?.let(::routeOf), routes)?.let { to ->
+                available.firstOrNull { routeOf(it) == to }?.let { manager.setCommunicationDevice(it) }
             }
         }
         flow.value = AudioState(request.shown(manager.communicationDevice?.let(::routeOf)), routes)
@@ -247,6 +244,16 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
         /** A headset before the earpiece; the speaker only when the member asks. */
         private val PREFERRED = listOf(AudioRoute.BLUETOOTH, AudioRoute.WIRED, AudioRoute.EARPIECE)
+
+        /**
+         * Where a change of the phone's devices moves the call from [current], or null to leave it: to a headset when one
+         * is there, else to the earpiece; the speaker the member chose stays, a headset leaving included (GC #21981).
+         */
+        internal fun rerouteTo(current: AudioRoute?, routes: List<AudioRoute>): AudioRoute? {
+            val preferred = PREFERRED.firstOrNull { it in routes } ?: return null
+            val keep = current == AudioRoute.SPEAKER && preferred == AudioRoute.EARPIECE
+            return preferred.takeIf { it != current && !keep }
+        }
 
         internal fun routeOf(d: AudioDeviceInfo): AudioRoute? = routeOfType(d.type)
 

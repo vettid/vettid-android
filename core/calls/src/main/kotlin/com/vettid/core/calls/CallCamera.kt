@@ -124,7 +124,8 @@ internal class CallCamera(
                     done(isFrontCamera)
                 }
 
-                override fun onCameraSwitchError(errorDescription: String?) = post { onFacing(front) } // as it is
+                // (GC #21981) A switch that fails is the camera failing: its capture stopped, off, and told.
+                override fun onCameraSwitchError(errorDescription: String?) = post { if (capturer === cam && capturing) failed() }
             },
             other,
         )

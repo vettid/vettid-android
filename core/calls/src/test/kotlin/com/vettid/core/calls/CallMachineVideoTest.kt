@@ -1764,5 +1764,21 @@ class CallMachineVideoTest {
         runCurrent()
         assertEquals(CallEnd.FAILED, (m.state.value as? CallState.Ended)?.reason)
     }
+
+    /** (GC #21981) A camera switch that fails is the camera stopping: off, with its line. */
+    @Test
+    fun aFailedSwitchIsTheCameraStopping() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallNotice>()
+        backgroundScope.launch { m.notices.collect { told += it.notice } }
+        runCurrent()
+        engine.switchFails = true
+        m.switchCamera()
+        runCurrent()
+        assertFalse(live(m).cameraOn)
+        assertFalse(live(m).cameraRunning)
+        assertEquals(listOf(CallNotice.CAMERA_STOPPED), told)
+    }
 }
 

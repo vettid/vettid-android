@@ -88,4 +88,17 @@ class HeadsetWatchTest {
         atStart.seed(listOf(7))
         assertFalse("a headset there when the callback was registered", atStart.added(listOf(7 to AudioRoute.WIRED)))
     }
+
+    /** (GC #21981) Where a change of devices moves the call: the member's speaker stays when a headset leaves. */
+    @Test
+    fun theRerouteKeepsTheMembersSpeaker() {
+        val phone = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+        assertEquals("a headset leaving: the speaker stays", null, AndroidCallAudio.rerouteTo(AudioRoute.SPEAKER, phone))
+        val to = AndroidCallAudio::rerouteTo
+        assertEquals("a headset leaving from itself: the earpiece", AudioRoute.EARPIECE, to(AudioRoute.WIRED, phone))
+        assertEquals("a headset added takes it", AudioRoute.WIRED, AndroidCallAudio.rerouteTo(AudioRoute.SPEAKER, phone + AudioRoute.WIRED))
+        assertEquals("Bluetooth first", AudioRoute.BLUETOOTH, to(AudioRoute.EARPIECE, phone + AudioRoute.BLUETOOTH + AudioRoute.WIRED))
+        assertEquals("already there", null, AndroidCallAudio.rerouteTo(AudioRoute.EARPIECE, phone))
+    }
 }
+

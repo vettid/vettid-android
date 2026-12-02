@@ -228,8 +228,15 @@ class FakeEngine(override val suites: List<MediaSuite> = listOf(MediaSuite.AES_1
 
     private var front = true
 
+    /** (GC #21981) The stack's switch fails: the camera stops. */
+    var switchFails = false
+
     override fun switchCamera() {
         switches++
+        if (switchFails) {
+            emit(MediaEvent.CameraStopped)
+            return
+        }
         front = !front
         emit(MediaEvent.Camera(front))
     }
