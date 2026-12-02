@@ -108,6 +108,12 @@ data class SendUiState(
     val closed: Boolean = false,
     /** (Owner b, GC #20067) "Discard this payment?" for a typed, unsigned payment, before Back leaves Send. */
     val leaveAsk: Boolean = false,
+    /**
+     * (GC #22403) Something of this Send may have been signed: the form came back from an outcome other than the vault's refusal
+     * of the signing (Start over), or from a Discard of a signed payment. The leave question ("Nothing was signed or sent")
+     * is not asked until the payment is edited.
+     */
+    val maySigned: Boolean = false,
 ) {
     /**
      * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Also after a signing the vault refused (its
@@ -119,11 +125,11 @@ data class SendUiState(
         get() {
             val typed = address.isNotEmpty() || amountText.isNotEmpty() || customFee.isNotEmpty()
             val unsigned = when (step) {
-                SendStep.DONE -> outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt
+                SendStep.DONE -> !busy && nothingSigned(outcome)
                 SendStep.REVIEW -> !busy
                 else -> true
             }
-            return typed && unsigned
+            return typed && unsigned && !maySigned && block != SendBlock.SIGN_UNSETTLED
         }
 
     val amount: BtcFormat.Amount
@@ -377,7 +383,7 @@ class SendViewModel internal constructor(
                 p.refused -> s.copy(
                     address = "", addressIssue = null, amountText = "", sendAll = false, linkRefused = true, problem = null,
                     tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null,
-                )
+                ).edited()
                 // A link with an amount sets it; a link without one clears the field (an earlier amount is not the link's).
                 // Either way the amount changed, so a 10% fee agreed to for the earlier one no longer stands.
                 p.isLink && p.amountSats == null -> s.copy(
@@ -390,7 +396,7 @@ class SendViewModel internal constructor(
                             tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null,
                         )
                     } ?: s
-                    withAmount.copy(address = p.address, addressIssue = issue, linkRefused = false, problem = null)
+                    withAmount.copy(address = p.address, addressIssue = issue, linkRefused = false, problem = null).edited()
                 }
             }
         }
@@ -726,7 +732,10 @@ class SendViewModel internal constructor(
         val s = mutable.value
         if (!s.discardAsk || s.discardLocked || s.checking) return
         when (engine.discard(walletId)) {
-            DiscardResult.DROPPED -> startOver()
+            DiscardResult.DROPPED -> {
+                mutable.update { it.copy(maySigned = true) }
+                startOver()
+            }
             DiscardResult.MUST_CHECK -> {
                 mutable.update { it.copy(discardAsk = false, discardLocked = true) }
                 viewModelScope.launch { settleDiscard() }
@@ -741,6 +750,7 @@ class SendViewModel internal constructor(
             it.copy(
                 step = SendStep.FORM, review = null, outcome = null, password = "", error = null, askAgain = false, busy = false,
                 discardAsk = false, problem = null, discardLocked = false, checking = false,
+                maySigned = it.maySigned || it.step == SendStep.DONE && !nothingSigned(it.outcome),
             )
         }
     }
@@ -763,7 +773,13 @@ class SendViewModel internal constructor(
 
 /** An edit of the payment: the 10% agreement and the question asked about it no longer stand. */
 private fun SendUiState.unagreed(): SendUiState =
-    copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null)
+    copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null).edited()
+
+/** (GC #22403) The payment was edited: it is a new draft, whatever may have been signed before. */
+private fun SendUiState.edited(): SendUiState = copy(maySigned = false)
+
+/** (GC #22403) The vault refused the signing itself (its limit, an invalid payment): nothing was signed. */
+internal fun nothingSigned(outcome: SendOutcome?): Boolean = outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt
 
 /** Back to the form: an open question is dropped; the agreement is kept (nothing was edited). */
 private fun SendUiState.unagreedQuestion(): SendUiState = copy(bigFeeAsk = null, bigFeePayee = null)

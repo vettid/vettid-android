@@ -159,6 +159,71 @@ class SendViewModelTest {
         }
     }
 
+    /**
+     * (GC #22403) Every outcome where something may have been signed: no leave question ("Nothing was signed or sent") on it,
+     * nor after Start over, until the payment is edited; then it is a new draft.
+     */
+    @Test
+    fun noQuestionWhereSomethingMayHaveBeenSigned() = runTest {
+        val results = listOf(
+            SendResult.Sent("ab".repeat(32)),
+            SendResult.BroadcastFailed(BroadcastCause.Server(ChainError.Timeout())),
+            SendResult.Unanswered,
+            SendResult.SignedDiffers,
+            SendResult.AlreadySigned,
+            SendResult.SignedUnreadable,
+            SendResult.Superseded,
+            SendResult.SignLapsed,
+            SendResult.DuplicateWallet,
+        )
+        var covered = 0
+        for (r in results) {
+            val vm = approved(r)
+            if (vm.state.value.step != SendStep.DONE) continue
+            covered++
+            assertFalse("$r: on DONE", vm.state.value.holdsDraft)
+            assertTrue("$r: leaves", vm.askLeave())
+            vm.startOver()
+            assertFalse("$r: after Start over", vm.state.value.holdsDraft)
+            assertTrue("$r: leaves after Start over", vm.askLeave())
+            vm.setAmount("0.002")
+            assertTrue("$r: edited, a new draft", vm.state.value.holdsDraft)
+        }
+        // Each ends on DONE: every one is covered.
+        assertEquals(results.size, covered)
+    }
+
+    /** (GC #22403) A refused signing (nothing signed) stays a draft after Start over too. */
+    @Test
+    fun aRefusedSigningIsADraftAfterStartOver() = runTest {
+        val vm = approved(SendResult.Refused("derivation_key", alarm = false))
+        vm.startOver()
+        assertTrue(vm.state.value.holdsDraft)
+        assertFalse(vm.askLeave())
+    }
+
+    /** (GC #22403) A signed payment discarded: the form it leaves is no draft until edited. */
+    @Test
+    fun aDiscardedSignedPaymentIsNoDraft() = runTest {
+        val vm = approved(SendResult.Refused("derivation_key", alarm = false))
+        vm.askDiscard()
+        vm.discard()
+        assertEquals(SendStep.FORM, vm.state.value.step)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+        vm.setAddress(PAYEE)
+        assertTrue(vm.state.value.holdsDraft)
+    }
+
+    /** (GC #22403) The held notice of a signing not settled is no draft. */
+    @Test
+    fun aSigningNotSettledIsNoDraft() = runTest {
+        val vm = approved(SendResult.Held(SendHold.SIGN_UNSETTLED))
+        assertEquals(SendBlock.SIGN_UNSETTLED, vm.state.value.block)
+        assertFalse(vm.state.value.holdsDraft)
+        assertTrue(vm.askLeave())
+    }
+
     /** Send gone (Discard, then its screen popped): the draft goes with its view model, so nothing asks after. */
     @Test
     fun theDraftGoesWithTheScreen() = runTest {
@@ -181,6 +246,11 @@ class SendViewModelTest {
         )) {
             assertTrue(line, dest.contains(line))
         }
+        // Declared before the one that swallows Back while a request is out: that one wins.
+        val leaveBack = dest.indexOf(
+            "BackHandler(enabled = state.step != SendStep.REVIEW && state.holdsDraft && !state.scanning) { if (vm.askLeave()) leave() }",
+        )
+        assertTrue(leaveBack in 0 until dest.indexOf("BackHandler(enabled = state.swallowsBack) {}"))
         val discard = dest.indexOf("onLeaveDiscard = {")
         assertEquals(listOf("vm.cancelLeave()", "leave()"), dest.subList(discard + 1, discard + 3))
     }

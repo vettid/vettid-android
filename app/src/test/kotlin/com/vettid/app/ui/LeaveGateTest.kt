@@ -63,14 +63,14 @@ class LeaveGateTest {
         val shell = java.io.File("src/main/kotlin/com/vettid/app/ui/AppShell.kt").readLines().map { it.trim() }
         for (line in listOf(
             "val leaveGate = remember(shell) { LeaveGate { shell.sendDraft.value } }",
-            "LaunchedEffect(sendDraft, gated) { if (!sendDraft || gated) leaveGate.cancel() }",
+            "LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }",
             "val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }",
             "if (route != null) leaveGate.leave { navController.navigateTopLevel(route) }",
             "if (launchRoute != null && !gated) leaveGate.leave { navController.navigateTopLevel(launchRoute) }",
             "if (t.popsSend()) leaveGate.leave(open) else open()",
             "leave { nav.navigateTopLevel(ApprovalsRoute) }", // the opener's list (a request gone meanwhile)
             "if (target.popsSend()) leaveGate.leave(open) else open()",
-            "if (leaveGate.pending != null && sendDraft) {",
+            "if (leaveGate.pending != null && sendDraft && !callShown) {",
             "WalletLeaveQuestion(onDiscard = leaveGate::discard, onCancel = leaveGate::cancel)",
         )) {
             assertTrue(line, shell.contains(line))

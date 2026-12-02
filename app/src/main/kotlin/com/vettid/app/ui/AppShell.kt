@@ -249,7 +249,7 @@ fun AppShell(
     val gatedNow by rememberUpdatedState(gated)
     // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
     // taken up again when it lifts).
-    LaunchedEffect(sendDraft, gated) { if (!sendDraft || gated) leaveGate.cancel() }
+    LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }
     val pendingApproval = rememberSaveable { mutableStateOf<String?>(null) }
     val stillOpen = { key: String -> shell.openAsks().any { it.key == key } }
     // (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles (its cover is where the
@@ -573,7 +573,7 @@ fun AppShell(
                             )
                         }
                         // (Owner b, GC #20067) A way out that would drop a typed, unsigned payment asks first.
-                        if (leaveGate.pending != null && sendDraft) {
+                        if (leaveGate.pending != null && sendDraft && !callShown) {
                             WalletLeaveQuestion(onDiscard = leaveGate::discard, onCancel = leaveGate::cancel)
                         }
                     }
