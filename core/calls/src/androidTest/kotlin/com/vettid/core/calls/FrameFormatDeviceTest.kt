@@ -308,6 +308,29 @@ class FrameFormatDeviceTest {
         }
     }
 
+    /**
+     * (GC #21941 nit) A voice call's first add, rolled back before the other side saw it: the next offer has no video
+     * m-line at all, and the other side takes it.
+     */
+    @Test
+    fun aFirstAddRolledBackLeavesNoVideoSection() {
+        val keys = VideoKeys(key(), key(), key(), key())
+        videoCall(keys, voice = true) { c, _ ->
+            val (a, b) = c.engines
+            runBlocking {
+                a.createUpdateOffer(iceRestart = false, video = true)
+                a.rollbackUpdate()
+                val next = a.createUpdateOffer(iceRestart = true, video = false)
+                assertEquals("no video m-line: $next", 0, Regex("(?m)^m=video ").findAll(next).count())
+                val answer = b.prepareUpdateAnswer(next, CallWire.MEDIA_AUDIO, acceptVideo = false)
+                b.commitUpdateAnswer()
+                a.acceptUpdateAnswer(answer, CallWire.MEDIA_AUDIO)
+            }
+            assertFalse("the call went on", (c.eventsA + c.eventsB).any { it is MediaEvent.Failed })
+            report("a first add rolled back: the next offer had no video m-line")
+        }
+    }
+
     /** The four direction keys of a call: audio's and video's, each way. */
     private class VideoKeys(val caller: ByteArray, val callee: ByteArray, val callerVideo: ByteArray, val calleeVideo: ByteArray)
 
@@ -315,6 +338,8 @@ class FrameFormatDeviceTest {
     private fun videoCall(
         keys: VideoKeys,
         calleeVideo: Pair<ByteArray, ByteArray> = keys.calleeVideo to keys.callerVideo,
+        /** A voice call between two video-capable engines (no video section yet). */
+        voice: Boolean = false,
         verify: (Call, Int) -> Unit,
     ) = runBlocking {
         val relay = Relay(null)
@@ -329,13 +354,14 @@ class FrameFormatDeviceTest {
             launch(Dispatchers.IO) { b.events.collect { c.eventsB += it } },
         )
         try {
-            val offer = a.createOffer(s1, video = true)
+            val offer = a.createOffer(s1, video = !voice)
+            val media = if (voice) CallWire.MEDIA_AUDIO else CallWire.MEDIA_VIDEO
             val opusType = Regex("""a=rtpmap:(\d+) opus""", RegexOption.IGNORE_CASE).find(offer)!!.groupValues[1].toInt()
             a.startGathering(emptyList())
-            val answer = b.acceptOffer(offer, emptyList(), s1, CallWire.MEDIA_VIDEO, acceptVideo = true)
+            val answer = b.acceptOffer(offer, emptyList(), s1, media, acceptVideo = !voice)
             b.setKeys(s1, keys.callee.copyOf(), keys.caller.copyOf(), calleeVideo.first.copyOf(), calleeVideo.second.copyOf())
             a.setKeys(s1, keys.caller.copyOf(), keys.callee.copyOf(), keys.callerVideo.copyOf(), keys.calleeVideo.copyOf())
-            a.acceptAnswer(answer, CallWire.MEDIA_VIDEO)
+            a.acceptAnswer(answer, media)
             fun forB() = c.eventsA.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.caller(it.candidate) }
             fun forA() = c.eventsB.filterIsInstance<MediaEvent.LocalCandidate>().firstNotNullOfOrNull { relay.callee(it.candidate) }
             withTimeoutOrNull(EVENT_WAIT_MS) { while (forB() == null || forA() == null) delay(POLL_MS) }

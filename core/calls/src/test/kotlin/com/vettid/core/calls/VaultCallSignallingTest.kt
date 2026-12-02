@@ -820,15 +820,21 @@ class VaultCallSignallingTest {
         runCurrent()
         assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
-        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", AUDIO_SDP).lasts)
 
-        // (GC #21889 item 4) This device's own SDP refused against its media, as the vault's check throws it: not secure.
-        gateway.updateFailure = CallMessageException("sdp")
+        // (GC #21941 item 3) This device's own SDP failing its check against its media: not secure, and nothing goes.
+        gateway.asked.clear()
         assertThrows(CallSecurityException::class.java) {
-            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "video", "v=0\r\n") }
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "video", AUDIO_SDP) }
         }
         assertThrows(CallSecurityException::class.java) {
-            kotlinx.coroutines.runBlocking { s.updateAnswer(CALL_ID, 3, "video", "v=0\r\n", java.time.Duration.ofSeconds(30)) }
+            kotlinx.coroutines.runBlocking { s.updateAnswer(CALL_ID, 3, "video", AUDIO_SDP, java.time.Duration.ofSeconds(30)) }
+        }
+        assertEquals("nothing sent", emptyList<String>(), gateway.asked)
+        // The gateway's own refusals (a malformed reply, the size) stay ordinary failures.
+        gateway.updateFailure = CallMessageException("update window")
+        assertThrows(CallMessageException::class.java) {
+            kotlinx.coroutines.runBlocking { s.updateOffer(CALL_ID, 3, "audio", AUDIO_SDP) }
         }
         gateway.updateFailure = null
 
@@ -869,7 +875,7 @@ class VaultCallSignallingTest {
         runCurrent()
         assertEquals(listOf("updateIn($CALL_ID, aaaa bbbb)"), gateway.asked)
         assertEquals(1, (out.single() as SignalEvent.Update).update.seq)
-        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", "v=0\r\n").lasts)
+        assertEquals(java.time.Duration.ofSeconds(30), s.updateOffer(CALL_ID, 2, "audio", AUDIO_SDP).lasts)
     }
 
     /** (Mutant K03) The video keys reach the machine with audio's, from the answer here and from the other side's. */
@@ -946,3 +952,5 @@ class VaultCallSignallingTest {
     }
 }
 
+/** A well-formed audio SDP for this device's own updates (one Opus section). */
+private const val AUDIO_SDP = "v=0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=rtpmap:111 opus/48000/2\r\n"
