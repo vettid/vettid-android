@@ -1329,10 +1329,13 @@ internal class CallMachine(
             }
             // (GC #21845 item 4; owner decision a, GC #21846) The camera stopped on its own: off (the Camera toggle shows
             // off, the self-view goes), the call goes on with audio and the other side's video, and one line says why.
-            MediaEvent.CameraStopped -> if (s.cameraApplied == true) {
+            // (GC #22021 item 3) The engine tells it only of a camera it was running on the member's choice, so a stop
+            // that comes after the app went to the background (the camera turned off for it meanwhile) is still one:
+            // the choice goes off, and the line waits for the return.
+            MediaEvent.CameraStopped -> if (s.videoOn && s.cameraChoice) {
                 s.cameraChoice = false
                 publish(s)
-                cameraStoppedLine(s)
+                if (inBackground) s.cameraStoppedLineOwed = true else cameraStoppedLine(s)
             }
         }
     }
@@ -1709,6 +1712,10 @@ internal class CallMachine(
         // goes. A stale refusal of the reuse keeps it (its first copy was accepted). (GC #21986) An answer alone may be
         // the first copy's: the mark then waits for that answer to apply ([onUpdateApplied]).
         if (byVault && s.undoneOwnAdd == seq) s.undoneOwnAdd = null
+        // (GC #22230 item 3) Likewise a rollback at that seq: it was of an earlier copy, which its vault never took, so
+        // a late answer at the seq is this copy's, and asks for no restoring offer. Only the vault's own acceptance says
+        // so: an answer alone may be the first copy's.
+        if (byVault && s.rolledBackUpdate == seq) s.rolledBackUpdate = null
         s.updateHighest = maxOf(s.updateHighest, seq)
         s.iceMessages = 0 // an accepted offer starts the call's 256 count again
         scheduleFlush(s, timings.iceBatch)
