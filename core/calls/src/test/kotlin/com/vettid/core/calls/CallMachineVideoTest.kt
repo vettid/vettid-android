@@ -1899,4 +1899,28 @@ class CallMachineVideoTest {
         assertEquals("no restoring offer: ${updatesSent()}", sent, updatesSent().size)
         assertTrue(m.state.value is CallState.Live)
     }
+
+    /**
+     * (GC #22230 item 3) An own restart its vault accepted, then rolled back unanswered: another offer at a higher seq
+     * applied keeps the mark, so a late answer at the rolled-back seq still asks for a restoring offer.
+     */
+    @Test
+    fun anotherSeqAppliedKeepsTheRollbackMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 out: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(1,") })
+        advanceTimeBy(60_000) // unanswered past its window: rolled back
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 2 out: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(2,") })
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 2, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertTrue("the restoring offer: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(3,") })
+    }
 }

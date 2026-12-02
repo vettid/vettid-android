@@ -28,6 +28,9 @@ data class AudioState(
     val available: List<AudioRoute> = emptyList(),
 )
 
+/** A call device the phone lists: its id (as the device callback's) and its route. */
+internal data class RouteDevice(val id: Int, val route: AudioRoute)
+
 /** A call's audio on the phone: the communication mode, the focus and the route. No Telecom in C1 (it comes with C3). */
 interface CallAudio {
     val state: StateFlow<AudioState>
@@ -100,10 +103,10 @@ internal class HeadsetWatch {
     private val known = mutableSetOf<Int>()
 
     /**
-     * (GC #22027 item 1) The headsets just added (id to route) whose route the phone has not listed as a call route
-     * yet: each is the mark that lets the next reroute take the call from the speaker, kept until its route shows.
+     * (GC #22027 item 1, #22230) The headsets just added, by id, that the phone has not listed as call devices yet: each
+     * is the mark that lets the next reroute take the call from the speaker to that device, kept until it shows.
      */
-    private val marks = mutableMapOf<Int, AudioRoute>()
+    private val marks = mutableSetOf<Int>()
 
     fun seed(ids: Collection<Int>) {
         known.clear()
@@ -117,7 +120,7 @@ internal class HeadsetWatch {
         for ((id, route) in devices) {
             if ((route == AudioRoute.WIRED || route == AudioRoute.BLUETOOTH) && id !in known) {
                 fresh = true
-                marks[id] = route
+                marks += id
             }
         }
         known += devices.map { it.first }
@@ -129,14 +132,15 @@ internal class HeadsetWatch {
         marks -= ids.toSet()
     }
 
-    /** The routes of the headsets just added, not yet seen as call routes. */
-    val addedRoutes: Set<AudioRoute> get() = marks.values.toSet()
+    /** The ids of the headsets just added, not yet seen as call devices. */
+    val marked: Set<Int> get() = marks.toSet()
 
-    /** The phone lists [routes] now: the marks of those that show are used. */
-    fun shown(routes: List<AudioRoute>) {
-        marks.values.removeAll { it in routes }
+    /** The phone lists the call devices [ids] now: the marks of those that show are used. */
+    fun shown(ids: Collection<Int>) {
+        marks.removeAll(ids.toSet())
     }
 
+    /** No mark: at the call's end, and (GC #22230 item 2) at the member's own choice of route, which wins. */
     fun clear() {
         marks.clear()
     }
@@ -223,6 +227,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
     @Synchronized
     override fun setRoute(route: AudioRoute) {
         if (!active || manager == null) return
+        headsets.clear() // (GC #22230 item 2) the member's choice after an add wins: no mark moves the call later
         request.ask(route)
         refresh(reroute = false) // asks the platform for it (once: the switch is asynchronous)
         main.removeCallbacks(holdEnded)
@@ -257,11 +262,12 @@ class AndroidCallAudio(context: Context) : CallAudio {
         val routes = available.mapNotNull(::routeOf).distinct().sortedBy { it.ordinal }
         // The member's own request wins while it is kept: asked for again, and no reroute of ours over it.
         request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
-        val added = headsets.addedRoutes
-        if (rerouteDue(reroute, added, routes) && !request.pending) {
-            headsets.shown(routes)
-            rerouteTo(manager.communicationDevice?.let(::routeOf), routes, added)?.let { to ->
-                available.firstOrNull { routeOf(it) == to }?.let { manager.setCommunicationDevice(it) }
+        val devices = available.mapNotNull { d -> routeOf(d)?.let { RouteDevice(d.id, it) } }
+        val marked = headsets.marked
+        if (rerouteDue(reroute, marked, devices) && !request.pending) {
+            headsets.shown(devices.map { it.id })
+            rerouteTo(manager.communicationDevice?.let(::routeOf), devices, marked)?.let { to ->
+                available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) }
             }
         }
         flow.value = AudioState(request.shown(manager.communicationDevice?.let(::routeOf)), routes)
@@ -276,24 +282,24 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
         /**
          * Where a change of the phone's devices moves the call from [current], or null to leave it: to a headset when one
-         * is there, else to the earpiece. The speaker stays through any change but a headset newly added, whose route
-         * ([added]) is the one preferred: a headset leaving, or one of two leaving (GC #21981, #22003).
+         * is there, else to the earpiece. (The lead's rulings GC #22003, #22230) The member's Speaker stays through any
+         * change but a headset newly added ([marked], by device id), and then goes to that device itself, once it is a call
+         * device: never to another of the same type that was there before.
          */
-        internal fun rerouteTo(current: AudioRoute?, routes: List<AudioRoute>, added: Set<AudioRoute> = emptySet()): AudioRoute? {
-            val preferred = PREFERRED.firstOrNull { it in routes } ?: return null
-            // (The lead's ruling GC #22003) The speaker stands through any change but a headset newly added. (GC #22027
-            // item 1) Only when the route preferred is the new one's: not a headset there before (earbuds already
-            // connected), nor the earpiece while the new one is no call route yet.
-            val keep = current == AudioRoute.SPEAKER && preferred !in added
-            return preferred.takeIf { it != current && !keep }
+        internal fun rerouteTo(current: AudioRoute?, devices: List<RouteDevice>, marked: Set<Int> = emptySet()): RouteDevice? {
+            if (current == AudioRoute.SPEAKER) {
+                return PREFERRED.firstNotNullOfOrNull { r -> devices.firstOrNull { it.route == r && it.id in marked } }
+            }
+            val preferred = PREFERRED.firstOrNull { r -> devices.any { it.route == r } }?.takeIf { it != current }
+            return preferred?.let { p -> devices.firstOrNull { it.route == p && it.id in marked } ?: devices.first { it.route == p } }
         }
 
         /**
-         * (GC #22027 item 1) A reroute is due at a device change ([reroute]), or when the route of a headset just added
-         * shows only later (listed after its device callback).
+         * (GC #22027 item 1) A reroute is due at a device change ([reroute]), or when a headset just added shows as a call
+         * device only later (listed after its device callback).
          */
-        internal fun rerouteDue(reroute: Boolean, added: Set<AudioRoute>, routes: List<AudioRoute>): Boolean =
-            reroute || added.any { it in routes }
+        internal fun rerouteDue(reroute: Boolean, marked: Set<Int>, devices: List<RouteDevice>): Boolean =
+            reroute || devices.any { it.id in marked }
 
         internal fun routeOf(d: AudioDeviceInfo): AudioRoute? = routeOfType(d.type)
 

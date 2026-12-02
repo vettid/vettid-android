@@ -1712,6 +1712,10 @@ internal class CallMachine(
         // goes. A stale refusal of the reuse keeps it (its first copy was accepted). (GC #21986) An answer alone may be
         // the first copy's: the mark then waits for that answer to apply ([onUpdateApplied]).
         if (byVault && s.undoneOwnAdd == seq) s.undoneOwnAdd = null
+        // (GC #22230 item 3) Likewise a rollback at that seq: it was of an earlier copy, which its vault never took, so
+        // a late answer at the seq is this copy's, and asks for no restoring offer. Only the vault's own acceptance says
+        // so: an answer alone may be the first copy's.
+        if (byVault && s.rolledBackUpdate == seq) s.rolledBackUpdate = null
         s.updateHighest = maxOf(s.updateHighest, seq)
         s.iceMessages = 0 // an accepted offer starts the call's 256 count again
         scheduleFlush(s, timings.iceBatch)
@@ -2100,9 +2104,6 @@ internal class CallMachine(
         // Answered and applied (counted as accepted when the answer came: onUpdateAnswer). (GC #21941 item 4) A completed
         // exchange: the marks of undone adds before it go.
         clearUndoneAdds(s, m.update)
-        // (The pair on #474, nit) A rollback at this seq was of an earlier copy: this one is applied, so a late answer at
-        // it asks for no restoring offer.
-        if (s.rolledBackUpdate == m.update) s.rolledBackUpdate = null
         if (s.ownUpdateRestart) {
             // The restart went through, unless the network changed again since this offer was made (GC #21848 item 4).
             if (s.ownRestartGen == s.restartGen) s.restartIce = false
