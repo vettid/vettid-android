@@ -186,6 +186,100 @@ class WalletReloadOrderTest {
         assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
     }
 
+    /**
+     * (GC #22421) A reload numbered after a lower was sent but read before the vault applied it: its answer is older than the
+     * lower's version and is dropped, whatever the numbers.
+     */
+    @Test
+    fun aReloadReadBeforeALowerAppliedIsDropped() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val hold = CompletableDeferred<Unit>()
+        ops.capsHold = hold
+        val lower = CoroutineScope(Dispatchers.Default).async { m.lowerCaps(w.id, 100_000, null) }
+        withTimeout(WAIT_MS) { ops.capsEntered.await() }
+        // Numbered now, after the lower was sent: it waits before reading, then reads the wallet before the vault applies
+        // the lower (the address it follows moved nothing here: as a reload that moved nothing, prepareSend's).
+        val before = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        ops.getHold = before
+        ops.slowGet = answer
+        val job = CoroutineScope(Dispatchers.Default).async { m.newAddress(w.id) }
+        withTimeout(WAIT_MS) { ops.getEntered.await() }
+        ops.wallets[w.id] = ops.wallets.getValue(w.id).copy(version = shown(m, w.id).version)
+        before.complete(Unit)
+        withTimeout(WAIT_MS) { ops.slowGetStarted.await() }
+        hold.complete(Unit)
+        lower.await()
+        answer.complete(Unit)
+        job.await()
+        assertEquals(100_000L, shown(m, w.id).perTxSats)
+    }
+
+    /**
+     * (GC #22421) A reload numbered before a lower but read after it, and after another change: it read a newer version than
+     * the lower's, so it lands (its next indexes are the vault's, as prepareSend needs).
+     */
+    @Test
+    fun aReloadThatReadANewerVersionLands() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val hold = CompletableDeferred<Unit>()
+        ops.getHold = hold
+        val job = CoroutineScope(Dispatchers.Default).async { m.newAddress(w.id) }
+        withTimeout(WAIT_MS) { ops.getEntered.await() }
+        // The vault's version moved with the address; the shown one did not. The lower goes at the vault's version.
+        val issued = ops.wallets.getValue(w.id)
+        val lowered = ops.wallets.getValue(w.id).copy(version = shown(m, w.id).version)
+        ops.wallets[w.id] = lowered
+        m.lowerCaps(w.id, 100_000, null)
+        // Then another change on the vault (an address issued elsewhere) before the reload reads.
+        ops.wallets[w.id] = ops.wallets.getValue(w.id).let { it.copy(version = it.version + 5, accounts = issued.accounts) }
+        hold.complete(Unit)
+        job.await()
+        val read = ops.wallets.getValue(w.id)
+        assertEquals(read.version, shown(m, w.id).version)
+        assertEquals(read.accounts, shown(m, w.id).accounts)
+        assertEquals(100_000L, shown(m, w.id).perTxSats)
+    }
+
+    /** (GC #22421) A list read before a newer reload, answered after it, keeps the newer wallet shown. */
+    @Test
+    fun aListReadBeforeANewerReloadKeepsIt() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val hold = CompletableDeferred<Unit>()
+        ops.getHold = hold
+        val reload = CoroutineScope(Dispatchers.Default).async { m.newAddress(w.id) }
+        withTimeout(WAIT_MS) { ops.getEntered.await() }
+        // A list begun after the reload reads the vault as it is now, and is held.
+        val (list, listGate) = heldList(m)
+        lowerElsewhere(w.id, 50_000)
+        hold.complete(Unit)
+        reload.await()
+        listGate.complete(Unit)
+        list.join()
+        assertEquals(50_000L, shown(m, w.id).perTxSats)
+        assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
+    }
+
+    /** (GC #22421) A limit raised here shows the raised limits at the vault's version. */
+    @Test
+    fun aRaiseShowsTheRaisedLimits() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        m.lowerCaps(w.id, 100_000, 1_000_000)
+        val seen = requireNotNull(m.capsSeen(w.id))
+        m.raiseCaps(w.id, seen, 200_000, 2_000_000, "123456".toCharArray(), "pw".toCharArray())
+        assertEquals(200_000L, shown(m, w.id).perTxSats)
+        assertEquals(2_000_000L, shown(m, w.id).perPeriodSats)
+        assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
+    }
+
     /** One wallet's change does not drop another wallet's reload. */
     @Test
     fun aChangeToAnotherWalletLetsAReloadLand() = runBlocking {

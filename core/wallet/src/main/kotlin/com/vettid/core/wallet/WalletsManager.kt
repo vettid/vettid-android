@@ -319,12 +319,11 @@ class WalletsManager(
     private var changedAt = 0L
 
     /**
-     * (GC #20070) The order of what is shown of one wallet: a `wallet.get` reload ([reload]), a list read ([refresh]) and a change
-     * made here ([showLocal]) each take a number from [walletReads] (a reload and a list read when they begin, a change when it
-     * is shown), and [walletAt] keeps, per wallet, the number of what is shown of it. A reload's answer is shown only if nothing
-     * of that wallet newer than its start is shown: a reload begun before a limit lowered here, or before a list read that was
-     * shown, never puts the older, higher limit back. As for lists, this assumes the vault answers in the order it was asked.
-     * Under [lock].
+     * (GC #20070, #22421) The order of what is shown of one wallet. The vault's `version` decides: a reload's answer, a list's
+     * entry or a change's patch at a version older than the one shown never replaces it, so an older, higher limit is never put
+     * back. At the same version a number breaks the tie: a reload and a list read take one from [walletReads] when they begin, a
+     * change made here when its request is sent, and [walletAt] keeps, per wallet, the number of what is shown of it. Under
+     * [lock].
      */
     private var walletReads = 0L
     private val walletAt = HashMap<String, Long>()
@@ -522,16 +521,16 @@ class WalletsManager(
     private fun sending(): Long = synchronized(lock) { ++walletReads }
 
     /**
-     * Shows [change] and marks each wallet it changed (added, removed or different) with [at] ([walletAt]). A wallet that shows a
-     * read begun after [at] and at a version no older than the change's (it already holds the change) is kept as shown, so an
-     * older patch never puts its version back. Under [lock].
+     * Shows [change] and marks each wallet it changed (added, removed or different) with [at] ([walletAt]). A wallet shown at the
+     * change's version or a newer one (it already holds the change) is kept as shown, so an older patch never puts its version
+     * back. Under [lock].
      */
     private fun showChanged(at: Long, change: (List<VaultWallet>) -> List<VaultWallet>) {
         val before = walletsFlow.value.associateBy { it.id }
         val after = change(walletsFlow.value).map { w ->
-            // The vault's version decides: a read numbered later may still have been answered before the change was applied
-            // (a request retried after a stale credential, or sent later than its number), and then it does not hold it.
-            before[w.id]?.takeIf { (walletAt[w.id] ?: 0L) > at && it.version >= w.version } ?: w
+            // The vault's version decides: a wallet shown at the change's version or a newer one already holds it (a read
+            // numbered either way may have been answered before or after the vault applied the change).
+            before[w.id]?.takeIf { it.version >= w.version } ?: w
         }
         walletsFlow.value = after
         val now = after.associateBy { it.id }
@@ -588,9 +587,11 @@ class WalletsManager(
         if (!stale && !listRead && seq <= changedAt) return@synchronized null
         changedAt = 0L
         listShown = seq
-        walletsFlow.value = list
-        // What of each wallet is shown now is this read's, begun at [at]: a reload begun before it is older ([reload]).
-        for (w in list) walletAt[w.id] = at
+        // A wallet shown at a newer version than this list's entry (a change made here or a reload since the list was read)
+        // keeps what is shown; every other entry is this read's, begun at [at] (a reload begun before it is older).
+        val before = walletsFlow.value.associateBy { it.id }
+        walletsFlow.value = list.map { w -> before[w.id]?.takeIf { it.version > w.version } ?: w }
+        for (w in list) if (before[w.id]?.let { it.version > w.version } != true) walletAt[w.id] = at
         listedFlow.value = true
         listFailureFlow.value = null
         listRead = true
@@ -701,7 +702,8 @@ class WalletsManager(
      * older than its answer and are dropped when they end; those begun after it are not. Under [lock].
      */
     private fun showReload(w: VaultWallet, at: Long, listAt: Long) {
-        if ((walletAt[w.id] ?: 0L) > at || walletsFlow.value.none { it.id == w.id }) return
+        val shown = walletsFlow.value.firstOrNull { it.id == w.id } ?: return
+        if (w.version < shown.version || w.version == shown.version && (walletAt[w.id] ?: 0L) > at) return
         if (listRead) listShown = maxOf(listShown, listAt + 1) else changedAt = maxOf(changedAt, listAt)
         walletsFlow.update { l -> l.map { if (it.id == w.id) w else it } }
         walletAt[w.id] = at

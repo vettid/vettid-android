@@ -147,8 +147,17 @@ internal class FakeWalletOps : WalletOps {
     var slowGet: CompletableDeferred<Unit>? = null
     val slowGetStarted = CompletableDeferred<Unit>()
 
+    /** When set, the next `wallet.get` waits here before it reads the wallet ([getEntered] completed first). */
+    var getHold: CompletableDeferred<Unit>? = null
+    val getEntered = CompletableDeferred<Unit>()
+
     override suspend fun get(walletId: String): VaultWallet {
         gets++
+        getHold?.let { hold ->
+            getHold = null
+            getEntered.complete(Unit)
+            hold.await()
+        }
         slowGet?.let { gate ->
             val asItWas = wallets[walletId] ?: refuse("wallet.get", "not_found")
             slowGet = null
