@@ -151,8 +151,15 @@ internal class FakeWalletOps : WalletOps {
     var getHold: CompletableDeferred<Unit>? = null
     val getEntered = CompletableDeferred<Unit>()
 
+    /** Holds for the next `wallet.get`s, in order: each completes its first when the get has begun, then waits for its second. */
+    val getHolds = ArrayDeque<Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>>()
+
     override suspend fun get(walletId: String): VaultWallet {
         gets++
+        synchronized(getHolds) { getHolds.removeFirstOrNull() }?.let { (entered, release) ->
+            entered.complete(Unit)
+            release.await()
+        }
         getHold?.let { hold ->
             getHold = null
             getEntered.complete(Unit)
@@ -276,6 +283,9 @@ internal class FakeWalletOps : WalletOps {
     var newGate: CompletableDeferred<Unit>? = null
     val newStarted = CompletableDeferred<Unit>()
 
+    /** (Tests of equal versions) An address issued leaves the wallet's version as it is. */
+    var addressKeepsVersion = false
+
     override suspend fun newAddress(walletId: String): WalletAddress {
         calls += "new"
         newStarted.complete(Unit)
@@ -287,7 +297,7 @@ internal class FakeWalletOps : WalletOps {
             list += it
             // The vault's version and next index move with every address it issues.
             wallets[walletId] = w.copy(
-                version = w.version + 1,
+                version = if (addressKeepsVersion) w.version else w.version + 1,
                 accounts = w.accounts.map { a -> if (a.type == chain.type) a.copy(nextReceive = list.size) else a },
             )
         }

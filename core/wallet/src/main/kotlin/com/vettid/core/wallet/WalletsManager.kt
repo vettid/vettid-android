@@ -301,10 +301,10 @@ class WalletsManager(
 
     /**
      * Each `wallet.list` read takes a number when it starts ([listReads]); a read whose number is below [listShown] is dropped
-     * when it ends. [listShown] is the number of the read whose list is shown, or one past every read begun before a change made
-     * here ([showLocal]). So a slow read never puts an older list (an older limit, a deleted wallet) back over a newer one
-     * or over a change made here. Reads are ordered by when they began, which assumes the vault answers them in the order they
-     * were sent. Under [lock].
+     * when it ends. [listShown] is the number of the read whose list is shown, or one past every read begun before a wallet was
+     * created, imported or deleted here ([showLocal]). So a slow read never puts an older list back over a newer one, nor a
+     * deleted wallet back or a new one away; an older limit in a list is kept out per wallet by the version ([showList]). Reads
+     * are ordered by when they began, which assumes the vault answers them in the order they were sent. Under [lock].
      */
     private var listReads = 0L
     private var listShown = 0L
@@ -505,18 +505,24 @@ class WalletsManager(
 
     /**
      * A change this phone made and the vault confirmed (a limit lowered or raised, a wallet created, imported or deleted, an
-     * address type): shown at once, and every list read that began before it is dropped when it ends, since its list is older
-     * than this change. Not before the first list was read: that read is what marks the wallets as listed ([listRead]).
+     * address type): shown at once. A wallet created, imported or deleted changes which wallets there are: every list read that
+     * began before it is dropped when it ends (its list would put the wallet back or take it away), and before the first list
+     * is read the change is kept for it ([changedAt]). A change of one wallet does not drop a list (GC #22464): the list's entry
+     * at an older version than the shown one keeps the shown one ([showList]), and a newer one (a further change on another
+     * device) is shown.
      */
     private fun showLocal(sentAt: Long? = null, change: (List<VaultWallet>) -> List<VaultWallet>) = synchronized(lock) {
-        // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
-        if (listRead) listShown = listReads + 1 else changedAt = listReads
+        val ids = walletsFlow.value.mapTo(HashSet()) { it.id }
         showChanged(sentAt ?: ++walletReads, change)
+        if (walletsFlow.value.mapTo(HashSet()) { it.id } != ids) {
+            // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
+            if (listRead) listShown = listReads + 1 else changedAt = listReads
+        }
     }
 
     /**
-     * (GC #20070) The number of a change made here, taken before its request is sent ([showLocal]'s `sentAt`): a reload sent
-     * after it reads the vault after the change, so its answer is newer and is not dropped for it.
+     * (GC #20070) The number of a change made here, taken before its request is sent ([showLocal]'s `sentAt`). It only breaks a
+     * tie at an equal version: a wallet's version never goes back within an open session, so the version decides.
      */
     private fun sending(): Long = synchronized(lock) { ++walletReads }
 
@@ -686,25 +692,24 @@ class WalletsManager(
      * address just issued. Best effort: a failed read leaves what was there.
      */
     private suspend fun reload(walletId: String, g: Long) {
-        // Its number, and the list reads begun so far, taken before it is sent: what it reads is newer than both.
-        val (at, listAt) = synchronized(lock) { ++walletReads to listReads }
+        // Its number, taken before it is sent: it breaks a tie at an equal version.
+        val at = synchronized(lock) { ++walletReads }
         try {
             val w = walletRead { ops().get(walletId) }
-            publish(g) { showReload(w, at, listAt) }
+            publish(g) { showReload(w, at) }
         } catch (_: VaultFailure) {
             // Kept as it was.
         }
     }
 
     /**
-     * (GC #20070) Shows a reload's answer [w], begun at [at] after the list reads up to [listAt] began, unless something newer of
-     * that wallet is shown (a change made here, a list read or a reload begun after it). The list reads begun before it are
-     * older than its answer and are dropped when they end; those begun after it are not. Under [lock].
+     * (GC #20070, #22421) Shows a reload's answer [w] of a wallet shown, begun at [at], unless the wallet is shown at a newer
+     * version, or at the same one from something begun after it (a change made here, a list read or another reload). It drops
+     * no list read: a list's older entry for this wallet keeps it ([showList]). Under [lock].
      */
-    private fun showReload(w: VaultWallet, at: Long, listAt: Long) {
+    private fun showReload(w: VaultWallet, at: Long) {
         val shown = walletsFlow.value.firstOrNull { it.id == w.id } ?: return
         if (w.version < shown.version || w.version == shown.version && (walletAt[w.id] ?: 0L) > at) return
-        if (listRead) listShown = maxOf(listShown, listAt + 1) else changedAt = maxOf(changedAt, listAt)
         walletsFlow.update { l -> l.map { if (it.id == w.id) w else it } }
         walletAt[w.id] = at
     }

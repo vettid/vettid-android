@@ -232,8 +232,7 @@ class WalletReloadOrderTest {
         withTimeout(WAIT_MS) { ops.getEntered.await() }
         // The vault's version moved with the address; the shown one did not. The lower goes at the vault's version.
         val issued = ops.wallets.getValue(w.id)
-        val lowered = ops.wallets.getValue(w.id).copy(version = shown(m, w.id).version)
-        ops.wallets[w.id] = lowered
+        ops.wallets[w.id] = ops.wallets.getValue(w.id).copy(version = shown(m, w.id).version)
         m.lowerCaps(w.id, 100_000, null)
         // Then another change on the vault (an address issued elsewhere) before the reload reads.
         ops.wallets[w.id] = ops.wallets.getValue(w.id).let { it.copy(version = it.version + 5, accounts = issued.accounts) }
@@ -278,6 +277,81 @@ class WalletReloadOrderTest {
         assertEquals(200_000L, shown(m, w.id).perTxSats)
         assertEquals(2_000_000L, shown(m, w.id).perPeriodSats)
         assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
+    }
+
+    private fun hold(): Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>> =
+        (CompletableDeferred<Unit>() to CompletableDeferred<Unit>()).also { synchronized(ops.getHolds) { ops.getHolds.addLast(it) } }
+
+    /**
+     * (GC #22464) A list read after another device lowered further is not dropped by this phone's own lower landing after it:
+     * the vault's newer version shows.
+     */
+    @Test
+    fun aListWithANewerLowerIsNotDroppedByALocalPatch() = runBlocking {
+        val w = wallet()
+        val m = manager()
+        m.open()
+        val reached = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        ops.capsReached = reached
+        ops.capsGate = gate
+        val lower = CoroutineScope(Dispatchers.Default).async { m.lowerCaps(w.id, 100_000, null) }
+        withTimeout(WAIT_MS) { reached.await() }
+        lowerElsewhere(w.id, 50_000)
+        val (list, listGate) = heldList(m)
+        gate.complete(Unit)
+        lower.await()
+        listGate.complete(Unit)
+        list.join()
+        assertEquals(50_000L, shown(m, w.id).perTxSats)
+        assertEquals(ops.wallets.getValue(w.id).version, shown(m, w.id).version)
+    }
+
+    /** (GC #22464) A change of one wallet leaves another wallet's reload, at the same version, to land. */
+    @Test
+    fun anotherWalletsReloadAtTheSameVersionLands() = runBlocking {
+        val a = wallet("01WALLETHELD00000000000001")
+        val b = wallet("01WALLETHELD00000000000002")
+        val m = manager()
+        m.open()
+        ops.addressKeepsVersion = true
+        val (entered, release) = hold()
+        val reload = CoroutineScope(Dispatchers.Default).async { m.newAddress(b.id) }
+        withTimeout(WAIT_MS) { entered.await() }
+        m.lowerCaps(a.id, 100_000, null)
+        ops.wallets[b.id] = ops.wallets.getValue(b.id).copy(tags = listOf("read later"))
+        release.complete(Unit)
+        reload.await()
+        assertEquals(listOf("read later"), shown(m, b.id).tags)
+    }
+
+    /**
+     * (GC #22464) A pending limit sent again after a conflict takes its number at the resend: a reload numbered between the
+     * conflict's own reload and the resend, read after it at the same version, does not replace what the resend showed.
+     */
+    @Test
+    fun aPendingLimitsResendIsNumberedWhenSent() = runBlocking {
+        val m = manager()
+        m.open()
+        val id = m.create("Savings", Network.TESTNET4, "pw".toCharArray(), WalletCaps(100_000, 1_000_000)).wallet.id
+        // Another device moved the version: the first send is a conflict, read again, then sent again.
+        ops.wallets[id] = ops.wallets.getValue(id).copy(version = 9)
+        ops.addressKeepsVersion = true
+        val (conflictRead, conflictRelease) = hold()
+        val (laterRead, laterRelease) = hold()
+        val settle = CoroutineScope(Dispatchers.Default).async { m.settleCaps(id) }
+        withTimeout(WAIT_MS) { conflictRead.await() }
+        // Numbered after the conflict's reload, before the resend.
+        val reload = CoroutineScope(Dispatchers.Default).async { m.newAddress(id) }
+        withTimeout(WAIT_MS) { laterRead.await() }
+        conflictRelease.complete(Unit)
+        settle.await()
+        val afterResend = shown(m, id)
+        ops.wallets[id] = ops.wallets.getValue(id).copy(tags = listOf("not versioned"))
+        laterRelease.complete(Unit)
+        reload.await()
+        assertEquals(afterResend.tags, shown(m, id).tags)
+        assertEquals(100_000L, shown(m, id).perTxSats)
     }
 
     /** One wallet's change does not drop another wallet's reload. */
