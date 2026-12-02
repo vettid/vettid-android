@@ -53,4 +53,41 @@ class LeaveGateTest {
             assertFalse("$t", t.popsSend())
         }
     }
+
+    /**
+     * The shell's ways out that pop Send go through the gate (the drawer, the indicator's list, the launch's route, a
+     * notification or the feed opening a top-level target), and the question is shown while one waits and Send holds a draft.
+     */
+    @Test
+    fun theShellsWaysOutGoThroughTheGate() {
+        val shell = java.io.File("src/main/kotlin/com/vettid/app/ui/AppShell.kt").readLines().map { it.trim() }
+        for (line in listOf(
+            "val leaveGate = remember(shell) { LeaveGate { shell.sendDraft.value } }",
+            "LaunchedEffect(sendDraft) { if (!sendDraft) leaveGate.cancel() }",
+            "val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }",
+            "if (route != null) leaveGate.leave { navController.navigateTopLevel(route) }",
+            "if (launchRoute != null && !gated) leaveGate.leave { navController.navigateTopLevel(launchRoute) }",
+            "if (t.popsSend()) leaveGate.leave(open) else open()",
+            "leave { nav.navigateTopLevel(ApprovalsRoute) }", // the opener's list (a request gone meanwhile)
+            "if (target.popsSend()) leaveGate.leave(open) else open()",
+            "if (leaveGate.pending != null && sendDraft) {",
+            "WalletLeaveQuestion(onDiscard = leaveGate::discard, onCancel = leaveGate::cancel)",
+        )) {
+            assertTrue(line, shell.contains(line))
+        }
+        // Every top-level navigation of the shell is one of those.
+        val direct = shell.filter {
+            "navigateTopLevel(" in it && "leaveGate.leave" !in it && "leave { nav." !in it && !it.startsWith("internal fun") &&
+                !it.startsWith("*")
+        }
+        // The rest are openFeedTarget's, which every caller guards by popsSend.
+        assertEquals("unguarded: $direct", listOf(
+            "FeedTarget.Connections -> navigateTopLevel(ConnectionsRoute)",
+            "FeedTarget.History -> navigateTopLevel(HistoryRoute)",
+            "FeedTarget.Security -> navigateTopLevel(SettingsRoute)",
+            "navigateTopLevel(SettingsRoute)",
+            "FeedTarget.Approvals -> navigateTopLevel(ApprovalsRoute)",
+            "FeedTarget.VoteList -> navigateTopLevel(VotesRoute)",
+        ), direct)
+    }
 }

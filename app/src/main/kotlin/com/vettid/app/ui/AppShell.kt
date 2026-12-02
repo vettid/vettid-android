@@ -254,7 +254,10 @@ fun AppShell(
     // member's finger is). Set after each composition from the check's cover, which is made below.
     val checkComing = remember { mutableStateOf(false) }
     val approvalOpener = remember(navController, scope) {
-        ApprovalOpener(navController, scope, pendingApproval, stillOpen, covered = { checkComing.value }, gated = { gatedNow })
+        ApprovalOpener(
+            navController, scope, pendingApproval, stillOpen, covered = { checkComing.value }, gated = { gatedNow },
+            leave = leaveGate::leave,
+        )
     }
     // A request a recreated activity was still waiting to open is taken up again once the shell has its back stack.
     LaunchedEffect(approvalOpener) {
@@ -761,6 +764,8 @@ internal class ApprovalOpener(
     private val stillOpen: (String) -> Boolean = { true },
     /** (GC #21519, #21550) Whether the daily check covers the shell or is about to: an opening then settles. */
     private val covered: () -> Boolean = { false },
+    /** (Owner b, GC #20067) The list, a top-level route, pops Send: it goes through the shell's [LeaveGate]. */
+    private val leave: (() -> Unit) -> Unit = { it() },
     /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there); then it settles (GC #21550). */
     private val gated: () -> Boolean = { false },
 ) {
@@ -787,7 +792,7 @@ internal class ApprovalOpener(
     /** The request is no longer waiting: the Approvals list, as the feed opens it. */
     private fun openList() {
         pending.value = null
-        nav.navigateTopLevel(ApprovalsRoute)
+        leave { nav.navigateTopLevel(ApprovalsRoute) }
     }
 
     /**
