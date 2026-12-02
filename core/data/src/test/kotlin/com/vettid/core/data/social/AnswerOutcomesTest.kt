@@ -98,8 +98,13 @@ class AnswerOutcomesTest {
         runCurrent()
         m.noteAnswer("auth:r1", AnswerOutcome.NOT_SENT)
         m.noteAnswer("auth:r1", null)
-        m.noteAnswer("auth:gone", AnswerOutcome.NOT_SENT)
+        m.noteAnswer("auth:r2", AnswerOutcome.NOT_SENT)
         runCurrent()
+        assertEquals(emptyMap<String, AnswerOutcome>(), m.answerOutcomes.value)
+        // A note for a request not listed then is not kept: it does not show when that request arrives.
+        m.onEvent(event("connection.authenticate.pending", ask("r2"), at(2)))
+        runCurrent()
+        assertEquals(listOf("auth:r1", "auth:r2"), m.keys())
         assertEquals(emptyMap<String, AnswerOutcome>(), m.answerOutcomes.value)
     }
 

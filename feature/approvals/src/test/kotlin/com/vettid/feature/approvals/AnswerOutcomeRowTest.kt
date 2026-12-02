@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.vettid.core.data.social.AnswerOutcome
 import com.vettid.core.data.social.Approval
 import com.vettid.core.ui.components.ShellChrome
@@ -47,10 +48,25 @@ class AnswerOutcomeRowTest {
         rule.onNodeWithText("Asked again. Open it to answer.").assertIsDisplayed()
     }
 
+    /** An ask in a batch, once the batch is opened, says its outcome too. */
+    @Test
+    fun anAskInABatchSaysItsOutcome() {
+        val grant = Approval.GrantRequest(
+            "g1", "c1", listOf(com.vettid.core.data.social.GrantEntry("category", "insurance", null, false)), 1, null, null,
+            now.plusSeconds(60), null,
+        )
+        val state = ApprovalsUiState(
+            loading = false, approvals = listOf(grant, auth), outcomes = mapOf(grant.key to AnswerOutcome.NOT_SENT),
+        )
+        rule.setContent { ApprovalsScreen(state, ShellChrome("Sam", onMenuClick = {}, onAvatarClick = {})) }
+        rule.onNodeWithTag("approval_batch_toggle_batch:${auth.key}").performClick()
+        rule.onNodeWithTag("approval_outcome_${grant.key}", useUnmergedTree = true).assertExists()
+    }
+
     @Test
     fun noOutcomeNoLine() {
         shown(null)
         rule.onNodeWithTag("approval_${auth.key}").assertIsDisplayed()
-        rule.onNodeWithTag("approval_outcome_${auth.key}").assertDoesNotExist()
+        rule.onNodeWithTag("approval_outcome_${auth.key}", useUnmergedTree = true).assertDoesNotExist()
     }
 }
