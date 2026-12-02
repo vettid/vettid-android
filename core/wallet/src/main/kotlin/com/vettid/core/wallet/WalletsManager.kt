@@ -522,7 +522,24 @@ class WalletsManager(
         // create or delete crossing two lists).
         if (membership) {
             // Every read begun so far is older than this change (a read is dropped when its number is below listShown).
-            if (listRead) listShown = listReads + 1 else changedAt = listReads
+            if (listRead) {
+                // (GC #22530) A read begun after the list shown is in flight (or failed): dropped here, it may hold another
+                // device's newer limit, and that device's `wallet.changed` does not come back to this phone. Read again, as an
+                // event does.
+                if (listReads > listShown) readAgainSoon()
+                listShown = listReads + 1
+            } else {
+                changedAt = listReads
+            }
+        }
+    }
+
+    /** The list again once a burst is over ([EVENT_DEBOUNCE_MS]); one pending at a time. Under [lock]. */
+    private fun readAgainSoon() {
+        pendingRefresh?.cancel()
+        pendingRefresh = scope.launch {
+            delay(EVENT_DEBOUNCE_MS)
+            attempt { refresh() }
         }
     }
 
@@ -616,14 +633,19 @@ class WalletsManager(
         true
     }
 
-    /** `sync.event` `wallet.changed`, `wallet.deleted`, `wallet.signed`: the list again, once the burst is over (only while open). */
+    /**
+     * `sync.event` `wallet.changed`, `wallet.deleted`, `wallet.signed`: the list again, once the burst is over (only while open).
+     * (GC #22530) A `wallet.deleted` before the first list is shown is kept for it ([showLocal]'s membership: a first list read
+     * begun before the event is read again), so the deleted wallet is not shown; the other events wait for that first list.
+     */
     @Suppress("ReturnCount")
     fun onEvent(type: String, body: JsonObject) {
         if (type != "sync.event") return
         val kind = VaultJson.str(body, "kind") ?: return
         if (kind !in EVENTS) return
         synchronized(lock) {
-            if (!open || !listedFlow.value) return
+            if (!open) return
+            if (!listedFlow.value && kind != "wallet.deleted") return
             if (kind == "wallet.deleted") {
                 VaultJson.str(body, "wallet_id")?.let { id ->
                     showLocal(membership = true) { l -> l.filterNot { it.id == id } }
@@ -633,12 +655,10 @@ class WalletsManager(
                     dropPending(id)
                     scope.launch { flags.forget(id) }
                 }
+                // Before the first list: that list's own read is read again ([staleFirstList]); nothing more to ask.
+                if (!listedFlow.value) return
             }
-            pendingRefresh?.cancel()
-            pendingRefresh = scope.launch {
-                delay(EVENT_DEBOUNCE_MS)
-                attempt { refresh() }
-            }
+            readAgainSoon()
         }
     }
 
