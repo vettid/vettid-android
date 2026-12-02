@@ -46,6 +46,7 @@ import com.vettid.core.data.vault.shownInShell
 import com.vettid.core.ui.components.FullScreenProgress
 import com.vettid.core.ui.components.InfoBanner
 import com.vettid.core.ui.components.UrgentBanner
+import com.vettid.feature.approvals.ApprovalsDeciding
 import com.vettid.feature.onboarding.AppLockScreen
 import com.vettid.feature.onboarding.FinishMovePane
 import com.vettid.feature.onboarding.FinishMoveViewModel
@@ -155,6 +156,10 @@ fun VettIdApp(
     // answered, instead of the unlock screen in between (the phone is locked all the same; a failure then shows it).
     val finishingMove by viewModel.finishingMove.collectAsStateWithLifecycle()
     RootDestinationEffect(nav, target, locked, hold = holdsRoot(phase, finishingMove))
+    // (GC #21550, 2) The app lock engages, or the vault's unlock (or any other screen) takes the place of the open app:
+    // a cover comes up, so a request screen restored under it settles before its decisions go live.
+    val shellGone = locked || phase != AppPhase.Unlocked
+    LaunchedEffect(shellGone) { if (shellGone) ApprovalsDeciding.coverUp() }
 
     // Debug builds, and the staging build made for the two-phone call tests, expose test tags as resource ids, so
     // that adb (uiautomator) can drive two phones at once.

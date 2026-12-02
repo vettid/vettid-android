@@ -128,6 +128,11 @@ class NotificationOpenInbox(
         flow.value = null
     }
 
+    /** [tap] was taken: cleared only if it is still the one waiting (a newer tap that came meanwhile stays). */
+    fun consume(tap: Open) {
+        flow.compareAndSet(tap, null)
+    }
+
     /**
      * The member locked the vault on this phone, or this phone is wiped: a tap not yet taken is dropped, so it never opens
      * anything at a later unlock. A lock the phone only learns of (the vault locked itself or elsewhere), a cold start and a
