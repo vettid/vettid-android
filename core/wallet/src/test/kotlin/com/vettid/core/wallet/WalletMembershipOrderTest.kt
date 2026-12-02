@@ -44,13 +44,14 @@ class WalletMembershipOrderTest {
         scopes.clear()
     }
 
-    private fun manager() = WalletsManager(
+    private fun manager(eventDebounceMs: Long = WalletsManager.EVENT_DEBOUNCE_MS) = WalletsManager(
         CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it },
         { ops },
         { n -> chain.open(n) },
         WalletFlags(flagsFile),
         { it == Network.SIGNET || it == Network.TESTNET4 },
         { Instant.parse("2026-10-31T20:00:00Z") },
+        eventDebounceMs = eventDebounceMs,
     )
 
     private fun wallet(id: String) = WalletFixtures.wallet(id = id).also { ops.wallets[id] = it }
@@ -326,6 +327,19 @@ class WalletMembershipOrderTest {
         assertEquals(0, ops.calls.count { it == "list" } - after)
     }
 
+    /** (GC #22591) The read again waits the manager's own wait: a long one reads nothing within the usual one's time. */
+    @Test
+    fun theReadAgainWaitsTheManagersWait() = runBlocking {
+        wallet(A)
+        wallet(B)
+        val m = manager(eventDebounceMs = 60_000)
+        m.open()
+        val before = ops.calls.count { it == "list" }
+        m.delete(B, "pw".toCharArray())
+        kotlinx.coroutines.delay(WalletsManager.EVENT_DEBOUNCE_MS * 3)
+        assertEquals(0, ops.calls.count { it == "list" } - before)
+    }
+
     /** (GC #22591) A lock and a reopen within the wait: the reopen's own read, and no second one from before the lock. */
     @Test
     fun aLockWithinTheWaitCancelsTheReadAgain() = runBlocking {
@@ -367,7 +381,8 @@ class WalletMembershipOrderTest {
             m.create("New", Network.TESTNET4, "pw".toCharArray(), null)
             ops.failListFrom = 2
         }
-        eventually { m.listFailure.value != null }
+        // At once, before the read again's wait: the failure is kept with the stale list.
+        assertTrue(m.listFailure.value != null)
         assertTrue(A in shownIds(m))
         // (GC #22591) And the list is read again after the wait (here refused again: the failure stays).
         eventually { ops.calls.count { it == "list" } >= 3 }
