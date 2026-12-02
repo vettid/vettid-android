@@ -108,7 +108,8 @@ internal class CallCamera(
     fun setWanted(on: Boolean, active: Boolean) {
         wanted = on
         val live = active && videoTrack != null
-        if (live && on && cameraTrack && capturer == null) reopen()
+        val letGo = cameraTrack && capturer == null // after a failed switch
+        if (live && on && letGo) reopen()
         if (live && capturer != null) apply()
     }
 
