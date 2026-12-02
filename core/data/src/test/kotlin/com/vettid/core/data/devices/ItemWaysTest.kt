@@ -306,6 +306,19 @@ class ItemWaysTest {
         assertEquals(HostProblem.TOO_MANY, ItemWaysRules.addHostProblem((1..8).map { "h$it.example.com" }, "x.example.com"))
     }
 
+    /** (GC #20230) The host's limits, at the limit and one over: a 253-byte name, a 63-byte label, port 65,535. */
+    @Test
+    fun hostLimits() {
+        val name253 = "a".repeat(63) + "." + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(61)
+        assertEquals(253, name253.length)
+        assertNull(ItemWaysRules.hostProblem(name253))
+        assertEquals(HostProblem.NOT_A_HOST, ItemWaysRules.hostProblem(name253 + "d"))
+        assertNull(ItemWaysRules.hostProblem("a".repeat(63) + ".example.com"))
+        assertEquals(HostProblem.NOT_A_HOST, ItemWaysRules.hostProblem("a".repeat(64) + ".example.com"))
+        assertNull(ItemWaysRules.hostProblem("api.example.com:65535"))
+        assertNull(ItemWaysRules.hostProblem("api.example.com:1"))
+    }
+
     @Test
     fun headerAndPrefixChecks() {
         for (h in listOf("Authorization", "X-Api-Key", "x_token", "a".repeat(64))) assertTrue(h, ItemWaysRules.headerValid(h))

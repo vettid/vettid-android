@@ -627,6 +627,7 @@ class CallsController(
     override fun setRoute(route: AudioRoute) {
         note("set route=$route")
         memberRouteChosen = true
+        audio.memberChoseRoute() // (GC #22238) the member's choice alone clears the headsets just added
         audio.setRoute(route)
     }
 

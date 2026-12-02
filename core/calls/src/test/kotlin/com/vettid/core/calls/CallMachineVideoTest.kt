@@ -1524,6 +1524,49 @@ class CallMachineVideoTest {
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as? CallState.Ended)?.reason)
     }
 
+    /**
+     * (GC #22021 item 3) The app gone to the background before the engine's stop arrives (the camera turned off for the
+     * background meanwhile): the choice still goes off, the line waits for the return, and the return starts nothing.
+     */
+    @Test
+    fun aCameraStopArrivingAfterTheBackgroundIsStillTold() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        m.appInBackground(true)
+        runCurrent()
+        assertEquals(false, engine.cameraOn)
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertTrue("not told while away", told.isEmpty())
+        assertFalse(live(m).cameraOn)
+        m.appInBackground(false)
+        runCurrent()
+        assertEquals(listOf(CallNotice.CAMERA_STOPPED), told.map { it.notice })
+        assertEquals("the return starts no camera", false, engine.cameraOn)
+        assertFalse(live(m).cameraRunning)
+    }
+
+    /** (GC #22021 item 3) A stop arriving after the member turned the camera off says nothing. */
+    @Test
+    fun aCameraStopAfterCameraOffSaysNothing() = runTest {
+        val m = machine()
+        val engine = callerActive(m, video = true)
+        val told = mutableListOf<CallLine>()
+        backgroundScope.launch { m.notices.collect { told += it } }
+        runCurrent()
+        m.setCameraOn(false)
+        runCurrent()
+        engine.emit(MediaEvent.CameraStopped)
+        runCurrent()
+        assertTrue(told.isEmpty())
+        m.setCameraOn(true)
+        runCurrent()
+        assertTrue("the member's choice stands", live(m).cameraRunning)
+    }
+
     /** (GC #21900 item 4) The camera stopping while away: its line waits for the return. */
     @Test
     fun aCameraStoppedWhileAwayIsToldOnTheReturn() = runTest {
@@ -1832,5 +1875,77 @@ class CallMachineVideoTest {
         runCurrent()
         assertTrue(m.state.value is CallState.Live)
     }
-}
 
+    /**
+     * (The pair on #474, nit) An own restart rolled back, its seq used again and that offer answered and applied: a late
+     * copy of an answer at that seq asks for no restoring offer.
+     */
+    @Test
+    fun aReusedSeqAppliedClearsItsRollbackMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged() // the restart again, at the same seq (no response: its vault never said it had it)
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 again: ${updatesSent()}", updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        val sent = updatesSent().size
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertEquals("no restoring offer: ${updatesSent()}", sent, updatesSent().size)
+        assertTrue(m.state.value is CallState.Live)
+    }
+
+    /**
+     * (GC #22230 item 3) An own restart its vault accepted, then rolled back unanswered: another offer at a higher seq
+     * applied keeps the mark, so a late answer at the rolled-back seq still asks for a restoring offer.
+     */
+    @Test
+    fun anotherSeqAppliedKeepsTheRollbackMark() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 out: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(1,") })
+        advanceTimeBy(60_000) // unanswered past its window: rolled back
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 2 out: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(2,") })
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 2, CallWire.MEDIA_AUDIO))
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertTrue("the restoring offer: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(3,") })
+    }
+
+    /**
+     * (GC #22230 item 3) A rolled-back restart's seq used again while that copy's vault response is still out: an answer
+     * at the seq may be the first copy's, so the mark stays until the vault accepts the reuse, and the next answer at the
+     * seq still asks for the restoring offer.
+     */
+    @Test
+    fun anAnswerAloneKeepsTheRollbackMarkOfAReusedSeq() = runTest {
+        val m = machine()
+        callerActive(m)
+        signalling.updateOfferResult = { throw java.io.IOException("no response") }
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        signalling.updateOfferResult = { com.vettid.core.vault.UpdateWindow(T0.plusSeconds(30), T0) }
+        signalling.updateGate = gate() // the reuse's response from its vault waits
+        m.networkChanged()
+        advanceTimeBy(2_001)
+        assertTrue("seq 1 again: ${updatesSent()}", updatesSent().count { it.startsWith("updateOffer(1,") } >= 2)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO)) // the first copy's, maybe
+        runCurrent()
+        assertTrue(m.state.value is CallState.Live)
+        signalling.deliver(update(ReceivedUpdate.ROLE_ANSWER, 1, CallWire.MEDIA_AUDIO))
+        advanceTimeBy(10_000)
+        assertTrue("the restoring offer: ${updatesSent()}", updatesSent().any { it.startsWith("updateOffer(2,") })
+    }
+}
