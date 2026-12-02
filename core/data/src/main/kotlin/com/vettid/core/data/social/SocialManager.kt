@@ -354,6 +354,31 @@ class SocialManager internal constructor(
 
     override val withdrawn: StateFlow<Set<String>> = withdrawnFlow.asStateFlow()
 
+    /** (GC #20099) The outcomes noted for listed requests ([noteAnswer]); pruned to the list, cleared with it. */
+    private val answeredFlow = MutableStateFlow<Map<String, AnswerOutcome>>(emptyMap())
+
+    override fun noteAnswer(key: String, outcome: AnswerOutcome?) = answeredFlow.update { m ->
+        when {
+            outcome == null -> m - key
+            approvals.value.any { it.key == key } -> m + (key to outcome)
+            else -> m
+        }
+    }
+
+    override val answerOutcomes: StateFlow<Map<String, AnswerOutcome>> =
+        combine(answeredFlow, approvals) { noted, list -> AnswerOutcomes.shown(noted, list) }
+            .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    init {
+        // A request that leaves the list takes its outcome with it: it does not come back if the request is listed again.
+        scope.launch {
+            approvals.collect { list ->
+                val keys = list.mapTo(HashSet()) { it.key }
+                answeredFlow.update { m -> if (m.keys.all { it in keys }) m else m.filterKeys { it in keys } }
+            }
+        }
+    }
+
     override val peerDeclines: StateFlow<List<PeerDecline>> = declinesFlow.asStateFlow()
 
     private fun now(): Instant = Instant.now(clock)
@@ -423,6 +448,7 @@ class SocialManager internal constructor(
         // The pending.list state first, inside the lock that clears the events (see [dropLocal]); the file last, and its
         // failure is thrown to the lock's steps (retry, then end the process), after everything else is dropped.
         pendingFailureFlow.value = null
+        answeredFlow.value = emptyMap()
         withdrawnFlow.value = emptySet()
         synchronized(notFoundKeys) { notFoundKeys.clear() }
         dropReads()
@@ -436,6 +462,7 @@ class SocialManager internal constructor(
      */
     fun forgetPending() {
         pendingFailureFlow.value = null
+        answeredFlow.value = emptyMap()
         synchronized(localLock) {
             holdEpoch.incrementAndGet()
             // "Not now" answers are memory only and not kept while held (the list is read again after the check).
@@ -474,6 +501,7 @@ class SocialManager internal constructor(
     /** Forgets everything (sign-out with a new vault, or a deleted vault). */
     fun clear() {
         pendingFailureFlow.value = null
+        answeredFlow.value = emptyMap()
         withdrawnFlow.value = emptySet()
         synchronized(notFoundKeys) { notFoundKeys.clear() }
         dropReads()

@@ -53,6 +53,15 @@ class FakeSocial : ConnectionsRepository, MessagesRepository, ApprovalsRepositor
     override val requestEnds = MutableStateFlow<Map<String, RequestEnd>>(emptyMap())
     override val peerDeclines = MutableStateFlow<List<PeerDecline>>(emptyList())
     override val withdrawn = MutableStateFlow<Set<String>>(emptySet())
+
+    /** (GC #20099) Every [noteAnswer], in order; [answerOutcomes] holds what is noted. */
+    val notedAnswers = mutableListOf<Pair<String, com.vettid.core.data.social.AnswerOutcome?>>()
+    override val answerOutcomes = MutableStateFlow<Map<String, com.vettid.core.data.social.AnswerOutcome>>(emptyMap())
+
+    override fun noteAnswer(key: String, outcome: com.vettid.core.data.social.AnswerOutcome?) {
+        notedAnswers += key to outcome
+        answerOutcomes.value = if (outcome == null) answerOutcomes.value - key else answerOutcomes.value + (key to outcome)
+    }
     override val pendingReadFailure = MutableStateFlow<com.vettid.core.data.vault.VaultFailure?>(null)
     override val reloading = MutableStateFlow(false)
     override val reloadFailure = MutableStateFlow<com.vettid.core.data.vault.VaultFailure?>(null)

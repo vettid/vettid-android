@@ -159,6 +159,16 @@ interface ApprovalsRepository {
     val withdrawn: StateFlow<Set<String>> get() = NO_WITHDRAWN
 
     /**
+     * (ANDROID-PLAN §4 "The approvals indicator" 9, GC #20099) What the last answer from this phone to each request still
+     * listed came to, by its `key`, when it did not simply succeed; and [AnswerOutcome.ASKED_AGAIN] for a request the vault
+     * referred again, until this phone answers it. Memory only: gone when the request leaves the list, at a lock and at the hold.
+     */
+    val answerOutcomes: StateFlow<Map<String, AnswerOutcome>> get() = NO_OUTCOMES
+
+    /** The last answer to the listed request [key] came to [outcome] (null: it succeeded, nothing to say). Not kept once unlisted. */
+    fun noteAnswer(key: String, outcome: AnswerOutcome?) = Unit
+
+    /**
      * Opens the credential's unlock window with [password] and signs the challenge (§10.4) in the purpose form, sending no
      * document hash. Refused ([com.vettid.core.data.vault.FailureKind.OTHER], `document_not_shown`, before the unlock window
      * opens and with nothing sent) for a challenge held with a document (0.89.0 "Approval documents"), which is approved
@@ -235,3 +245,30 @@ class DeviceDecision(val result: String? = null, val expiresAt: java.time.Instan
 }
 
 private val NO_WITHDRAWN: StateFlow<Set<String>> = kotlinx.coroutines.flow.MutableStateFlow(emptySet())
+private val NO_OUTCOMES: StateFlow<Map<String, AnswerOutcome>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+
+/** (GC #20099) What a request's last answer came to, as its row in the Approvals list says (owner-approved texts, #22416). */
+enum class AnswerOutcome {
+    /** The answer may not have reached the vault: "Your answer wasn't sent. Open it to try again." */
+    NOT_SENT,
+
+    /** The vault refused it for a reason the request's screen explains: "Your answer wasn't accepted. Open it to see why." */
+    NOT_ACCEPTED,
+
+    /** The vault referred the request again (§6.8 step 4): "Asked again. Open it to answer." */
+    ASKED_AGAIN,
+    ;
+
+    companion object {
+        /** The failures where the answer may not have reached the vault; every other one was the vault's refusal. */
+        private val UNSENT = setOf(
+            com.vettid.core.data.vault.FailureKind.NETWORK,
+            com.vettid.core.data.vault.FailureKind.NO_RESPONSE,
+            com.vettid.core.data.vault.FailureKind.VAULT_UNAVAILABLE,
+            com.vettid.core.data.vault.FailureKind.SERVICE_PAUSED,
+            com.vettid.core.data.vault.FailureKind.ROUTE_PENDING,
+        )
+
+        fun of(kind: com.vettid.core.data.vault.FailureKind): AnswerOutcome = if (kind in UNSENT) NOT_SENT else NOT_ACCEPTED
+    }
+}
