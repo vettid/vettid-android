@@ -34,4 +34,15 @@ class CameraSwitchTest {
         assertFalse("its capture stopped", s.error(captureGen = 6, capturing = false))
         assertFalse("no switch of ours running", CameraSwitch().error(captureGen = 6, capturing = true))
     }
+
+    /** (GC #22019) Camera on reopens a camera let go; Camera off never does, nor a voice track or one still held. */
+    @Test
+    fun onlyCameraOnReopens() {
+        assertTrue(CallCamera.shouldReopen(live = true, on = true, cameraTrack = true, hasCapturer = false))
+        assertFalse("Camera off", CallCamera.shouldReopen(live = true, on = false, cameraTrack = true, hasCapturer = false))
+        assertFalse("not live", CallCamera.shouldReopen(live = false, on = true, cameraTrack = true, hasCapturer = false))
+        assertFalse("not a camera track", CallCamera.shouldReopen(live = true, on = true, cameraTrack = false, hasCapturer = false))
+        assertFalse("still held", CallCamera.shouldReopen(live = true, on = true, cameraTrack = true, hasCapturer = true))
+    }
 }
+

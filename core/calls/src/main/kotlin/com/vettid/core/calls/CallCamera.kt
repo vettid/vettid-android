@@ -107,18 +107,31 @@ internal class CallCamera(
      */
     fun setWanted(on: Boolean, active: Boolean) {
         wanted = on
+        if (shouldReopen(active && videoTrack != null, on, cameraTrack, capturer != null)) reopen()
         val live = active && videoTrack != null
-        val letGo = cameraTrack && capturer == null // after a failed switch
-        if (live && on && letGo) reopen()
         if (live && capturer != null) apply()
     }
 
-    /** (GC #22003) The camera let go after a failed switch, opened fresh (its facing read again at the open). */
+    /**
+     * (GC #22003) The camera let go after a failed switch, opened fresh (its facing read again at the open). (GC #22019)
+     * One that cannot be opened is the camera failing: off, and told.
+     */
     private fun reopen() {
         val ctx = context
         val helper = textures
         val s = source
-        if (ctx != null && helper != null && s != null) capturer = open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) }
+        if (ctx != null && helper != null && s != null) {
+            capturer = runCatching { open(ctx)?.also { it.initialize(helper, ctx, s.capturerObserver) } }.getOrNull()
+        }
+        if (capturer == null) {
+            wanted = false
+            onFailed()
+        }
+    }
+
+    private fun letGo() {
+        runCatching { capturer?.dispose() }
+        capturer = null
     }
 
     /**
@@ -149,7 +162,12 @@ internal class CallCamera(
                 // stopped, off, and told; the capturer is let go (it may be left on the other camera), and Camera on
                 // opens it fresh. A stale error does nothing.
                 override fun onCameraSwitchError(errorDescription: String?) = post {
-                    if (switching.error(captureGen, capturing && capturer === cam)) failed(letGo = true)
+                    when {
+                        switching.error(captureGen, capturing && capturer === cam) -> failed(letGo = true)
+                        // (GC #22019) A stale error with the camera off: the capturer may be left on the other camera
+                        // (its name is the target already), so it is let go and Camera on opens it fresh. Not a failure.
+                        capturer === cam && !capturing -> letGo()
+                    }
                 }
             },
             other,
@@ -165,6 +183,7 @@ internal class CallCamera(
         if (capturing) runCatching { capturer?.stopCapture() }
         capturing = false
         captureGen++ // an event of the capture stopped here is stale
+        cameraTrack = false // (GC #22019) nothing reopens after a deliberate stop
         runCatching { capturer?.dispose() }
         capturer = null
     }
@@ -208,10 +227,7 @@ internal class CallCamera(
         capturing = false
         captureGen++
         wanted = false
-        if (letGo) {
-            runCatching { capturer?.dispose() }
-            capturer = null
-        }
+        if (letGo) letGo()
         startBlack()
         onFailed()
     }
@@ -265,6 +281,13 @@ internal class CallCamera(
     }
 
     companion object {
+        /**
+         * (GC #22019) Camera on, with the camera let go after a failed switch, opens it again: only for a live camera
+         * track wanted on. Camera off never reopens it.
+         */
+        internal fun shouldReopen(live: Boolean, on: Boolean, cameraTrack: Boolean, hasCapturer: Boolean): Boolean =
+            live && on && cameraTrack && !hasCapturer
+
         /** Whether the phone has a usable camera at all (the call buttons are hidden without one). */
         fun hasCamera(ctx: Context): Boolean = facings(ctx).isNotEmpty()
 

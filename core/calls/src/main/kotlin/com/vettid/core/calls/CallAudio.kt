@@ -217,6 +217,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
         active = false
         request.clear()
         rerouteOwed = false
+        headsetAdded = false
         main.removeCallbacks(holdEnded)
         runCatching { manager.unregisterAudioDeviceCallback(devices) }
         runCatching { manager.removeOnCommunicationDeviceChangedListener(changed) }
@@ -259,7 +260,8 @@ class AndroidCallAudio(context: Context) : CallAudio {
         internal fun rerouteTo(current: AudioRoute?, routes: List<AudioRoute>, headsetAdded: Boolean = false): AudioRoute? {
             val preferred = PREFERRED.firstOrNull { it in routes } ?: return null
             // (The lead's ruling GC #22003) The speaker stands through any change but a headset newly added.
-            val keep = current == AudioRoute.SPEAKER && !headsetAdded
+            // (GC #22019) A headset "added" that is not a call route yet leaves the earpiece preferred: no move either.
+            val keep = current == AudioRoute.SPEAKER && (!headsetAdded || preferred == AudioRoute.EARPIECE)
             return preferred.takeIf { it != current && !keep }
         }
 

@@ -78,6 +78,7 @@ class RouteRequestTest {
         assertEquals("a headset leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone, false))
         assertEquals("one of two headsets leaving: the speaker stays", null, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, false))
         assertEquals("a headset added takes it", AudioRoute.WIRED, to(AudioRoute.SPEAKER, phone + AudioRoute.WIRED, true))
+        assertEquals("a headset added that is no call route yet: the speaker stays", null, to(AudioRoute.SPEAKER, phone, true))
         assertEquals("a headset leaving from itself: the earpiece", AudioRoute.EARPIECE, to(AudioRoute.WIRED, phone, false))
         val both = phone + AudioRoute.BLUETOOTH + AudioRoute.WIRED
         assertEquals("Bluetooth first", AudioRoute.BLUETOOTH, to(AudioRoute.EARPIECE, both, false))
