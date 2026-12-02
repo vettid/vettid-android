@@ -601,7 +601,7 @@ class HeldRequestsTest {
     }
 
     /**
-     * (#20230) Every cap of a run's files and a proxy's length (VAULT-MESSAGING §10.11) is accepted exactly at its limit and
+     * (GC #20230) Every cap of a run's files and a proxy's length (VAULT-MESSAGING §10.11) is accepted exactly at its limit and
      * refused one over, so a `>` read as `>=` (or the reverse) is caught.
      */
     @Test
@@ -643,5 +643,28 @@ class HeldRequestsTest {
         assertEquals(HeldRequest.Unshown, held(PROXY_BODY.replace("3600", "59"), PROXY_NOTE))
         assertEquals(3_600, (held(PROXY_BODY, PROXY_NOTE) as HeldRequest.ItemProxy).seconds)
         assertEquals(HeldRequest.Unshown, held(PROXY_BODY.replace("3600", "3601"), PROXY_NOTE))
+    }
+
+    /** (GC #20230) The lower bounds, and the byte caps counted in UTF-8 bytes, not characters. */
+    @Test
+    fun lowerBoundsAndBytesNotCharacters() {
+        val inputsOnly = ""","flags":["member_files"],"folders":{}"""
+        val files = ""","flags":["member_files"],"folders":{$outEntry}""".replace("{,", "{")
+        // An empty output name is refused; an input of 0 bytes is accepted (a non-negative integer).
+        assertEquals(HeldRequest.Unshown, run(withFiles(output = """{"folder":"/home/me/out","names":[""]}"""), files))
+        val empty = run(withFiles("""[{"path":"/home/me/empty.txt","size":0}]"""), inputsOnly) as HeldRequest.ItemRun
+        assertEquals(0L, empty.inputs[0].size)
+        // A name of 255 bytes in 128 characters accepted, 256 bytes in 128 characters refused.
+        val e = String(intArrayOf(0xE9), 0, 1) // two bytes in UTF-8
+        val n255 = e.repeat(127) + "x"
+        assertEquals(n255, (run(withFiles(output = """{"folder":"/home/me/out","names":["$n255"]}"""), files) as HeldRequest.ItemRun).output!!.names[0])
+        assertEquals(HeldRequest.Unshown, run(withFiles(output = """{"folder":"/home/me/out","names":["${e.repeat(128)}"]}"""), files))
+        // 16,384 bytes of input paths in about half as many characters; one byte more refused.
+        fun paths(last: String) = "[" + (listOf(e.repeat(1632), e.repeat(1632), e.repeat(1632), e.repeat(1632), last))
+            .mapIndexed { i, d -> """{"path":"/home/me/$d/f${i + 1}","size":1}""" }.joinToString(",") + "]"
+        val atLimit = run(withFiles(paths(e.repeat(1634))), inputsOnly) as HeldRequest.ItemRun
+        assertEquals(16_384, atLimit.inputs.sumOf { it.path.toByteArray(Charsets.UTF_8).size })
+        assertTrue(atLimit.inputs.sumOf { it.path.length } < 16_384)
+        assertEquals(HeldRequest.Unshown, run(withFiles(paths(e.repeat(1634) + "x")), inputsOnly))
     }
 }
