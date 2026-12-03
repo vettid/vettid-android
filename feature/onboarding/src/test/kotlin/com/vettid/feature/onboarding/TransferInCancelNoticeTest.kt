@@ -62,13 +62,17 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         vault.abandonKeepsPaired = true
         val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(first)
+        vault.waitingGates.addLast(second)
         vm.cancel()
         vm.confirmCancel()
         advanceTimeBy(100)
         vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
         first.complete(Unit) // the first read-back fails
+        advanceTimeBy(100)
         vault.waitingFailure = null
+        second.complete(Unit) // the second finds the transfer
         advanceTimeBy(100)
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
         assertEquals(CancelNotice.REFUSED, vm.uiState.value.cancelNotice)
@@ -80,12 +84,16 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         val vm = waitingFor(120)
         pasteBeforeTheReadBack(vm, other)
         val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(first)
+        vault.waitingGates.addLast(second)
         vm.confirmCancel()
         advanceTimeBy(100)
         vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
         first.complete(Unit)
+        advanceTimeBy(100)
         vault.waitingFailure = null
+        second.complete(Unit)
         advanceTimeBy(100)
         assertEquals(other, vault.lastTransferCode)
         assertNull(vm.uiState.value.cancelNotice)
