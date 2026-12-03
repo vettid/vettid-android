@@ -16,6 +16,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.vettid.core.relay.TransportRetry
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -60,7 +61,10 @@ object SnackLinks {
     }
 }
 
-/** A secret field of an item to add: its label, and its value, held as characters so it can be wiped. */
+/**
+ * A secret field of an item to add: its label, and its value, held as characters so it can be wiped. Best effort: the
+ * JSON reader's and the create's own copies are strings the JVM cannot wipe; they are dropped, and go with the garbage.
+ */
 class SnackField internal constructor(val label: String, value: CharArray) {
     private var held: CharArray? = value
 
@@ -170,11 +174,14 @@ object SnackBundles {
         return SnackField(label, value.toCharArray())
     }
 
-    /** A string of 1 to [max] characters (code points). */
+    /**
+     * A string of 1 to [max] characters (code points), as it would be sent: one the editor would trim is refused, so the
+     * preview never shows an item the vault would not store as shown.
+     */
     private fun text(v: Any?, max: Int): String? {
         val s = (v as? JsonString)?.value ?: return null
         val n = s.codePointCount(0, s.length)
-        return s.takeIf { n in 1..max }
+        return s.takeIf { n in 1..max && CanonicalForms.trim(it) == it }
     }
 }
 
@@ -201,12 +208,15 @@ fun interface SnackClaims {
 
 /**
  * `POST https://snacks.vettid.org/api/claim/<claimId>` with `{"k":"<k>"}`: no cookies, no cache, redirects refused,
- * 15 s, an answer of at most [SnackBundles.MAX_BYTES] JSON. The body's bytes are wiped once read.
+ * no retry or replay of the request, 15 s, an answer of at most [SnackBundles.MAX_BYTES] JSON. The body's bytes are wiped
+ * once read.
  */
 class SnackClaimClient(base: OkHttpClient, private val origin: String = SnackLinks.ORIGIN) : SnackClaims {
     private val http = base.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        // The claim spends the code: a replayed POST would be answered 409 and lose the items.
+        .retryOnConnectionFailure(false)
         .cookieJar(CookieJar.NO_COOKIES)
         .cache(null)
         .callTimeout(TIMEOUT_S, TimeUnit.SECONDS)
@@ -221,7 +231,9 @@ class SnackClaimClient(base: OkHttpClient, private val origin: String = SnackLin
     private fun post(claim: SnackClaim): ClaimResult {
         // Both parts are of A-Z a-z 0-9 _ - only (SnackLinks.parse), so neither needs escaping.
         val body = "{\"k\":\"${claim.key}\"}".toRequestBody(JSON)
-        val req = Request.Builder().url("$origin/api/claim/${claim.claimId}").post(body).header("Accept", "application/json").build()
+        val req = Request.Builder().url("$origin/api/claim/${claim.claimId}").post(body).header("Accept", "application/json")
+            .tag(TransportRetry.Policy::class.java, TransportRetry.Policy.NEVER) // the shared client's retry: never (as a relay claim)
+            .build()
         return http.newCall(req).execute().use { r ->
             when {
                 r.code in SPENT -> ClaimResult.Spent

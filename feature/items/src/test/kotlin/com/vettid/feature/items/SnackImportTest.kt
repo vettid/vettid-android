@@ -135,16 +135,72 @@ class SnackImportTest {
     }
 
     @Test
-    fun aFailedCreateStopsTheRest() = runTest(main.dispatcher) {
+    fun aFailedCreateKeepsTheRestForAnotherTry() = runTest(main.dispatcher) {
         val vm = vm()
         vm.scanned("vettid://add-items#c1.k1")
         vm.getItems()
         advanceUntilIdle()
-        items.fail["create"] = VaultFailure(FailureKind.NETWORK, "network")
+        // The first goes in, the second fails.
+        val once = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) throw VaultFailure(FailureKind.NETWORK, "network")
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm2 = SnackImportViewModel(once, claims, inbox)
+        vm2.scanned("vettid://add-items#c2.k2")
+        vm2.getItems()
+        advanceUntilIdle()
+        vm2.add()
+        advanceUntilIdle()
+        val p = vm2.step.value as SnackStep.Preview
+        assertEquals(FailureKind.NETWORK, p.failure)
+        assertEquals(listOf("Root key"), p.items.map { it.name })
+        assertEquals(listOf(gpu), items.stored.values.map { it.name })
+        vm2.add() // tries the rest only
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm2.step.value)
+        assertEquals(listOf(gpu, "Root key"), items.stored.values.map { it.name })
+        assertNull(given!!.drafts())
+        vm.dontAdd()
+    }
+
+    @Test
+    fun theCheckCoveringWipesTheValues() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.covered() // nothing claimed: the code stays
+        assertEquals(SnackStep.Confirm, vm.step.value)
+        vm.getItems()
+        advanceUntilIdle()
+        vm.covered()
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
         vm.add()
         advanceUntilIdle()
-        assertEquals(SnackStep.Done(0, FailureKind.NETWORK), vm.step.value)
-        assertNull(given!!.drafts())
+        assertTrue(items.calls.isEmpty())
+    }
+
+    @Test
+    fun aLinkDuringAClaimIsDroppedNotLeftWaiting() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        advanceUntilIdle()
+        inbox.offer("vettid://add-items#c2.k2")
+        advanceUntilIdle()
+        assertNull(inbox.link.value)
+        vm.getItems()
+        advanceUntilIdle()
+        assertEquals("c1", claims.asked.single().claimId)
+    }
+
+    @Test
+    fun whatHoldsInputAndBack() {
+        assertTrue(!SnackStep.Scanning().holdsInput && !SnackStep.Done(1).holdsInput && !SnackStep.Failed(SnackProblem.SPENT).holdsInput)
+        assertTrue(SnackStep.Confirm.holdsInput && SnackStep.Fetching.holdsInput && SnackStep.Adding.holdsInput)
+        assertTrue(SnackStep.Preview(emptyList()).holdsInput)
+        assertTrue(SnackStep.Fetching.busy && SnackStep.Adding.busy && !SnackStep.Confirm.busy && !SnackStep.Preview(emptyList()).busy)
     }
 
     @Test
@@ -203,6 +259,19 @@ class SnackImportTest {
         compose.onNodeWithText("Key ••••").assertExists()
         compose.onNodeWithText("Add to vault").assertExists()
         compose.onNodeWithText("Don't add").assertExists()
+    }
+
+    @Test
+    fun aFailedCreateIsSaidAboveTheRest() {
+        compose.setContent {
+            SnackImportScreen(
+                SnackStep.Preview(listOf(SnackPreviewItem("Root key", listOf("root"), listOf("Key"))), FailureKind.NETWORK),
+                SnackActions(),
+                camera = {},
+            )
+        }
+        compose.onNodeWithTag("items_snack_add_failed").assertExists()
+        compose.onNodeWithText("Root key").assertExists()
     }
 
     @Test

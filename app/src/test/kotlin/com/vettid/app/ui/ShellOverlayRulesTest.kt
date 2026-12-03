@@ -41,6 +41,7 @@ class ShellOverlayRulesTest {
             "feature/items/src/main/kotlin/com/vettid/feature/items/ItemEditScreen.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/RuleEditScreen.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/SharingScreens.kt",
+            "feature/items/src/main/kotlin/com/vettid/feature/items/SnackImportScreen.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/TagsScreen.kt",
             "feature/messages/src/main/kotlin/com/vettid/feature/messages/MessagesScreen.kt",
             "feature/settings/src/main/kotlin/com/vettid/feature/settings/MapServerSettings.kt",

@@ -1,5 +1,6 @@
 package com.vettid.feature.items
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +23,12 @@ import androidx.compose.ui.unit.dp
 import com.vettid.core.data.items.SnackLinks
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.FormScaffold
+import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.QrScanner
 import com.vettid.core.ui.components.SecureWindow
+import com.vettid.core.ui.components.WipesOnCover
 import com.vettid.core.ui.components.rememberCameraPermission
 import com.vettid.core.ui.theme.Spacing
 import com.vettid.core.ui.theme.VettIdShape
@@ -37,6 +40,8 @@ data class SnackActions(
     val onGet: () -> Unit = {},
     val onAdd: () -> Unit = {},
     val onDontAdd: () -> Unit = {},
+    /** The daily owner check covers the shell: the values go (the zeroize rule). */
+    val onCovered: () -> Unit = {},
 )
 
 /**
@@ -51,6 +56,10 @@ fun SnackImportScreen(
     camera: @Composable (Modifier) -> Unit = { m -> QrScanner(onText = actions.onScanned, modifier = m) },
 ) {
     SecureWindow()
+    HoldsInput(step.holdsInput)
+    WipesOnCover(actions.onCovered)
+    // While a claim or a create is under way, Back waits for it: leaving would end it midway with the code spent.
+    BackHandler(enabled = step.busy) {}
     val leave = {
         actions.onDontAdd()
         actions.onBack()
@@ -66,18 +75,12 @@ fun SnackImportScreen(
             secondaryLabel = stringResource(R.string.items_cancel),
             onSecondary = leave,
             actionsEnabled = step == SnackStep.Confirm,
-            onBack = leave,
+            onBack = leave.takeIf { step == SnackStep.Confirm },
             modifier = modifier.testTag("items_snack_confirm"),
         ) {}
-        is SnackStep.Preview, SnackStep.Adding -> Preview((step as? SnackStep.Preview)?.items, leave, actions, modifier)
+        is SnackStep.Preview, SnackStep.Adding -> Preview(step as? SnackStep.Preview, leave, actions, modifier)
         is SnackStep.Done -> FormScaffold(
-            // Some added and then a failure: both said; none added: the failure alone.
-            title = if (step.added > 0 || step.failure == null) {
-                pluralStringResource(R.plurals.items_snack_added, step.added, step.added)
-            } else {
-                stringResource(step.failure.messageRes())
-            },
-            body = step.failure?.takeIf { step.added > 0 }?.let { stringResource(it.messageRes()) },
+            title = pluralStringResource(R.plurals.items_snack_added, step.added, step.added),
             primaryLabel = stringResource(R.string.items_snack_done),
             onPrimary = actions.onBack,
             onBack = actions.onBack,
@@ -139,7 +142,8 @@ private fun Scanner(step: SnackStep.Scanning, leave: () -> Unit, camera: @Compos
 }
 
 @Composable
-private fun Preview(items: List<SnackPreviewItem>?, leave: () -> Unit, actions: SnackActions, modifier: Modifier) {
+private fun Preview(step: SnackStep.Preview?, leave: () -> Unit, actions: SnackActions, modifier: Modifier) {
+    val items = step?.items
     FormScaffold(
         title = stringResource(R.string.items_snack_preview_title),
         primaryLabel = stringResource(R.string.items_snack_add),
@@ -148,9 +152,20 @@ private fun Preview(items: List<SnackPreviewItem>?, leave: () -> Unit, actions: 
         secondaryLabel = stringResource(R.string.items_snack_dont_add),
         onSecondary = leave,
         actionsEnabled = items != null,
-        onBack = leave,
+        onBack = leave.takeIf { items != null },
         modifier = modifier.testTag("items_snack_preview"),
     ) {
+        // A create that failed: why, above the items not added yet (Add to vault tries them again).
+        step?.failure?.let {
+            Text(
+                stringResource(it.messageRes()),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(bottom = Spacing.m)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("items_snack_add_failed"),
+            )
+        }
         items.orEmpty().forEach { item ->
             Column(Modifier.padding(vertical = Spacing.s)) {
                 Text(item.name, style = MaterialTheme.typography.titleMedium)

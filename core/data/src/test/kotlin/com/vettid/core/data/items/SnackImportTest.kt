@@ -136,6 +136,9 @@ class SnackImportTest {
             bundle("[${item(tags = """[1]""")}]"),
             bundle("[${item(tags = "\"snack\"")}]"),
             """{"v":1,"v":1,"from":"snacks.vettid.org","items":[${item()}]}""", // a duplicate member
+            bundle("[${item(name = " GPU key")}]"), // untrimmed: the vault would store another name
+            bundle("[${item(name = "GPU key ")}]"),
+            bundle("[${item(fields = "[${field(label = "Key ")}]")}]"),
             "[]", "null", "not json",
         ).forEach { assertNull(it, parse(it)) }
     }

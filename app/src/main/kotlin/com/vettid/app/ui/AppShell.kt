@@ -982,6 +982,8 @@ internal fun NavHostController.navigateTopLevel(route: Any) {
     // The pairing is never saved with the stack (state saving keeps the screen's view model alive, and with it a pairing
     // nobody answers): leaving it by the drawer or a notification pops it, which rejects it.
     popBackStack<PairRoute>(inclusive = true)
+    // Scan to add items holds secret values not yet added: never saved with the stack either.
+    popBackStack<com.vettid.feature.items.SnackImportRoute>(inclusive = true)
     popWalletSecrets()
     navigate(route) {
         popUpTo(graph.findStartDestination().id) { saveState = true }
