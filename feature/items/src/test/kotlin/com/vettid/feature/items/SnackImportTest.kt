@@ -417,6 +417,39 @@ class SnackImportTest {
         assertEquals(SnackStep.Done(1), vm.step.value)
     }
 
+    /** A non-vault error on the first create: nothing was added, so it reads as the code spent, never "Added 0 items.". */
+    @Test
+    fun anUnexpectedErrorOnTheFirstCreateIsNotSuccess() = runTest(main.dispatcher) {
+        val broken = object : com.vettid.core.data.items.ItemsRepository by items {
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String = error("unexpected")
+        }
+        val vm = SnackImportViewModel(broken, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+    }
+
+    /** A create that ends with a cancellation: the values go and the step does not stay at Adding. */
+    @Test
+    fun aCancelledCreateDropsTheValues() = runTest(main.dispatcher) {
+        val cancelled = object : com.vettid.core.data.items.ItemsRepository by items {
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String =
+                throw kotlinx.coroutines.CancellationException("gone")
+        }
+        val vm = SnackImportViewModel(cancelled, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+    }
+
     /** The first Add never skips: it creates every item. */
     @Test
     fun theFirstAddNeverSkips() = runTest(main.dispatcher) {

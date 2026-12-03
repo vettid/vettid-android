@@ -221,6 +221,7 @@ class SnackImportViewModel @Inject constructor(
             ) {
                 drop()
                 state.value = ended(null)
+                return@launch
             }
             drop()
             state.value = SnackStep.Done(created)
