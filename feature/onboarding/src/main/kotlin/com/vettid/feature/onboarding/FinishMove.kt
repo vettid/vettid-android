@@ -68,6 +68,9 @@ data class FinishMoveUiState(
      */
     val pinAllowed: Boolean get() = held == null && !busy && !done && !noUserGuid
 
+    /** (#19922, VAULT-MESSAGING §3.6.5) A typed PIN is input the daily check waits for. */
+    val holdsInput: Boolean get() = pin.isNotEmpty()
+
     override fun toString(): String =
         "FinishMoveUiState(busy=$busy, done=$done, failure=$failure, noUserGuid=$noUserGuid, held=$held)"
 }
@@ -152,6 +155,12 @@ class FinishMoveViewModel @Inject constructor(private val vault: VaultRepository
         if (it.noUserGuid) it else it.copy(pin = PinPolicy.digits(v), failure = null)
     }
 
+    /**
+     * (#19922) The daily check covers: the typed PIN is blanked (VAULT-MESSAGING §3.6.5), and nothing else, so a failure's
+     * reason is still there when the check has passed.
+     */
+    fun wipePin() = set { if (it.pin.isEmpty()) it else it.copy(pin = "") }
+
     fun finish() {
         val s = state.value
         val pin = s.pin
@@ -192,9 +201,9 @@ fun FinishMovePane(state: FinishMoveUiState, vm: FinishMoveViewModel, onDone: ()
         Text(stringResource(R.string.onboarding_finish_move_body), style = MaterialTheme.typography.bodyLarge)
         var dropped by remember { mutableStateOf(false) }
         // (#19922, VAULT-MESSAGING §3.6.5) The PIN is input the daily check waits for, and is wiped before the check covers it:
-        // through the shell's guard, which the root hands this window (the dialog is drawn outside the shell).
-        com.vettid.core.ui.components.HoldsInput(state.pin.isNotEmpty())
-        com.vettid.core.ui.components.WipesOnCover { vm.setPin("") }
+        // through the shell's guard, which the root's dialog hands this window (`GuardedRootDialog`).
+        com.vettid.core.ui.components.HoldsInput(state.holdsInput)
+        com.vettid.core.ui.components.WipesOnCover(vm::wipePin)
         OutlinedTextField(
             value = state.pin,
             onValueChange = {

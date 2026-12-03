@@ -15,10 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -48,7 +44,6 @@ import com.vettid.core.ui.components.InfoBanner
 import com.vettid.core.ui.components.UrgentBanner
 import com.vettid.feature.approvals.ApprovalsDeciding
 import com.vettid.feature.onboarding.AppLockScreen
-import com.vettid.feature.onboarding.FinishMovePane
 import com.vettid.feature.onboarding.FinishMoveViewModel
 import com.vettid.feature.onboarding.OnboardingFlow
 import com.vettid.feature.onboarding.ReleaseUpdateFlowRoute
@@ -133,6 +128,8 @@ fun VettIdApp(
 ) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val lock by viewModel.lock.collectAsStateWithLifecycle()
+    // (#19922) The shell's guard, made here so the root's "Finish the move" dialog has it from its first frame.
+    val shellCover = remember { ShellCover() }
     val alarm by viewModel.alarm.collectAsStateWithLifecycle()
     val account by viewModel.account.collectAsStateWithLifecycle()
     val paused by viewModel.servicePaused.collectAsStateWithLifecycle()
@@ -195,6 +192,7 @@ fun VettIdApp(
                     phase == AppPhase.Unlocked,
                     appLocked = locked,
                     statusBarPadding = !topBanner,
+                    shellCover = shellCover,
                 )
                 Box(
                     Modifier
@@ -247,6 +245,7 @@ fun VettIdApp(
                                         alarm = alarm,
                                         onLockVault = viewModel::lockVault,
                                         onEnableAppLock = onEnableAppLock,
+                                        shellCover = shellCover,
                                     )
                                 }
                             }
@@ -278,6 +277,7 @@ private fun MoveNotices(
     unlocked: Boolean,
     appLocked: Boolean,
     statusBarPadding: Boolean,
+    shellCover: ShellCover,
 ): Boolean {
     val finishMove by viewModel.finishMovePending.collectAsStateWithLifecycle()
     val movedBack by viewModel.movedBack.collectAsStateWithLifecycle()
@@ -370,23 +370,7 @@ private fun MoveNotices(
     val finishVm: FinishMoveViewModel = hiltViewModel()
     val finishState by finishVm.uiState.collectAsStateWithLifecycle()
     val showFinishMove = finishMove && !appLocked && (unlocked || finishing)
-    // (#19922, VAULT-MESSAGING §3.6.5) The dialog is drawn outside the shell: it follows the shell's cover. While the daily
-    // check covers it is not drawn and its PIN is blanked (its field's own wipe, through the shell's guard, comes first).
-    val covered = ShellCover.covered
-    LaunchedEffect(covered) { if (covered) finishVm.setPin("") }
-    if (finishMoveDialogShown(finishMoveOpen, showFinishMove, covered)) {
-        val busy = finishState.busy
-        Dialog(
-            onDismissRequest = { if (!busy) finishMoveOpen = false },
-            properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
-        ) {
-            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalInputGuard provides ShellCover.guard) {
-                Surface(shape = MaterialTheme.shapes.large) {
-                    FinishMovePane(finishState, finishVm, onDone = { if (!busy) finishMoveOpen = false })
-                }
-            }
-        }
-    }
+    FinishMoveDialog(shellCover, finishMoveOpen && showFinishMove, finishState, finishVm, onClose = { finishMoveOpen = false })
     return askFinishMove || movedBack || moveNotDone || movedAway || deleted || changeDecided != null || lockRefused
 }
 

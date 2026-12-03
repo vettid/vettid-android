@@ -88,4 +88,20 @@ class FinishMovePaneTest {
         org.junit.Assert.assertEquals("", vm.uiState.value.pin)
         org.junit.Assert.assertFalse(guard.active)
     }
+
+    /** (#19922) The check's wipe blanks the PIN only: a failure's reason is still there when the check has passed. */
+    @Test
+    fun theWipeKeepsTheFailure() {
+        val vm = FinishMoveViewModel(FakeVault(AppPhase.Unlocked))
+        vm.setPin("975310")
+        val field = FinishMoveViewModel::class.java.getDeclaredField("state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = field.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<FinishMoveUiState>
+        flow.value = flow.value.copy(failure = FailureKind.NETWORK)
+        vm.wipePin()
+        org.junit.Assert.assertEquals("", vm.uiState.value.pin)
+        org.junit.Assert.assertEquals(FailureKind.NETWORK, vm.uiState.value.failure)
+        org.junit.Assert.assertTrue(FinishMoveUiState(pin = "1").holdsInput)
+        org.junit.Assert.assertFalse(FinishMoveUiState().holdsInput)
+    }
 }

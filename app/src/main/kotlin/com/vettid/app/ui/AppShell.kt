@@ -51,7 +51,6 @@ import com.vettid.core.data.wallet.TransactionsRoute
 import com.vettid.core.notify.NotificationOpenInbox
 import com.vettid.core.notify.Visible
 import com.vettid.core.ui.components.InfoBanner
-import com.vettid.core.ui.components.InputGuard
 import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
@@ -171,6 +170,8 @@ fun AppShell(
     alarm: CredentialAlarm?,
     onLockVault: () -> Unit,
     onEnableAppLock: (com.vettid.core.data.prefs.AppLockMethod) -> Unit,
+    /** (#19922) The root's: the "Finish the move" dialog, drawn outside the shell, follows this guard too. */
+    shellCover: ShellCover = remember { ShellCover() },
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -213,7 +214,11 @@ fun AppShell(
     // (#19721 step 4) "Your vault isn't answering", never during a call.
     val silentVm: VaultSilentViewModel = hiltViewModel()
     val silentShown by silentVm.shown.collectAsStateWithLifecycle()
-    val inputGuard = remember { InputGuard() }
+    val inputGuard = shellCover.guard
+    DisposableEffect(shellCover) {
+        shellCover.shellIn()
+        onDispose { shellCover.shellOut() }
+    }
     // (Owner b, GC #20067) The ways out that would drop a typed, unsigned payment ask first; a draft that goes (a lock, the
     // payment signed) drops the question.
     val sendDraft by shell.sendDraft.collectAsStateWithLifecycle()
@@ -317,12 +322,6 @@ fun AppShell(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val covered = cover.covered
-    // (#19922) The root's "Finish the move" dialog, outside the shell, follows the shell's guard and cover.
-    SideEffect {
-        ShellCover.guard = inputGuard
-        ShellCover.covered = covered
-    }
-    DisposableEffect(Unit) { onDispose { ShellCover.clear() } }
     LaunchedEffect(covered) {
         if (covered) {
             // (GC #21550, 2) The daily check comes up: a request screen under it settles once it lifts.
