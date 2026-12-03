@@ -781,7 +781,10 @@ class SnackImportTest {
         compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), SnackActions(), camera = {}) }
         compose.onNodeWithText("Added 1 item.").assertExists()
         val app = org.robolectric.RuntimeEnvironment.getApplication()
-        val texts = listOf(com.vettid.core.data.R.string.data_failure_owner_check_required, com.vettid.core.data.R.string.data_failure_network)
+        val texts = listOf(
+            com.vettid.core.data.R.string.data_failure_owner_check_required,
+            com.vettid.core.data.R.string.data_failure_network,
+        )
         for (res in texts) {
             compose.onNodeWithText(app.getString(res)).assertDoesNotExist()
         }
