@@ -437,6 +437,53 @@ class SnackImportTest {
         assertTrue(items.calls.isEmpty())
     }
 
+    /** A create that fails while the screen is hidden: the values go (out of the cover's reach), said as ended. */
+    @Test
+    fun aFailureWhileHiddenWipesTheValues() = runTest(main.dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) {
+                    gate.await()
+                    throw VaultFailure(FailureKind.NETWORK, "network")
+                }
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(slow, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.shown(false) // a notification's screen pushed over it, mid-Adding
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Done(1, FailureKind.NETWORK), vm.step.value)
+    }
+
+    /** Leaving a preview shown after a failure keeps the failure's reason. */
+    @Test
+    fun leavingAfterAFailureKeepsTheReason() = runTest(main.dispatcher) {
+        val once = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) throw VaultFailure(FailureKind.NETWORK, "network")
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(once, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.shown(false)
+        assertEquals(SnackStep.Done(1, FailureKind.NETWORK), vm.step.value)
+    }
+
     @Test
     fun aClaimAnsweredWhileHiddenIsWiped() = runTest(main.dispatcher) {
         val answer = kotlinx.coroutines.CompletableDeferred<ClaimResult>()
@@ -728,12 +775,16 @@ class SnackImportTest {
         compose.onNodeWithText("Only codes from snacks.vettid.org can be added.").assertExists()
     }
 
+    /** Done after the values went: what was added, and no app-wide failure text (the owner-check one says "kept"). */
     @Test
-    fun doneWithAFailureSaysBoth() {
-        compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.NETWORK), SnackActions(), camera = {}) }
+    fun doneWithAFailureSaysOnlyWhatWasAdded() {
+        compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), SnackActions(), camera = {}) }
         compose.onNodeWithText("Added 1 item.").assertExists()
-        val network = org.robolectric.RuntimeEnvironment.getApplication().getString(com.vettid.core.data.R.string.data_failure_network)
-        compose.onNodeWithText(network).assertExists()
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val texts = listOf(com.vettid.core.data.R.string.data_failure_owner_check_required, com.vettid.core.data.R.string.data_failure_network)
+        for (res in texts) {
+            compose.onNodeWithText(app.getString(res)).assertDoesNotExist()
+        }
     }
 
     @Test

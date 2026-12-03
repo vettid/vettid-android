@@ -90,8 +90,8 @@ fun SnackImportScreen(
         is SnackStep.Preview, SnackStep.Adding -> Preview(step as? SnackStep.Preview, leave, actions, modifier)
         is SnackStep.Done -> FormScaffold(
             title = pluralStringResource(R.plurals.items_snack_added, step.added, step.added),
-            // The values went before the rest could be added: why.
-            body = step.failure?.let { stringResource(it.messageRes()) },
+            // The values went before the rest could be added. No app-wide failure text here: the owner-check one says
+            // what was entered is kept, which is false (the line for this is with the owner).
             primaryLabel = stringResource(R.string.items_snack_done),
             onPrimary = actions.onBack,
             onBack = actions.onBack,

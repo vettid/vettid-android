@@ -196,8 +196,14 @@ class SnackImportViewModel @Inject constructor(
                 }
             } catch (e: VaultFailure) {
                 lastFailure = e.kind
-                // Wiped meanwhile (the check covered): what was added is said, the rest went with the values.
-                state.value = if (bundle === b) preview(b, e.kind) else ended(e.kind)
+                // Wiped meanwhile (the check covered), or the screen hidden (out of the cover's reach): the values go,
+                // what was added is said, the rest went with them.
+                if (bundle === b && !hidden) {
+                    state.value = preview(b, e.kind)
+                } else {
+                    drop()
+                    state.value = ended(e.kind)
+                }
                 return@launch
             }
             drop()
@@ -263,7 +269,7 @@ class SnackImportViewModel @Inject constructor(
         hidden = !shown
         if (shown || bundle == null || state.value !is SnackStep.Preview) return
         drop()
-        state.value = ended(null)
+        state.value = ended(lastFailure)
     }
 
     /** Don't add, or Cancel: the values go (a claimed code stays spent). */
