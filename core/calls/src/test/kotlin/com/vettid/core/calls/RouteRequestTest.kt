@@ -125,6 +125,33 @@ class RouteRequestTest {
         assertEquals("no mark: the preferred route, as before", budsA, to(AudioRoute.EARPIECE, withBuds + wired, emptySet()))
     }
 
+    /** (Review L1) Several just added: the first in the preferred order that is not the type in use. */
+    @Test
+    fun severalAddedTheFirstOfAnotherType() {
+        val to = AndroidCallAudio::rerouteTo
+        val all = listOf(budsA, budsB, earpiece, speaker, wired)
+        assertEquals("on A, B and W added: W", wired, to(AudioRoute.BLUETOOTH, all, setOf(5, 3)))
+        assertEquals("on the earpiece, B and W added: B (Bluetooth first)", budsB, to(AudioRoute.EARPIECE, all, setOf(5, 3)))
+        assertEquals("on W, a second wired headset added: stays (not to the earbuds)", null,
+            to(AudioRoute.WIRED, listOf(budsA, earpiece, speaker, wired, dev(6, AudioRoute.WIRED)), setOf(6)))
+    }
+
+    /** (GC #22278 item 2, review M1) Where the reroute starts, and the tap kept when nothing is picked. */
+    @Test
+    fun theStartAndTheKeptTap() {
+        val from = AndroidCallAudio::rerouteFrom
+        val keep = AndroidCallAudio::keepAsked
+        val (sp, bt, ep) = Triple(AudioRoute.SPEAKER, AudioRoute.BLUETOOTH, AudioRoute.EARPIECE)
+        assertEquals("a pending Speaker tap is the start", sp, from(sp, bt))
+        assertEquals("another pending tap is not", ep, from(bt, ep))
+        assertEquals("no tap: the platform's", ep, from(null, ep))
+        val routes = listOf(ep, sp, bt)
+        assertEquals("Speaker asked again", sp, keep(sp, bt, routes))
+        assertEquals("already there", null, keep(ep, ep, routes))
+        assertEquals("not on the phone", null, keep(AudioRoute.WIRED, ep, routes))
+        assertEquals("no start", null, keep(null, ep, routes))
+    }
+
     /** (GC #22278 items 2, 3) refresh's decision: none while the member's request is kept; from the route given. */
     @Test
     fun theRefreshDecision() {

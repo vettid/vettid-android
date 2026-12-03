@@ -285,8 +285,13 @@ class AndroidCallAudio(context: Context) : CallAudio {
         val marked = headsets.marked
         val current = manager.communicationDevice?.let(::routeOf)
         if (rerouteDue(reroute, marked, devices) && !request.pending) headsets.shown(devices.map { it.id })
-        reroutePick(reroute, request.pending, from ?: current, devices, marked)?.let { to ->
-            available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) }
+        val start = rerouteFrom(from, current)
+        val pick = reroutePick(reroute, request.pending, start, devices, marked)
+        if (pick != null) {
+            available.firstOrNull { it.id == pick.id }?.let { manager.setCommunicationDevice(it) }
+        } else {
+            // The member's Speaker tap, cleared by the add, stands when nothing just added can take the call yet.
+            keepAsked(start, current, routes)?.let(::apply)
         }
         flow.value = AudioState(request.shown(manager.communicationDevice?.let(::routeOf)), routes)
     }
@@ -306,16 +311,30 @@ class AndroidCallAudio(context: Context) : CallAudio {
          */
         internal fun rerouteTo(current: AudioRoute?, devices: List<RouteDevice>, marked: Set<Int> = emptySet()): RouteDevice? {
             // The device just added and listed, in the preferred order of the marked ones.
-            val added = PREFERRED.firstNotNullOfOrNull { r -> devices.firstOrNull { it.route == r && it.id in marked } }
+            fun added(skip: AudioRoute?) =
+                PREFERRED.firstNotNullOfOrNull { r -> devices.firstOrNull { it.route == r && r != skip && it.id in marked } }
             return when {
-                current == AudioRoute.SPEAKER -> added
-                // (GC #22278 item 1, the lead's ruling) Away from Speaker too, the device just added takes the call first; a
-                // second headset of the type already in use does not (accepted, GC #22238 item 2).
-                added != null -> added.takeIf { it.route != current }
+                current == AudioRoute.SPEAKER -> added(null)
+                // (GC #22278 item 1, the lead's ruling) Away from Speaker too, a device just added takes the call first, the
+                // first in the preferred order that is not of the type in use; a second headset of the type already in
+                // use does not (accepted, GC #22238 item 2), and then nothing moves.
+                added(null) != null -> added(current)
                 else -> PREFERRED.firstOrNull { r -> devices.any { it.route == r } }?.takeIf { it != current }
                     ?.let { p -> devices.first { it.route == p } }
             }
         }
+
+        /**
+         * (GC #22278 item 2) Where a device change's reroute starts from: a Speaker tap still pending (the platform has not
+         * applied it, and the add clears it) counts as the route; any other tapped route does not (the route the platform
+         * shows stays the start, so a tap for one headset is not lost to another of its type being added).
+         */
+        internal fun rerouteFrom(asked: AudioRoute?, current: AudioRoute?): AudioRoute? =
+            asked?.takeIf { it == AudioRoute.SPEAKER } ?: current
+
+        /** With nothing picked, the route to ask for again: the start, when it is not the platform's and the phone has it. */
+        internal fun keepAsked(start: AudioRoute?, current: AudioRoute?, routes: List<AudioRoute>): AudioRoute? =
+            start?.takeIf { it != current && it in routes }
 
         /**
          * (GC #22278 item 3) [refresh]'s decision, pure: no reroute of ours while the member's request is kept, else where
