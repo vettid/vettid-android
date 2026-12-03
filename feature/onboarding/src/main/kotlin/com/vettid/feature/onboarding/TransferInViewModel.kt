@@ -73,6 +73,15 @@ enum class TransferInStep {
     SESSION_ENDED,
 }
 
+/** (owner a, GC #20806) Why a confirmed "Cancel the move" did not cancel: said on the comparison screen. */
+enum class CancelNotice {
+    /** From minute 10 the move can no longer be stopped (it ends within the settlement window). */
+    REFUSED,
+
+    /** The abandon, or the read-back after it, did not get through. */
+    NOT_REACHED,
+}
+
 /** Immutable UI state of the transfer on the new phone. */
 data class TransferInUiState(
     val step: TransferInStep = TransferInStep.INTRO,
@@ -111,6 +120,11 @@ data class TransferInUiState(
     val reading: Boolean = true,
     /** The confirmed cancel's abandon is on its way: the screen stays and offers no other cancel meanwhile. */
     val abandoning: Boolean = false,
+    /**
+     * (owner a, GC #20806) Why the last confirmed cancel did not cancel, on the comparison screen only; it goes when the
+     * transfer ends (the step leaves COMPARE), another cancel starts, or the screen is left (memory only).
+     */
+    val cancelNotice: CancelNotice? = null,
 ) {
     override fun toString(): String = "TransferInUiState(step=$step, busy=$busy, error=$error)"
 }
@@ -194,6 +208,12 @@ class TransferInViewModel @Inject constructor(
     private var pendingFrom = TransferInStep.SCAN
 
     init {
+        // (GC #20806) The cancel's notice belongs to the comparison screen: it goes when the transfer ends (the step leaves it).
+        viewModelScope.launch {
+            state.collect {
+                if (it.cancelNotice != null && it.step != TransferInStep.COMPARE) state.update { s -> s.copy(cancelNotice = null) }
+            }
+        }
         // (A6 audit N1) A transfer that waits for the old phone (a restart, or the screen left): its code again, waiting.
         viewModelScope.launch {
             val w = try {
@@ -701,27 +721,16 @@ class TransferInViewModel @Inject constructor(
         waiter?.cancel()
         ticker?.cancel()
         behind = null
-        state.update { it.copy(busy = true, abandoning = true) }
+        state.update { it.copy(busy = true, abandoning = true, cancelNotice = null) }
         viewModelScope.launch {
-            val done = try {
-                move.abandonTransferIn()
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
+            val failed = tryAbandon()
+            val done = failed == null
             // An approval that landed meanwhile is not dropped (the repository keeps a paired transfer): still there, so
             // the move goes on to its end rather than reading as cancelled.
-            val left = if (done) {
-                try {
-                    move.transferInWaiting()
-                } catch (_: VaultFailure) {
-                    null
-                }
-            } else {
-                null
-            }
+            val back = if (done) readBack() else ReadBack(null, failed = false)
+            val left = back.waiting
+            val readFailed = back.failed
+            val notice = cancelNotice(failed, readFailed, left != null)
             // (The #446 pair, L5) A transfer approved during the abandon may already be paired (no longer waiting): the phase,
             // read again, says so, and the move goes on to its end.
             if (done && left == null && pairedMeanwhile()) {
@@ -734,7 +743,12 @@ class TransferInViewModel @Inject constructor(
             }
             state.update { it.copy(abandoning = false, confirmCancel = false) }
             when {
-                !done || left != null -> backToTheWaitingTransfer()
+                !done || left != null || readFailed -> {
+                    backToTheWaitingTransfer()
+                    // Said only where the move still waits (the comparison screen); a transfer that ended meanwhile says
+                    // nothing more.
+                    if (notice != null) state.update { if (it.step == TransferInStep.COMPARE) it.copy(cancelNotice = notice) else it }
+                }
                 next != null -> {
                     state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
                     begin(next)
@@ -742,6 +756,31 @@ class TransferInViewModel @Inject constructor(
                 else -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
             }
         }
+    }
+
+    /**
+     * The abandon: null once done, else why it did not cancel (GC #20806): from minute 10 the repository refuses it (the
+     * settlement window), and any other failure (a drop whose save failed throws a state exception) did not get through.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun tryAbandon(): CancelNotice? = try {
+        move.abandonTransferIn()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VaultFailure) {
+        if (e.code == MoveRepository.CODE_TRANSFER_SETTLING) CancelNotice.REFUSED else CancelNotice.NOT_REACHED
+    } catch (_: Exception) {
+        CancelNotice.NOT_REACHED
+    }
+
+    /** What still waits after an abandon that went; [failed] when that could not be read. */
+    private class ReadBack(val waiting: TransferInWaiting?, val failed: Boolean)
+
+    private suspend fun readBack(): ReadBack = try {
+        ReadBack(move.transferInWaiting(), failed = false)
+    } catch (_: VaultFailure) {
+        ReadBack(null, failed = true)
     }
 
     @Suppress("TooGenericExceptionCaught") // a refresh that fails says nothing: not paired, as before
@@ -796,7 +835,19 @@ class TransferInViewModel @Inject constructor(
         viewModelScope.launch { vault.finishSetup() }
     }
 
-    private companion object {
+    internal companion object {
+        /**
+         * (owner a, GC #20806) Why a confirmed cancel did not cancel: the abandon's own refusal or failure ([abandon]); a
+         * read-back that failed cannot tell the cancel took (not reached); done but the transfer still waits (an approval
+         * landed and is kept, the move goes on to its end): it can't be stopped now. Null: it took.
+         */
+        fun cancelNotice(abandon: CancelNotice?, readFailed: Boolean, stillWaiting: Boolean): CancelNotice? = when {
+            abandon != null -> abandon
+            readFailed -> CancelNotice.NOT_REACHED
+            stillWaiting -> CancelNotice.REFUSED
+            else -> null
+        }
+
         val WINDOW: Duration = com.vettid.core.data.vault.TransferInWait.VAULT_WINDOW
         const val TICK_MS = 1000L
 

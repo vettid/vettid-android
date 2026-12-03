@@ -1,0 +1,60 @@
+package com.vettid.feature.onboarding
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** (owner a, GC #20806) The cancel's notice on the comparison screen: each text as given, and none without a notice. */
+@RunWith(RobolectricTestRunner::class)
+class TransferInCancelNoticeScreenTest {
+    @get:Rule
+    val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private val actions = object : TransferInActions {
+        override fun scan() = Unit
+        override fun paste() = Unit
+        override fun back() = false
+        override fun scanned(text: String) = Unit
+        override fun setInput(v: String) = Unit
+        override fun submitInput() = Unit
+        override fun cancel() = Unit
+        override fun again() = Unit
+        override fun finish() = Unit
+    }
+
+    private fun show(notice: CancelNotice?) {
+        rule.setContent {
+            TransferInContent(
+                TransferInUiState(step = TransferInStep.COMPARE, sas = "042817", secondsLeft = 300, cancelNotice = notice),
+                actions,
+                onLeave = {},
+            )
+        }
+    }
+
+    @Test
+    fun refused() {
+        show(CancelNotice.REFUSED)
+        rule.onNodeWithText("The move can't be stopped now; it ends in a few minutes.").assertExists()
+    }
+
+    @Test
+    fun notReached() {
+        show(CancelNotice.NOT_REACHED)
+        rule.onNodeWithText("Couldn't cancel the move. Check your connection and try again.").assertExists()
+    }
+
+    @Test
+    fun noNoticeNoLine() {
+        show(null)
+        rule.onNodeWithTag("transfer_cancel_notice").assertDoesNotExist()
+    }
+}

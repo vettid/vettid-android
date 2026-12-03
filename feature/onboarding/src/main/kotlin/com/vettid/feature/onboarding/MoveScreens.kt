@@ -643,6 +643,22 @@ fun TransferInContent(
         ) {
             // (A6 audit N1) The screen stays on while the member approves on the old phone.
             KeepScreenOn()
+            // (owner a, GC #20806) Why a confirmed cancel did not cancel, one line above the rest, read out when it comes.
+            state.cancelNotice?.let { n ->
+                Text(
+                    stringResource(
+                        when (n) {
+                            CancelNotice.REFUSED -> R.string.transfer_in_cancel_refused
+                            CancelNotice.NOT_REACHED -> R.string.transfer_in_cancel_not_reached
+                        },
+                    ),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .padding(bottom = Spacing.m)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag("transfer_cancel_notice"),
+                )
+            }
             if (state.settling) {
                 Waiting(
                     stringResource(R.string.transfer_in_checking),
