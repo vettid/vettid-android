@@ -44,7 +44,8 @@ class SnackImportTest {
         (
             """{"v":1,"from":"snacks.vettid.org","items":[""" +
                 """{"name":"$gpu","category":"login","tags":["snack","gpu"],"fields":[{"label":"Key","secret":true,"value":"sk-gpu"}]},""" +
-                """{"name":"Root key","category":"login","tags":["snack","root"],"fields":[{"label":"Key","secret":true,"value":"sk-root"}]}]}"""
+                """{"name":"Root key","category":"login","tags":["snack","root"],""" +
+                """"fields":[{"label":"Key","secret":true,"value":"sk-root"}]}]}"""
             ).toByteArray(),
     )!!
 

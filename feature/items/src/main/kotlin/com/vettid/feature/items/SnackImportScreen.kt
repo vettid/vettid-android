@@ -172,7 +172,9 @@ private fun Preview(step: SnackStep.Preview?, leave: () -> Unit, actions: SnackA
                 if (item.tags.isNotEmpty()) {
                     Text(item.tags.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
                 }
-                item.labels.forEach { Text(stringResource(R.string.items_snack_preview_field, it), style = MaterialTheme.typography.bodyMedium) }
+                item.labels.forEach {
+                    Text(stringResource(R.string.items_snack_preview_field, it), style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
     }

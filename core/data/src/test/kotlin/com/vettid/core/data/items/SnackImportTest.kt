@@ -76,7 +76,8 @@ class SnackImportTest {
 
     @Test
     fun readsTheLeadsExample() {
-        val b = parse(bundle("[${item()},${item(name = "Root key", tags = """["snack","root"]""", fields = "[${field(value = "r00t")}]")}]"))!!
+        val root = item(name = "Root key", tags = """["snack","root"]""", fields = "[${field(value = "r00t")}]")
+        val b = parse(bundle("[${item()},$root]"))!!
         assertEquals(listOf("GPU key", "Root key"), b.items.map { it.name })
         assertEquals(listOf("gpu", "snack"), b.items[0].tags)
         val drafts = b.drafts()!!

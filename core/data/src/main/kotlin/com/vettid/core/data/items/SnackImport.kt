@@ -50,14 +50,9 @@ object SnackLinks {
      */
     fun parse(raw: String): SnackClaim? {
         val s = raw.trim(' ', '\n', '\r', '\t')
-        val fragment = when {
-            s.startsWith(WEB_PREFIX) -> s.substring(WEB_PREFIX.length)
-            s.startsWith(APP_PREFIX) -> s.substring(APP_PREFIX.length)
-            else -> return null
-        }
-        val parts = fragment.split('.')
-        if (parts.size != 2 || !parts.all { PART.matches(it) }) return null
-        return SnackClaim(parts[0], parts[1])
+        val prefix = listOf(WEB_PREFIX, APP_PREFIX).firstOrNull { s.startsWith(it) }
+        val parts = prefix?.let { s.substring(it.length).split('.') }
+        return parts?.takeIf { it.size == 2 && it.all { p -> PART.matches(p) } }?.let { SnackClaim(it[0], it[1]) }
     }
 }
 
@@ -90,10 +85,11 @@ class SnackBundle internal constructor(val items: List<SnackItem>) {
 
     /** Each item as a secret item whose fields are password fields holding the exact values; null once wiped. */
     fun drafts(): List<ItemDraft>? {
-        if (wiped) return null
-        return items.map { item ->
-            val fields = item.fields.map { f ->
-                DraftField(label = f.label, kind = FieldKinds.PASSWORD, text = String(f.value() ?: return null))
+        val values = items.map { i -> i.fields.map { it.value() } }
+        if (wiped || values.flatten().any { it == null }) return null
+        return items.mapIndexed { n, item ->
+            val fields = item.fields.mapIndexed { k, f ->
+                DraftField(label = f.label, kind = FieldKinds.PASSWORD, text = String(values[n][k]!!))
             }
             ItemDraft(name = item.name, category = item.category, sensitivity = Sensitivity.SECRET, tags = item.tags, fields = fields)
         }
@@ -122,66 +118,68 @@ object SnackBundles {
     const val MAX_LABEL = 64
     const val MAX_VALUE = 256
 
-    fun parse(body: ByteArray): SnackBundle? {
-        if (body.size > MAX_BYTES) return null
-        val root = runCatching { StrictJson.parseObject(body) }.getOrNull() ?: return null
-        if (root.members.keys != setOf("v", "from", "items")) return null
-        if ((root["v"] as? JsonNumber)?.raw != "1") return null
-        if ((root["from"] as? JsonString)?.value != SnackLinks.HOST) return null
-        val list = (root["items"] as? JsonArray)?.items ?: return null
-        if (list.size !in 1..MAX_ITEMS) return null
-        val items = mutableListOf<SnackItem>()
-        for (v in list) {
-            val item = item(v as? JsonObject)
-            if (item == null) {
-                items.forEach { i -> i.fields.forEach { it.wipe() } }
-                return null
-            }
-            items += item
-        }
-        return SnackBundle(items)
+    /** Anything this reader refuses; caught in [parse] alone. */
+    private class Refused : Exception()
+
+    private fun need(ok: Boolean) {
+        if (!ok) throw Refused()
     }
 
-    private fun item(o: JsonObject?): SnackItem? {
-        if (o == null || o.members.keys != setOf("name", "category", "tags", "fields")) return null
-        val name = text(o["name"], MAX_NAME) ?: return null
-        val category = (o["category"] as? JsonString)?.value?.takeIf { it in ItemChecks.RECOMMENDED_CATEGORIES } ?: return null
-        val rawTags = (o["tags"] as? JsonArray)?.items?.map { (it as? JsonString)?.value ?: return null } ?: return null
-        if (rawTags.any { it.isBlank() }) return null
-        val tags = ItemChecks.normalizeTags(rawTags)?.takeIf { it.size == rawTags.size } ?: return null
-        val rawFields = (o["fields"] as? JsonArray)?.items ?: return null
-        if (rawFields.size !in 1..MAX_FIELDS) return null
-        val fields = rawFields.map { field(it as? JsonObject) ?: return null }
+    fun parse(body: ByteArray): SnackBundle? {
+        val made = mutableListOf<SnackField>()
+        return try {
+            need(body.size <= MAX_BYTES)
+            val root = runCatching { StrictJson.parseObject(body) }.getOrNull()
+            need(root != null && root.members.keys == setOf("v", "from", "items"))
+            need((root!!["v"] as? JsonNumber)?.raw == "1")
+            need((root["from"] as? JsonString)?.value == SnackLinks.HOST)
+            val list = (root["items"] as? JsonArray)?.items.orEmpty()
+            need(list.size in 1..MAX_ITEMS)
+            SnackBundle(list.map { item(it as? JsonObject, made) })
+        } catch (_: Refused) {
+            made.forEach { it.wipe() }
+            null
+        }
+    }
+
+    private fun item(o: JsonObject?, made: MutableList<SnackField>): SnackItem {
+        need(o != null && o.members.keys == setOf("name", "category", "tags", "fields"))
+        val name = text(o!!["name"], MAX_NAME)
+        val category = (o["category"] as? JsonString)?.value
+        need(category != null && category in ItemChecks.RECOMMENDED_CATEGORIES)
+        val rawTags = ((o["tags"] as? JsonArray) ?: throw Refused()).items.map { (it as? JsonString)?.value ?: throw Refused() }
+        need(rawTags.none { it.isBlank() })
+        val tags = ItemChecks.normalizeTags(rawTags)
+        need(tags != null && tags.size == rawTags.size)
+        val rawFields = (o["fields"] as? JsonArray)?.items.orEmpty()
+        need(rawFields.size in 1..MAX_FIELDS)
+        val fields = rawFields.map { field(it as? JsonObject).also(made::add) }
         val draft = ItemDraft(
             name = name,
-            category = category,
+            category = category!!,
             sensitivity = Sensitivity.SECRET,
-            tags = tags,
+            tags = tags!!,
             fields = fields.map { DraftField(label = it.label, kind = FieldKinds.PASSWORD, text = String(it.value()!!)) },
         )
-        if (!ItemChecks.check(draft).ok) {
-            fields.forEach { it.wipe() }
-            return null
-        }
+        need(ItemChecks.check(draft).ok)
         return SnackItem(name, category, tags, fields)
     }
 
-    private fun field(o: JsonObject?): SnackField? {
-        if (o == null || o.members.keys != setOf("label", "secret", "value")) return null
-        val label = text(o["label"], MAX_LABEL) ?: return null
-        if ((o["secret"] as? JsonBool)?.value != true) return null
-        val value = text(o["value"], MAX_VALUE) ?: return null
-        return SnackField(label, value.toCharArray())
+    private fun field(o: JsonObject?): SnackField {
+        need(o != null && o.members.keys == setOf("label", "secret", "value"))
+        val label = text(o!!["label"], MAX_LABEL)
+        need((o["secret"] as? JsonBool)?.value == true)
+        return SnackField(label, text(o["value"], MAX_VALUE).toCharArray())
     }
 
     /**
      * A string of 1 to [max] characters (code points), as it would be sent: one the editor would trim is refused, so the
      * preview never shows an item the vault would not store as shown.
      */
-    private fun text(v: Any?, max: Int): String? {
-        val s = (v as? JsonString)?.value ?: return null
-        val n = s.codePointCount(0, s.length)
-        return s.takeIf { n in 1..max && CanonicalForms.trim(it) == it }
+    private fun text(v: Any?, max: Int): String {
+        val s = (v as? JsonString)?.value ?: throw Refused()
+        need(s.codePointCount(0, s.length) in 1..max && CanonicalForms.trim(s) == s)
+        return s
     }
 }
 
@@ -240,21 +238,20 @@ class SnackClaimClient(base: OkHttpClient, private val origin: String = SnackLin
                 r.code == TOO_MANY || r.code >= SERVER_ERROR -> ClaimResult.Network
                 r.code != OK -> ClaimResult.Refused
                 !json(r.body.contentType()) || r.body.contentLength() > SnackBundles.MAX_BYTES -> ClaimResult.Refused
-                else -> {
-                    val src = r.body.source()
-                    src.request(SnackBundles.MAX_BYTES.toLong() + 1)
-                    if (src.buffer.size > SnackBundles.MAX_BYTES) {
-                        ClaimResult.Refused
-                    } else {
-                        val bytes = src.buffer.readByteArray()
-                        try {
-                            SnackBundles.parse(bytes)?.let { ClaimResult.Got(it) } ?: ClaimResult.Refused
-                        } finally {
-                            bytes.fill(0)
-                        }
-                    }
-                }
+                else -> bundle(r.body.source())
             }
+        }
+    }
+
+    /** At most [SnackBundles.MAX_BYTES], read and wiped. */
+    private fun bundle(src: okio.BufferedSource): ClaimResult {
+        src.request(SnackBundles.MAX_BYTES.toLong() + 1)
+        if (src.buffer.size > SnackBundles.MAX_BYTES) return ClaimResult.Refused
+        val bytes = src.buffer.readByteArray()
+        return try {
+            SnackBundles.parse(bytes)?.let { ClaimResult.Got(it) } ?: ClaimResult.Refused
+        } finally {
+            bytes.fill(0)
         }
     }
 
