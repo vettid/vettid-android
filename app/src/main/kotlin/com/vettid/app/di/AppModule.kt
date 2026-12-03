@@ -433,6 +433,16 @@ object AppModule {
     fun releaseNotesRepository(env: AppEnvironment, http: OkHttpClient): ReleaseNotesRepository =
         ReleaseNotesClient(env.http(http), env.endpoints.manifestUrl)
 
+    /** Scan to add items (GC #22684): the claim client, on snacks.vettid.org only. */
+    @Provides
+    @Singleton
+    fun snackClaims(env: AppEnvironment, http: OkHttpClient): com.vettid.core.data.items.SnackClaims =
+        com.vettid.core.data.items.SnackClaimClient(env.http(http))
+
+    @Provides
+    @Singleton
+    fun snackLinkInbox(): com.vettid.core.data.items.SnackLinkInbox = com.vettid.core.data.items.SnackLinkInbox()
+
     @Provides
     fun connectionsRepository(m: VaultManager): ConnectionsRepository = m.social
 

@@ -124,6 +124,21 @@ fun NavGraphBuilder.itemsDestination(chrome: ShellChrome, host: ItemsHost) {
         TemplatePickerScreen(
             onBack = host.onBack,
             onPick = { host.replace(ItemEditRoute(template = it)) },
+            onScan = { host.replace(SnackImportRoute) },
+        )
+    }
+    composable<SnackImportRoute> {
+        val vm: SnackImportViewModel = hiltViewModel()
+        val step by vm.step.collectAsStateWithLifecycle()
+        SnackImportScreen(
+            step = step,
+            actions = SnackActions(
+                onBack = host.onBack,
+                onScanned = vm::scanned,
+                onGet = vm::getItems,
+                onAdd = vm::add,
+                onDontAdd = vm::dontAdd,
+            ),
         )
     }
     composable<ItemDetailRoute> { ItemDetailRouteContent(host) }

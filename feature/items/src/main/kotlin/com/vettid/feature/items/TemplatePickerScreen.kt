@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -21,11 +22,20 @@ import com.vettid.core.ui.components.VettIdListRow
  * by category, each with the sensitivity it suggests. [onPick] gets the template id, or null for a blank item.
  */
 @Composable
-fun TemplatePickerScreen(onBack: () -> Unit, onPick: (String?) -> Unit, modifier: Modifier = Modifier) {
+fun TemplatePickerScreen(onBack: () -> Unit, onPick: (String?) -> Unit, modifier: Modifier = Modifier, onScan: () -> Unit = {}) {
     val groups = ItemTemplates.all.groupBy { it.category }
     DetailScaffold(onBackClick = onBack, modifier = modifier.testTag("items_templates")) {
         LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
             item(key = "title") { LargeTitle(stringResource(R.string.items_add_title)) }
+            // Scan to add items (GC #22684): a one-time code from snacks.vettid.org.
+            item(key = "scan") {
+                VettIdListRow(
+                    title = stringResource(R.string.items_snack_scan),
+                    tileIcon = Icons.Outlined.QrCodeScanner,
+                    onClick = onScan,
+                    modifier = Modifier.testTag("items_snack_scan_row"),
+                )
+            }
             item(key = "blank") {
                 VettIdListRow(
                     title = stringResource(R.string.items_template_blank),

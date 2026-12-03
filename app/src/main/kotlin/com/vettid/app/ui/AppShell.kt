@@ -650,6 +650,13 @@ fun AppShell(
         navController.navigate(AcceptRoute(link, opened = true)) { launchSingleTop = true }
     }
 
+    // A scan-to-add link (GC #22684): the screen takes it from the inbox and asks before anything is fetched.
+    val snackLink by shell.snackLink.collectAsStateWithLifecycle()
+    LaunchedEffect(snackLink, gated) {
+        if (gated || snackLink == null) return@LaunchedEffect
+        navController.navigate(com.vettid.feature.items.SnackImportRoute) { launchSingleTop = true }
+    }
+
     if (showAccount && !covered) {
         val presenceState by shell.presenceState.collectAsStateWithLifecycle()
         val presenceError by shell.presenceError.collectAsStateWithLifecycle()
