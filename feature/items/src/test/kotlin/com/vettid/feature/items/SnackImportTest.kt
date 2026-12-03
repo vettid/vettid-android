@@ -160,6 +160,7 @@ class SnackImportTest {
         advanceUntilIdle()
         val p = vm2.step.value as SnackStep.Preview
         assertEquals(FailureKind.NETWORK, p.failure)
+        assertEquals(1, p.added)
         assertEquals(listOf("Root key"), p.items.map { it.name })
         assertEquals(listOf(gpu), items.stored.values.map { it.name })
         vm2.add() // tries the rest only
@@ -243,6 +244,107 @@ class SnackImportTest {
         advanceUntilIdle()
         assertEquals(SnackStep.Done(2), vm.step.value)
         assertEquals(listOf(gpu, "Root key"), items.stored.values.map { it.name }) // not three
+    }
+
+    /** An earlier run's items of the same names are never taken for this run's: a retry still creates both. */
+    @Test
+    fun aRetryNeverTakesAnEarlierRunsItemForThisOnes() = runTest(main.dispatcher) {
+        for (draft in bundle().drafts()!!) items.create(draft) // the rehearsal before
+        items.calls.clear()
+        items.fail["create"] = VaultFailure(FailureKind.NETWORK, "network")
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(FailureKind.NETWORK, (vm.step.value as SnackStep.Preview).failure)
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(4, items.stored.size)
+    }
+
+    /** Even after a lost answer, only an item added since this run's first create may be skipped. */
+    @Test
+    fun aLostAnswerRetryIgnoresOlderItemsOfTheSameName() = runTest(main.dispatcher) {
+        for (draft in bundle().drafts()!!) items.create(draft)
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 0) throw VaultFailure(FailureKind.NO_RESPONSE, "no_response") // nothing stored
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(4, items.stored.size)
+    }
+
+    @Test
+    fun anExpiredLinkSaysSoAndSendsNothing() = runTest(main.dispatcher) {
+        var now = 0L
+        val timed = SnackLinkInbox { now }
+        timed.offer("vettid://add-items#c1.k1")
+        now = SnackLinkInbox.MAX_WAIT_MS + 1
+        val vm = SnackImportViewModel(items, claims, timed)
+        advanceUntilIdle()
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+        assertTrue(claims.asked.isEmpty())
+    }
+
+    /** Leaving during Adding does not stop the creates midway. */
+    @Test
+    fun theCreatesFinishWhenTheScreenGoes() = runTest(main.dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : com.vettid.core.data.items.ItemsRepository by items {
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                gate.await()
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val store = androidx.lifecycle.ViewModelStore()
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                SnackImportViewModel(slow, claims, inbox) as T
+        }
+        val vm = androidx.lifecycle.ViewModelProvider(store, factory)[SnackImportViewModel::class.java]
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        store.clear()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, items.stored.size)
+    }
+
+    @Test
+    fun aCoverOverAFailedPreviewIsSaidAsTheCheck() = runTest(main.dispatcher) {
+        val once = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) throw VaultFailure(FailureKind.NETWORK, "network")
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(once, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.covered()
+        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), vm.step.value)
     }
 
     @Test
@@ -447,6 +549,14 @@ class SnackImportTest {
     fun theNotAllowedLine() {
         compose.setContent { SnackImportScreen(SnackStep.Scanning(notAllowed = true), SnackActions(), camera = {}) }
         compose.onNodeWithText("Only codes from snacks.vettid.org can be added.").assertExists()
+    }
+
+    @Test
+    fun doneWithAFailureSaysBoth() {
+        compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.NETWORK), SnackActions(), camera = {}) }
+        compose.onNodeWithText("Added 1 item.").assertExists()
+        val network = org.robolectric.RuntimeEnvironment.getApplication().getString(com.vettid.core.data.R.string.data_failure_network)
+        compose.onNodeWithText(network).assertExists()
     }
 
     @Test

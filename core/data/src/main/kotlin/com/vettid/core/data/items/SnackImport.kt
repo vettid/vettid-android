@@ -287,9 +287,17 @@ class SnackLinkInbox(private val elapsed: () -> Long = { android.os.SystemClock.
         flow.value = raw
     }
 
-    /** The waiting link, taken (cleared); null when there is none, or it waited past [MAX_WAIT_MS]. */
+    /** A link taken from the inbox; [expired] when it waited past [MAX_WAIT_MS] (its claim has ended, nothing is sent). */
+    class Taken(val raw: String, val expired: Boolean) {
+        override fun toString(): String = "Taken(expired=$expired)"
+    }
+
+    /** The waiting link, taken (cleared); null when there is none. */
     @Synchronized
-    fun take(): String? = flow.value.also { flow.value = null }?.takeIf { elapsed() - at <= MAX_WAIT_MS }
+    fun take(): Taken? = flow.value?.let { raw ->
+        flow.value = null
+        Taken(raw, elapsed() - at > MAX_WAIT_MS)
+    }
 
     @Synchronized
     fun clear() {

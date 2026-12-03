@@ -87,8 +87,15 @@ class SnackImportViewModel @Inject constructor(
     /** How many of [bundle]'s items are created: a retry goes on from there. */
     private var created = 0
 
-    /** The last create's failure: a retry first looks for an item it may have made (an answer lost). */
+    /** The last create's failure: after a lost answer a retry first looks for an item it may have made. */
     private var lastFailure: FailureKind? = null
+
+    /**
+     * The vault's item ids, read fresh before the first create: only an item added since can be one this flow made.
+     * Null until read; empty-and-unknown ([snapped] false) when that read failed, and then no item is ever skipped.
+     */
+    private var before: Set<String>? = null
+    private var snapped = false
 
     /** The check covered while the claim was on its way: its answer is wiped as it arrives. */
     private var coveredWhileFetching = false
@@ -98,14 +105,16 @@ class SnackImportViewModel @Inject constructor(
             inbox.link.filterNotNull().collect {
                 // Taken whatever the step, so none is left waiting: at the scanner, or after a claim has ended, it starts
                 // the flow (again); while a claim is under way (Confirm to Adding) it is dropped.
-                inbox.take()?.let { raw -> if (state.value.idle) restart(raw) }
+                inbox.take()?.let { t -> if (state.value.idle) restart(t) }
             }
         }
     }
 
-    private fun restart(raw: String) {
+    private fun restart(t: SnackLinkInbox.Taken) {
+        claim = null
         state.value = SnackStep.Scanning()
-        scanned(raw)
+        // A link that waited past its claim's life: said, and nothing is sent for it.
+        if (t.expired) state.value = SnackStep.Failed(SnackProblem.SPENT) else scanned(t.raw)
     }
 
     /** A code from the scanner or a link. Refused codes keep the scanner up with the error line. */
@@ -140,6 +149,8 @@ class SnackImportViewModel @Inject constructor(
                     bundle = r.bundle
                     created = 0
                     lastFailure = null
+                    before = null
+                    snapped = false
                     preview(r.bundle, null)
                 }
                 ClaimResult.Spent -> SnackStep.Failed(SnackProblem.SPENT)
@@ -171,10 +182,14 @@ class SnackImportViewModel @Inject constructor(
                 return@launch
             }
             try {
-                if (lastFailure != null) skipMade(drafts.map { it.name })
-                while (created < drafts.size) {
-                    items.create(drafts[created])
-                    created++
+                // The creates are short: once started they finish (or fail) even if the screen goes meanwhile.
+                withContext(NonCancellable) {
+                    if (before == null) snapshot()
+                    if (lastFailure == FailureKind.NO_RESPONSE) skipMade(drafts.map { it.name })
+                    while (created < drafts.size) {
+                        items.create(drafts[created])
+                        created++
+                    }
                 }
             } catch (e: VaultFailure) {
                 lastFailure = e.kind
@@ -187,15 +202,30 @@ class SnackImportViewModel @Inject constructor(
         }
     }
 
-    /** After a lost answer: the items the vault now lists by name count as created (best effort; a failed read skips none). */
+    private suspend fun snapshot() {
+        snapped = try {
+            items.refresh()
+            true
+        } catch (_: VaultFailure) {
+            false
+        }
+        before = items.items.value.map { it.itemId }.toSet()
+    }
+
+    /**
+     * After a lost answer (`no_response`): an item the vault lists by name, among those added since the first create,
+     * counts as created. Never an older item of the same name (an earlier run's). Best effort: a failed read skips none.
+     */
     private suspend fun skipMade(names: List<String>) {
+        if (!snapped) return
         try {
             items.refresh()
         } catch (_: VaultFailure) {
             return
         }
-        val there = items.items.value.map { it.name }.toSet()
-        while (created < names.size && names[created] in there) created++
+        val old = before.orEmpty()
+        val made = items.items.value.filter { it.itemId !in old }.map { it.name }.toSet()
+        while (created < names.size && names[created] in made) created++
     }
 
     /** The values are gone before every item was added: what was, or the code is spent. */
@@ -211,7 +241,8 @@ class SnackImportViewModel @Inject constructor(
         if (state.value == SnackStep.Fetching) coveredWhileFetching = true
         if (bundle == null) return
         drop()
-        if (state.value is SnackStep.Preview) state.value = ended(lastFailure)
+        // The check ended it: said as the check (whatever failure was shown before).
+        if (state.value is SnackStep.Preview) state.value = ended(FailureKind.OWNER_CHECK_REQUIRED)
     }
 
     /** Don't add, or Cancel: the values go (a claimed code stays spent). */

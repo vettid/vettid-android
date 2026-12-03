@@ -125,11 +125,14 @@ class SnackImportTest {
         val inbox = SnackLinkInbox { now }
         inbox.offer("vettid://add-items#c1.k1")
         now = SnackLinkInbox.MAX_WAIT_MS
-        assertEquals("vettid://add-items#c1.k1", inbox.take())
+        val fresh = inbox.take()!!
+        assertEquals("vettid://add-items#c1.k1", fresh.raw)
+        assertEquals(false, fresh.expired)
         inbox.offer("vettid://add-items#c1.k1")
         now += SnackLinkInbox.MAX_WAIT_MS + 1
-        assertNull(inbox.take())
+        assertEquals(true, inbox.take()!!.expired)
         assertNull(inbox.link.value)
+        assertNull(inbox.take())
         inbox.offer("vettid://add-items#c1.k1")
         inbox.clear()
         assertNull(inbox.take())
