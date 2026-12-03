@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -41,27 +42,80 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
     }
 
-    /** The abandon went, but its read-back failed: whether it took is not known, and the transfer still waits. */
+    /** The abandon went, but neither read-back could say whether it took: the screen stays, and says so. */
     @Test
-    fun notReachedWhenTheReadBackFails() = runTest {
+    fun notReachedWhenTheReadBackFailsTwice() = runTest {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vm.confirmCancel()
+        vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+    }
+
+    /** (Review M1, M2) The first read-back fails, the second finds the transfer kept (an approval landed): the move goes on. */
+    @Test
+    fun aSecondReadThatFindsTheTransferIsRefused() = runTest {
         val vm = waitingFor(60)
         advanceTimeBy(100)
         vault.abandonKeepsPaired = true
         val first = CompletableDeferred<Unit>()
-        val second = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(first)
-        vault.waitingGates.addLast(second)
         vm.cancel()
         vm.confirmCancel()
         advanceTimeBy(100)
         vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
-        first.complete(Unit) // the read-back after the abandon fails
-        advanceTimeBy(100)
+        first.complete(Unit) // the first read-back fails
         vault.waitingFailure = null
-        second.complete(Unit) // the screen's own read of what still waits
         advanceTimeBy(100)
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertEquals(CancelNotice.REFUSED, vm.uiState.value.cancelNotice)
+    }
+
+    /** (Review M1) The first read-back fails, the second finds nothing: the cancel took, and the waiting code starts. */
+    @Test
+    fun aSecondReadThatFindsNothingStartsTheWaitingCode() = runTest {
+        val vm = waitingFor(120)
+        pasteBeforeTheReadBack(vm, other)
+        val first = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(first)
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        first.complete(Unit)
+        vault.waitingFailure = null
+        advanceTimeBy(100)
+        assertEquals(other, vault.lastTransferCode)
+        assertNull(vm.uiState.value.cancelNotice)
+    }
+
+    /** (Review L2) A drop whose save failed (not a vault failure): not reached. */
+    @Test
+    fun aFailedSaveIsNotReached() = runTest {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vault.abandonFailure = IllegalStateException("save failed")
+        vm.confirmCancel()
+        advanceTimeBy(100)
         assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+    }
+
+    /** (Review L1) "Couldn't cancel… try again" turns into "can't be stopped now" once the settlement window begins. */
+    @Test
+    fun notReachedTurnsRefusedWhenSettling() = runTest {
+        val vm = waitingFor(590)
+        advanceTimeBy(100)
+        vm.cancel()
+        vault.abandonFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+        advanceTimeBy(15_000)
+        assertTrue(vm.uiState.value.settling)
+        assertEquals(CancelNotice.REFUSED, vm.uiState.value.cancelNotice)
     }
 
     /** An approval that landed during the abandon is kept, and the move goes on: it can't be stopped now. */

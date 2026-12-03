@@ -212,6 +212,10 @@ class TransferInViewModel @Inject constructor(
         viewModelScope.launch {
             state.collect {
                 if (it.cancelNotice != null && it.step != TransferInStep.COMPARE) state.update { s -> s.copy(cancelNotice = null) }
+                // (review L1) From the settlement window no cancel is offered: "try again" would be wrong, the move ends.
+                if (it.cancelNotice == CancelNotice.NOT_REACHED && it.settling) {
+                    state.update { s -> s.copy(cancelNotice = CancelNotice.REFUSED) }
+                }
             }
         }
         // (A6 audit N1) A transfer that waits for the old phone (a restart, or the screen left): its code again, waiting.
@@ -727,7 +731,8 @@ class TransferInViewModel @Inject constructor(
             val done = failed == null
             // An approval that landed meanwhile is not dropped (the repository keeps a paired transfer): still there, so
             // the move goes on to its end rather than reading as cancelled.
-            val back = if (done) readBack() else ReadBack(null, failed = false)
+            // (review M1) A read-back that fails is read once more: what that says decides (still waiting, or gone).
+            val back = if (done) readBack().let { if (it.failed) readBack() else it } else ReadBack(null, failed = false)
             val left = back.waiting
             val readFailed = back.failed
             val notice = cancelNotice(failed, readFailed, left != null)
@@ -743,7 +748,11 @@ class TransferInViewModel @Inject constructor(
             }
             state.update { it.copy(abandoning = false, confirmCancel = false) }
             when {
-                !done || left != null || readFailed -> {
+                // Neither read could say: the cancel may not have taken. The screen stays where it was, and says so.
+                readFailed -> state.update {
+                    it.copy(busy = false, cancelNotice = notice.takeIf { _ -> it.step == TransferInStep.COMPARE })
+                }
+                !done || left != null -> {
                     backToTheWaitingTransfer()
                     // Said only where the move still waits (the comparison screen); a transfer that ended meanwhile says
                     // nothing more.
