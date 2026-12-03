@@ -541,8 +541,9 @@ class DecisionSettleTest {
         }
         rule.mainClock.advanceTimeBy(16)
         ApprovalsDeciding.coverUp()
-        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS - 10)
-        ApprovalsDeciding.coverUp() // lands as the second ends
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS - 1)
+        ApprovalsDeciding.coverUp() // lands 1 ms before the second ends, before any frame recomposes it
+        rule.mainClock.advanceTimeBy(1)
         rule.mainClock.advanceTimeBy(40)
         rule.onNodeWithText("settling").assertExists()
         rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
