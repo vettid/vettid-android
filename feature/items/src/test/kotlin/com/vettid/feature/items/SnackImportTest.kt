@@ -412,10 +412,13 @@ class SnackImportTest {
         advanceUntilIdle()
         vm.getItems()
         advanceUntilIdle()
+        items.calls.clear()
         vm.add()
         advanceUntilIdle()
         assertEquals(SnackStep.Done(2), vm.step.value)
         assertEquals(3, items.stored.values.count { it.name == gpu || it.name == "Root key" }) // 1 from the first run, 2 now
+        // One read (the snapshot): no retry's look for a lost answer on a first Add.
+        assertEquals(1, items.calls.count { it == "refresh" })
     }
 
     /** Another screen pushed over the preview: the values go (out of the cover's reach), said as ended. */
