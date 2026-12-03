@@ -132,6 +132,8 @@ class RouteRequestTest {
         val all = listOf(budsA, earpiece, speaker, wired)
         assertEquals("the member's request kept: no reroute of ours", null, pick(true, true, AudioRoute.BLUETOOTH, all, setOf(3)))
         assertEquals("nothing due: nothing", null, pick(false, false, AudioRoute.EARPIECE, phone, emptySet()))
+        assertEquals("not due: earbuds there do not take it", null, pick(false, false, AudioRoute.EARPIECE, all, emptySet()))
+        assertEquals("due: they do", budsA, pick(true, false, AudioRoute.EARPIECE, all, emptySet()))
         // A Speaker tap not applied yet (the platform still shows the old earbuds): rerouted from Speaker, to the new headset.
         assertEquals(wired, pick(true, false, AudioRoute.SPEAKER, all, setOf(3)))
         assertEquals("from Speaker, a change with no mark: the speaker stays", null, pick(true, false, AudioRoute.SPEAKER, all, emptySet()))
