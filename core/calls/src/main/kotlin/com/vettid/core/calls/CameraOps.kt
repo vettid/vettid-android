@@ -4,7 +4,6 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /**
  * (GC #22278 item 5) The capturer's own calls, in order, on a thread of their own: never on the engine's worker. The stack's
@@ -31,12 +30,8 @@ internal class CameraOps(
         } catch (_: RejectedExecutionException) {
             return exec.awaitTermination(ms, TimeUnit.MILLISECONDS)
         }
-        return try {
-            mark.get(ms, TimeUnit.MILLISECONDS)
-            true
-        } catch (_: TimeoutException) {
-            false
-        }
+        // Anything but the mark run in time (a timeout, an interrupt) is "still busy" (review L3).
+        return runCatching { mark.get(ms, TimeUnit.MILLISECONDS) }.isSuccess
     }
 
     /** No more ops; those queued still run. */

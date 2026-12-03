@@ -220,15 +220,21 @@ internal class CallCamera(
      * most [waitMs] for it: false when the camera is still stuck, and then its track, source and textures are left to the
      * process (disposing what a stuck capturer may still write into is worse), and the engine keeps its factory too.
      */
-    fun close(waitMs: Long = CLOSE_WAIT_MS): Boolean {
+    fun close(waitMs: Long = CLOSE_WAIT_MS, after: () -> Unit = {}): Boolean {
         runCatching(::stop)
         runCatching { ticker.shutdownNow() }
         val done = ops.drain(waitMs)
-        if (done) {
-            for (step in listOf<() -> Unit>({ videoTrack?.dispose() }, { source?.dispose() }, { textures?.dispose() })) {
+        val track = videoTrack
+        val src = source
+        val helper = textures
+        val rest = {
+            for (step in listOf<() -> Unit>({ track?.dispose() }, { src?.dispose() }, { helper?.dispose() }, after)) {
                 runCatching(step)
             }
         }
+        // (review M2) Still stuck: the rest is let go behind the camera's own stop, on its thread, once it comes unstuck
+        // (the helper's thread is what ends the stuck open, so it is never disposed before).
+        if (done) rest() else ops.run(rest)
         ops.shutdown()
         return done
     }
@@ -280,10 +286,22 @@ internal class CallCamera(
         // (GC #22027 item 3) No camera (none found, or one that could not be opened again): black frames.
         val cam = capturer ?: return startBlack()
         if (wanted) {
-            stopBlack()
             if (!capturing) {
                 captureGen++
-                ops.run { cam.startCapture(WIDTH, HEIGHT, FPS) }
+                val gen = captureGen
+                // (review M1) The black frames go only once the start has run: one queued behind a stuck stop keeps them,
+                // and one that throws, or has not run within the stack's open timeout, is the camera failing.
+                ops.run {
+                    val ok = runCatching { cam.startCapture(WIDTH, HEIGHT, FPS) }.isSuccess
+                    post { if (gen == captureGen && capturer === cam) if (ok) started(gen) else failed() }
+                }
+                runCatching {
+                    ticker.schedule(
+                        { post { if (gen == captureGen && capturer === cam && startedGen != gen) failed() } },
+                        START_WAIT_MS,
+                        TimeUnit.MILLISECONDS,
+                    )
+                }
                 capturing = true
                 onFacing(front) // as it reopens (after a failed switch too)
             }
@@ -293,6 +311,14 @@ internal class CallCamera(
             captureGen++ // an event of the capture stopped on purpose is stale
             startBlack()
         }
+    }
+
+    /** The capture of [gen] has started: its frames take the black frames' place. */
+    private var startedGen = -1
+
+    private fun started(gen: Int) {
+        startedGen = gen
+        stopBlack()
     }
 
     private fun startBlack() {
@@ -328,6 +354,9 @@ internal class CallCamera(
     companion object {
         /** (GC #22278 item 5) How long the call's end waits for the camera's own stop before it goes on without it. */
         const val CLOSE_WAIT_MS = 2_000L
+
+        /** (review M1) A start that has not run by then (the stack's own open timeout is 10 s) is the camera failing. */
+        const val START_WAIT_MS = 12_000L
 
         /**
          * (GC #22019) Camera on, with the camera let go after a failed switch, opens it again: only for a live camera

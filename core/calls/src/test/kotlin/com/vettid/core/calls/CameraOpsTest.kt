@@ -56,4 +56,20 @@ class CameraOpsTest {
         assertTrue(ops.drain(2_000))
         assertFalse(ran)
     }
+
+    /** (Review L3) A drain cut short (an interrupt) counts as "still busy", never as done. */
+    @Test
+    fun anInterruptedDrainIsBusy() {
+        val ops = CameraOps()
+        val release = CountDownLatch(1)
+        ops.run { release.await(10, TimeUnit.SECONDS) }
+        Thread.currentThread().interrupt()
+        try {
+            assertFalse(ops.drain(2_000))
+        } finally {
+            Thread.interrupted()
+            release.countDown()
+        }
+        assertTrue(ops.drain(2_000))
+    }
 }
