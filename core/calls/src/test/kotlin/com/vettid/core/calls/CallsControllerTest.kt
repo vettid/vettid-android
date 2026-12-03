@@ -2455,6 +2455,8 @@ class CallsControllerTest {
         audio.connected(listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER), AudioRoute.EARPIECE)
         runCurrent()
         assertEquals(AudioRoute.SPEAKER, audio.state.value.route)
+        // (GC #22278 item 3) The app's own move to Speaker is no member's choice: a headset's mark stays.
+        assertEquals("the app's move", 0, audio.memberChoices)
     }
 
     @Test
