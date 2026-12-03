@@ -76,7 +76,7 @@ private val SnackStep.idle: Boolean get() = this is SnackStep.Scanning || this i
 class SnackImportViewModel @Inject constructor(
     private val items: ItemsRepository,
     private val claims: SnackClaims,
-    inbox: SnackLinkInbox,
+    private val inbox: SnackLinkInbox,
 ) : ViewModel() {
     private val state = MutableStateFlow<SnackStep>(SnackStep.Scanning())
     val step: StateFlow<SnackStep> = state.asStateFlow()
@@ -105,12 +105,18 @@ class SnackImportViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            inbox.link.filterNotNull().collect {
-                // Taken whatever the step, so none is left waiting: at the scanner, or after a claim has ended, it starts
-                // the flow (again); while a claim is under way (Confirm to Adding) it is dropped.
-                inbox.take()?.let { t -> if (state.value.idle) restart(t) }
-            }
+            inbox.link.filterNotNull().collect { takeLink() }
         }
+    }
+
+    /**
+     * A waiting link: taken whatever the step while the screen is shown, so none is left waiting: at the scanner, or
+     * after a claim has ended, it starts the flow (again); while a claim is under way (Confirm to Adding) it is dropped.
+     * While the screen is hidden it stays in the inbox: the shell brings the screen back and it is taken then.
+     */
+    private fun takeLink() {
+        if (hidden) return
+        inbox.take()?.let { t -> if (state.value.idle) restart(t) }
     }
 
     private fun restart(t: SnackLinkInbox.Taken) {
@@ -205,6 +211,16 @@ class SnackImportViewModel @Inject constructor(
                     state.value = ended(e.kind)
                 }
                 return@launch
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                drop()
+                state.value = ended(null)
+                throw e
+            } catch (
+                @Suppress("TooGenericExceptionCaught") // any other error: the values go, the step never stays at Adding
+                _: Exception,
+            ) {
+                drop()
+                state.value = ended(null)
             }
             drop()
             state.value = SnackStep.Done(created)
@@ -267,6 +283,7 @@ class SnackImportViewModel @Inject constructor(
      */
     fun shown(shown: Boolean) {
         hidden = !shown
+        if (shown) takeLink()
         if (shown || bundle == null || state.value !is SnackStep.Preview) return
         drop()
         state.value = ended(lastFailure)

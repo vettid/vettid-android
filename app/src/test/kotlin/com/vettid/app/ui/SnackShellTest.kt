@@ -15,6 +15,14 @@ class SnackShellTest {
         assertTrue(SnackImportRoute::class in INDICATOR_HIDDEN_ON)
     }
 
+    /** The hook is in the wipe's multibound set (`@IntoSet`), not only a function. */
+    @Test
+    fun theWipeHookIsBoundIntoTheSet() {
+        val m = AppModule::class.java.getMethod("snackLinkWipeHook", SnackLinkInbox::class.java)
+        assertTrue(m.isAnnotationPresent(dagger.multibindings.IntoSet::class.java))
+        assertTrue(m.isAnnotationPresent(dagger.Provides::class.java))
+    }
+
     @Test
     fun aWipeDropsAWaitingLink() = runBlocking {
         val inbox = SnackLinkInbox { 0L }

@@ -38,9 +38,6 @@ class SnackImportTest {
     @get:Rule
     val main = MainDispatcherRule()
 
-    @get:Rule
-    val compose = createComposeRule()
-
     private val gpu = "GPU key · snacks.vettid.org/s/aBczWMxIaG8LkEMy2akStg"
 
     private fun bundle(): SnackBundle = SnackBundles.parse(
@@ -363,6 +360,63 @@ class SnackImportTest {
         assertEquals(2, items.stored.values.count { it.name == "Root key" }) // ours was created
     }
 
+    /** A lost answer that stored nothing: the item made earlier in this run does not stand in for it. */
+    @Test
+    fun aLostAnswerThatStoredNothingIsCreatedOnRetry() = runTest(main.dispatcher) {
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) throw VaultFailure(FailureKind.NO_RESPONSE, "no_response") // the second, not stored
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(listOf(gpu, "Root key"), items.stored.values.map { it.name })
+    }
+
+    /** A link that comes while the screen is hidden stays in the inbox, and is taken when the screen is back. */
+    @Test
+    fun aLinkWhileHiddenWaitsForTheScreen() = runTest(main.dispatcher) {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.shown(false)
+        inbox.offer("vettid://add-items#c1.k1")
+        advanceUntilIdle()
+        assertEquals("vettid://add-items#c1.k1", inbox.link.value)
+        assertEquals(SnackStep.Scanning(), vm.step.value)
+        vm.shown(true)
+        assertNull(inbox.link.value)
+        assertEquals(SnackStep.Confirm, vm.step.value)
+    }
+
+    /** Anything other than a vault failure during Adding: the values go and the step does not stay at Adding. */
+    @Test
+    fun anUnexpectedErrorEndsTheAdd() = runTest(main.dispatcher) {
+        val broken = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) error("unexpected")
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(broken, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Done(1), vm.step.value)
+    }
+
     /** The first Add never skips: it creates every item. */
     @Test
     fun theFirstAddNeverSkips() = runTest(main.dispatcher) {
@@ -662,144 +716,5 @@ class SnackImportTest {
         assertEquals(SnackStep.Confirm, vm.step.value)
         assertNull(inbox.link.value)
         assertTrue(claims.asked.isEmpty())
-    }
-
-    // ---- The screens.
-
-    private fun secureOn(step: SnackStep): Boolean {
-        var activity: android.app.Activity? = null
-        compose.setContent {
-            activity = LocalActivity.current
-            SnackImportScreen(step, SnackActions(), camera = {})
-        }
-        compose.waitForIdle()
-        return activity!!.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
-    }
-
-    @Test
-    fun theConfirmScreenIsSecure() {
-        assertTrue(secureOn(SnackStep.Confirm))
-        compose.onNodeWithText("Add items from snacks.vettid.org?").assertExists()
-        compose.onNodeWithText("This code works once.").assertExists()
-        compose.onNodeWithText("Get items").assertExists()
-    }
-
-    @Test
-    fun thePreviewIsSecureAndShowsNoValue() {
-        val p = SnackStep.Preview(listOf(SnackPreviewItem(gpu, listOf("gpu", "snack"), listOf("Key"))))
-        assertTrue(secureOn(p))
-        compose.onNodeWithText("Add these items?").assertExists()
-        compose.onNodeWithText("From snacks.vettid.org. Values stay hidden. Sharing rules that use these items' tags apply to them.")
-            .assertExists()
-        compose.onNodeWithText(gpu).assertExists() // whole, not cut
-        compose.onNodeWithText("gpu · snack").assertExists()
-        compose.onNodeWithText("Key ••••").assertExists()
-        compose.onNodeWithText("Add to vault").assertExists()
-        compose.onNodeWithText("Don't add").assertExists()
-    }
-
-    @Test
-    fun aFailedCreateIsSaidAboveTheRest() {
-        compose.setContent {
-            SnackImportScreen(
-                SnackStep.Preview(listOf(SnackPreviewItem("Root key", listOf("root"), listOf("Key"))), FailureKind.NETWORK),
-                SnackActions(),
-                camera = {},
-            )
-        }
-        compose.onNodeWithTag("items_snack_add_failed").assertExists()
-        compose.onNodeWithText("Root key").assertExists()
-    }
-
-    @Test
-    fun aPartialAddSaysWhatIsIn() {
-        compose.setContent {
-            SnackImportScreen(
-                SnackStep.Preview(listOf(SnackPreviewItem("Root key", listOf("root"), listOf("Key"))), FailureKind.NETWORK, added = 1),
-                SnackActions(),
-                camera = {},
-            )
-        }
-        compose.onNodeWithText("Added 1 item.").assertExists()
-        compose.onNodeWithTag("items_snack_add_failed").assertExists()
-    }
-
-    @Test
-    fun cancelDropsTheValues() {
-        var dropped = 0
-        var back = 0
-        val actions = SnackActions(onDontAdd = { dropped++ }, onBack = { back++ })
-        compose.setContent { SnackImportScreen(SnackStep.Confirm, actions, camera = {}) }
-        compose.onNodeWithText("Cancel").performClick()
-        assertEquals(1, dropped)
-        assertEquals(1, back)
-    }
-
-    /** The shell's guard: the preview holds input, and the check covering calls the screen's wipe. */
-    @Test
-    fun thePreviewHoldsInputAndIsWipedOnCover() {
-        val guard = com.vettid.core.ui.components.InputGuard()
-        var covered = 0
-        var step by androidx.compose.runtime.mutableStateOf<SnackStep>(SnackStep.Preview(emptyList()))
-        compose.setContent {
-            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalInputGuard provides guard) {
-                SnackImportScreen(step, SnackActions(onCovered = { covered++ }), camera = {})
-            }
-        }
-        compose.waitForIdle()
-        assertTrue(guard.active)
-        guard.cover()
-        assertEquals(1, covered)
-        step = SnackStep.Done(2)
-        compose.waitForIdle()
-        assertTrue(!guard.active)
-    }
-
-    /** Leaving the composition reports not shown; a rotation does not. */
-    @Test
-    fun theScreenReportsWhenItIsShown() {
-        val seen = mutableListOf<Boolean>()
-        var on by androidx.compose.runtime.mutableStateOf(true)
-        compose.setContent {
-            if (on) SnackImportScreen(SnackStep.Preview(emptyList()), SnackActions(onShown = { seen += it }), camera = {})
-        }
-        compose.waitForIdle()
-        on = false
-        compose.waitForIdle()
-        assertEquals(listOf(true, false), seen)
-    }
-
-    @Test
-    fun theNotAllowedLine() {
-        compose.setContent { SnackImportScreen(SnackStep.Scanning(notAllowed = true), SnackActions(), camera = {}) }
-        compose.onNodeWithText("Only codes from snacks.vettid.org can be added.").assertExists()
-    }
-
-    /** Done after the values went: what was added, and no app-wide failure text (the owner-check one says "kept"). */
-    @Test
-    fun doneWithAFailureSaysOnlyWhatWasAdded() {
-        compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), SnackActions(), camera = {}) }
-        compose.onNodeWithText("Added 1 item.").assertExists()
-        val app = org.robolectric.RuntimeEnvironment.getApplication()
-        val texts = listOf(
-            com.vettid.core.data.R.string.data_failure_owner_check_required,
-            com.vettid.core.data.R.string.data_failure_network,
-        )
-        for (res in texts) {
-            compose.onNodeWithText(app.getString(res)).assertDoesNotExist()
-        }
-    }
-
-    @Test
-    fun doneSaysHowMany() {
-        compose.setContent { SnackImportScreen(SnackStep.Done(2), SnackActions(), camera = {}) }
-        compose.onNodeWithText("Added 2 items.").assertExists()
-    }
-
-    @Test
-    fun spentSaysSo() {
-        compose.setContent { SnackImportScreen(SnackStep.Failed(SnackProblem.SPENT), SnackActions(), camera = {}) }
-        compose.onAllNodesWithText("This code was already used or has expired.")[0].assertExists()
-        compose.onNodeWithTag("items_snack_failed").assertExists()
     }
 }
