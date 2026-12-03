@@ -6,6 +6,7 @@
     <string name="items_snack_confirm_once">This code works once.</string>
     <string name="items_snack_get">Get items</string>
     <string name="items_snack_preview_title">Add these items?</string>
+    <string name="items_snack_preview_body">From snacks.vettid.org. Values stay hidden. Sharing rules that use these items\' tags apply to them.</string>
     <!-- A secret field in the preview: its label, then dots; the value is never shown. -->
     <string name="items_snack_preview_field">%1$s ••••</string>
     <string name="items_snack_add">Add to vault</string>

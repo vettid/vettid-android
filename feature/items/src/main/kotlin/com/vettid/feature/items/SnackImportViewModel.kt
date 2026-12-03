@@ -12,11 +12,14 @@ import com.vettid.core.data.items.SnackLinks
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import javax.inject.Inject
 
@@ -41,14 +44,15 @@ sealed interface SnackStep {
 
     /**
      * "Add these items?": nothing is added before Add to vault. After a create failed, [items] are the ones not added
-     * yet, [failure] says why, and Add to vault tries them again (the code is spent: nothing else could bring them back).
+     * yet, [added] how many already are, [failure] why it stopped; Add to vault tries the rest again (the code is spent:
+     * nothing else could bring them back).
      */
-    data class Preview(val items: List<SnackPreviewItem>, val failure: FailureKind? = null) : SnackStep
+    data class Preview(val items: List<SnackPreviewItem>, val failure: FailureKind? = null, val added: Int = 0) : SnackStep
 
     data object Adding : SnackStep
 
-    /** Every item was created: [added] of them. */
-    data class Done(val added: Int) : SnackStep
+    /** [added] items were created; [failure] (only when the values went before the rest could be) says why not all. */
+    data class Done(val added: Int, val failure: FailureKind? = null) : SnackStep
 
     data class Failed(val problem: SnackProblem) : SnackStep
 }
@@ -59,10 +63,14 @@ val SnackStep.holdsInput: Boolean get() = this !is SnackStep.Scanning && this !i
 /** A claim or a create is under way: Back waits for it (leaving would end it midway, the code spent). */
 val SnackStep.busy: Boolean get() = this == SnackStep.Fetching || this == SnackStep.Adding
 
+/** A new code may start the flow over: at the scanner, or once a claim has ended. */
+private val SnackStep.idle: Boolean get() = this is SnackStep.Scanning || this is SnackStep.Done || this is SnackStep.Failed
+
 /**
  * The flow: a code (scanned or opened) is checked against [SnackLinks] with nothing sent; Get items claims it (which
  * spends it); the bundle is shown without its values; Add to vault creates each item through [ItemsRepository.create].
- * The values are wiped after the create, on Don't add, and when the screen goes.
+ * The values are wiped after the creates, on Don't add, when the daily check covers and when the screen goes (a claim
+ * answered after that is wiped as it arrives).
  */
 @HiltViewModel
 class SnackImportViewModel @Inject constructor(
@@ -79,14 +87,25 @@ class SnackImportViewModel @Inject constructor(
     /** How many of [bundle]'s items are created: a retry goes on from there. */
     private var created = 0
 
+    /** The last create's failure: a retry first looks for an item it may have made (an answer lost). */
+    private var lastFailure: FailureKind? = null
+
+    /** The check covered while the claim was on its way: its answer is wiped as it arrives. */
+    private var coveredWhileFetching = false
+
     init {
         viewModelScope.launch {
             inbox.link.filterNotNull().collect {
-                // Taken whatever the step, so none is left waiting: at the scanner it is used, during a claim it is
-                // dropped (the member scans or opens it again once this one has ended).
-                inbox.take()?.let { raw -> if (state.value is SnackStep.Scanning) scanned(raw) }
+                // Taken whatever the step, so none is left waiting: at the scanner, or after a claim has ended, it starts
+                // the flow (again); while a claim is under way (Confirm to Adding) it is dropped.
+                inbox.take()?.let { raw -> if (state.value.idle) restart(raw) }
             }
         }
+    }
+
+    private fun restart(raw: String) {
+        state.value = SnackStep.Scanning()
+        scanned(raw)
     }
 
     /** A code from the scanner or a link. Refused codes keep the scanner up with the error line. */
@@ -106,12 +125,21 @@ class SnackImportViewModel @Inject constructor(
         val c = claim ?: return
         if (state.value != SnackStep.Confirm) return
         claim = null
+        coveredWhileFetching = false
         state.value = SnackStep.Fetching
         viewModelScope.launch {
-            state.value = when (val r = claims.claim(c)) {
+            // The answer is always taken, so a bundle that arrives after the screen went (or the check covered) is wiped.
+            val r = withContext(NonCancellable) { claims.claim(c) }
+            if (r is ClaimResult.Got && (!isActive || coveredWhileFetching)) {
+                r.bundle.wipe()
+                if (isActive) state.value = SnackStep.Failed(SnackProblem.SPENT)
+                return@launch
+            }
+            state.value = when (r) {
                 is ClaimResult.Got -> {
                     bundle = r.bundle
                     created = 0
+                    lastFailure = null
                     preview(r.bundle, null)
                 }
                 ClaimResult.Spent -> SnackStep.Failed(SnackProblem.SPENT)
@@ -124,11 +152,13 @@ class SnackImportViewModel @Inject constructor(
     private fun preview(b: SnackBundle, failure: FailureKind?) = SnackStep.Preview(
         b.items.drop(created).map { i -> SnackPreviewItem(i.name, i.tags, i.fields.map { it.label }) },
         failure,
+        created,
     )
 
     /**
      * Add to vault: each item not created yet, in turn. A failure stops there and shows the rest again with why, values
-     * kept, so Add to vault can try them again; once all are created the values are wiped.
+     * kept, so Add to vault can try them again; a retry first reads the vault's list and skips an item already there by
+     * its name (a create whose answer was lost). Once all are created the values are wiped.
      */
     fun add() {
         val b = bundle ?: return
@@ -137,33 +167,51 @@ class SnackImportViewModel @Inject constructor(
         viewModelScope.launch {
             val drafts = b.drafts()
             if (drafts == null) {
-                state.value = SnackStep.Failed(SnackProblem.SPENT)
+                state.value = ended(null)
                 return@launch
             }
             try {
+                if (lastFailure != null) skipMade(drafts.map { it.name })
                 while (created < drafts.size) {
                     items.create(drafts[created])
                     created++
                 }
             } catch (e: VaultFailure) {
-                // Wiped meanwhile (the check covered): the rest are gone with the values.
-                state.value = if (bundle === b) preview(b, e.kind) else SnackStep.Failed(SnackProblem.SPENT)
+                lastFailure = e.kind
+                // Wiped meanwhile (the check covered): what was added is said, the rest went with the values.
+                state.value = if (bundle === b) preview(b, e.kind) else ended(e.kind)
                 return@launch
             }
-            val n = created
             drop()
-            state.value = SnackStep.Done(n)
+            state.value = SnackStep.Done(created)
         }
     }
 
+    /** After a lost answer: the items the vault now lists by name count as created (best effort; a failed read skips none). */
+    private suspend fun skipMade(names: List<String>) {
+        try {
+            items.refresh()
+        } catch (_: VaultFailure) {
+            return
+        }
+        val there = items.items.value.map { it.name }.toSet()
+        while (created < names.size && names[created] in there) created++
+    }
+
+    /** The values are gone before every item was added: what was, or the code is spent. */
+    private fun ended(failure: FailureKind?): SnackStep =
+        if (created > 0) SnackStep.Done(created, failure) else SnackStep.Failed(SnackProblem.SPENT)
+
     /**
-     * The daily owner check covers the shell (the zeroize rule): values not added yet are wiped, and since the code is
-     * spent the screen says so. A code not claimed yet (Confirm) holds no value and stays.
+     * The daily owner check covers the shell (the zeroize rule): values not added yet are wiped, and the screen says what
+     * was added, or that the code is spent. A claim on its way is wiped when it arrives; a code not claimed yet (Confirm)
+     * holds no value and stays.
      */
     fun covered() {
+        if (state.value == SnackStep.Fetching) coveredWhileFetching = true
         if (bundle == null) return
         drop()
-        if (state.value is SnackStep.Preview) state.value = SnackStep.Failed(SnackProblem.SPENT)
+        if (state.value is SnackStep.Preview) state.value = ended(lastFailure)
     }
 
     /** Don't add, or Cancel: the values go (a claimed code stays spent). */

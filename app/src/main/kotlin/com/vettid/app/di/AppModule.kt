@@ -443,6 +443,12 @@ object AppModule {
     @Singleton
     fun snackLinkInbox(): com.vettid.core.data.items.SnackLinkInbox = com.vettid.core.data.items.SnackLinkInbox()
 
+    /** A wipe drops a waiting scan-to-add link. */
+    @Provides
+    @dagger.multibindings.IntoSet
+    fun snackLinkWipeHook(inbox: com.vettid.core.data.items.SnackLinkInbox): com.vettid.core.data.wipe.WipeHook =
+        com.vettid.core.data.wipe.WipeHook { inbox.clear() }
+
     @Provides
     fun connectionsRepository(m: VaultManager): ConnectionsRepository = m.social
 

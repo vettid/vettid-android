@@ -1022,6 +1022,8 @@ internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
     BackupRoute::class,
     SendRoute::class,
     TransferOutRoute::class,
+    // Scan to add items: the indicator's tap would pop it with values not yet added.
+    com.vettid.feature.items.SnackImportRoute::class,
 )
 
 /**

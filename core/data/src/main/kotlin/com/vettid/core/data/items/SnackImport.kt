@@ -125,8 +125,10 @@ object SnackBundles {
         if (!ok) throw Refused()
     }
 
-    fun parse(body: ByteArray): SnackBundle? {
-        val made = mutableListOf<SnackField>()
+    fun parse(body: ByteArray): SnackBundle? = parse(body, mutableListOf())
+
+    /** [made]: every field read before a refusal; each is wiped then (the tests look). */
+    internal fun parse(body: ByteArray, made: MutableList<SnackField>): SnackBundle? {
         return try {
             need(body.size <= MAX_BYTES)
             val root = runCatching { StrictJson.parseObject(body) }.getOrNull()
@@ -169,16 +171,16 @@ object SnackBundles {
         need(o != null && o.members.keys == setOf("label", "secret", "value"))
         val label = text(o!!["label"], MAX_LABEL)
         need((o["secret"] as? JsonBool)?.value == true)
-        return SnackField(label, text(o["value"], MAX_VALUE).toCharArray())
+        return SnackField(label, text(o["value"], MAX_VALUE, trimmed = false).toCharArray())
     }
 
     /**
-     * A string of 1 to [max] characters (code points), as it would be sent: one the editor would trim is refused, so the
-     * preview never shows an item the vault would not store as shown.
+     * A string of 1 to [max] characters (code points). A name or label ([trimmed]) the editor would trim is refused, so
+     * the preview never shows an item the vault would not store as shown; a value is stored exactly, spaces and all.
      */
-    private fun text(v: Any?, max: Int): String {
+    private fun text(v: Any?, max: Int, trimmed: Boolean = true): String {
         val s = (v as? JsonString)?.value ?: throw Refused()
-        need(s.codePointCount(0, s.length) in 1..max && CanonicalForms.trim(s) == s)
+        need(s.codePointCount(0, s.length) in 1..max && (!trimmed || CanonicalForms.trim(s) == s))
         return s
     }
 }
@@ -270,15 +272,32 @@ class SnackClaimClient(base: OkHttpClient, private val origin: String = SnackLin
     }
 }
 
-/** A `vettid://add-items#…` link the app was opened with, waiting for the shell (memory only; a link is taken once). */
-class SnackLinkInbox {
+/**
+ * A `vettid://add-items#…` link the app was opened with, waiting for the shell (memory only; a link is taken once). One
+ * that waited longer than a claim lives ([MAX_WAIT_MS]) is dropped when taken; a wipe clears it ([clear]).
+ */
+class SnackLinkInbox(private val elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
     private val flow = MutableStateFlow<String?>(null)
     val link: StateFlow<String?> = flow.asStateFlow()
+    private var at = 0L
 
+    @Synchronized
     fun offer(raw: String) {
+        at = elapsed()
         flow.value = raw
     }
 
-    /** The waiting link, taken (cleared). */
-    fun take(): String? = flow.value.also { flow.value = null }
+    /** The waiting link, taken (cleared); null when there is none, or it waited past [MAX_WAIT_MS]. */
+    @Synchronized
+    fun take(): String? = flow.value.also { flow.value = null }?.takeIf { elapsed() - at <= MAX_WAIT_MS }
+
+    @Synchronized
+    fun clear() {
+        flow.value = null
+    }
+
+    companion object {
+        /** A claim lives 10 minutes from the session's start. */
+        const val MAX_WAIT_MS = 10 * 60 * 1000L
+    }
 }

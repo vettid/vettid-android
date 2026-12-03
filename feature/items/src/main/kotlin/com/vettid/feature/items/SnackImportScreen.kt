@@ -81,6 +81,8 @@ fun SnackImportScreen(
         is SnackStep.Preview, SnackStep.Adding -> Preview(step as? SnackStep.Preview, leave, actions, modifier)
         is SnackStep.Done -> FormScaffold(
             title = pluralStringResource(R.plurals.items_snack_added, step.added, step.added),
+            // The values went before the rest could be added: why.
+            body = step.failure?.let { stringResource(it.messageRes()) },
             primaryLabel = stringResource(R.string.items_snack_done),
             onPrimary = actions.onBack,
             onBack = actions.onBack,
@@ -146,6 +148,7 @@ private fun Preview(step: SnackStep.Preview?, leave: () -> Unit, actions: SnackA
     val items = step?.items
     FormScaffold(
         title = stringResource(R.string.items_snack_preview_title),
+        body = stringResource(R.string.items_snack_preview_body),
         primaryLabel = stringResource(R.string.items_snack_add),
         onPrimary = actions.onAdd,
         busy = items == null,
@@ -155,7 +158,13 @@ private fun Preview(step: SnackStep.Preview?, leave: () -> Unit, actions: SnackA
         onBack = leave.takeIf { items != null },
         modifier = modifier.testTag("items_snack_preview"),
     ) {
-        // A create that failed: why, above the items not added yet (Add to vault tries them again).
+        // A create that failed: what is already in, then why, above the items not added yet (Add to vault tries them again).
+        step?.takeIf { it.failure != null && it.added > 0 }?.let {
+            Text(
+                pluralStringResource(R.plurals.items_snack_added, it.added, it.added),
+                modifier = Modifier.padding(bottom = Spacing.s).testTag("items_snack_added_so_far"),
+            )
+        }
         step?.failure?.let {
             Text(
                 stringResource(it.messageRes()),

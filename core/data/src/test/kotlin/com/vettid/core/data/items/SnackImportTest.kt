@@ -102,6 +102,39 @@ class SnackImportTest {
         assertEquals(name, parse(bundle("[${item(name = name)}]"))!!.drafts()!!.single().name)
     }
 
+    /** Values are stored exactly: spaces at either end are kept (only names and labels must be trimmed). */
+    @Test
+    fun aValueKeepsItsSpaces() {
+        val b = parse(bundle("[${item(fields = "[${field(value = " sk 1 ")}]")}]"))!!
+        assertEquals(" sk 1 ", b.drafts()!!.single().fields.single().text)
+    }
+
+    /** A bundle refused after some fields were read: each of them is wiped. */
+    @Test
+    fun aRefusedBundleIsWiped() {
+        val made = mutableListOf<SnackField>()
+        val body = bundle("[${item()},${item(category = "not_a_category")}]").toByteArray()
+        assertNull(SnackBundles.parse(body, made))
+        assertTrue(made.isNotEmpty())
+        assertTrue(made.all { it.value() == null })
+    }
+
+    @Test
+    fun aWaitingLinkExpiresWithTheClaimAndAWipeClearsIt() {
+        var now = 0L
+        val inbox = SnackLinkInbox { now }
+        inbox.offer("vettid://add-items#c1.k1")
+        now = SnackLinkInbox.MAX_WAIT_MS
+        assertEquals("vettid://add-items#c1.k1", inbox.take())
+        inbox.offer("vettid://add-items#c1.k1")
+        now += SnackLinkInbox.MAX_WAIT_MS + 1
+        assertNull(inbox.take())
+        assertNull(inbox.link.value)
+        inbox.offer("vettid://add-items#c1.k1")
+        inbox.clear()
+        assertNull(inbox.take())
+    }
+
     @Test
     fun theLimitsHoldAtTheirEdges() {
         assertNotNull(parse(bundle("[" + List(4) { item() }.joinToString(",") + "]")))
@@ -180,6 +213,10 @@ class SnackImportTest {
         for (code in listOf(404, 409, 410)) {
             server.enqueue(answer(code))
             assertEquals(ClaimResult.Spent, client().claim(c))
+        }
+        for (code in listOf(400, 401, 403)) { // a wrong key, or any other refusal: not "already used"
+            server.enqueue(answer(code))
+            assertEquals(ClaimResult.Refused, client().claim(c))
         }
         for (code in listOf(429, 500, 503)) {
             server.enqueue(answer(code))

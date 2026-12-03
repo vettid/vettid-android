@@ -2,18 +2,21 @@ package com.vettid.feature.items
 
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.vettid.core.data.items.ClaimResult
 import com.vettid.core.data.items.FieldKinds
+import com.vettid.core.data.items.Sensitivity
 import com.vettid.core.data.items.SnackBundle
 import com.vettid.core.data.items.SnackBundles
 import com.vettid.core.data.items.SnackClaim
 import com.vettid.core.data.items.SnackClaims
 import com.vettid.core.data.items.SnackLinkInbox
-import com.vettid.core.data.items.Sensitivity
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.testing.FakeItems
@@ -197,6 +200,125 @@ class SnackImportTest {
     }
 
     @Test
+    fun aNewLinkAfterAClaimEndedStartsOver() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        inbox.offer("vettid://add-items#c2.k2") // the rehearsal's second run
+        advanceUntilIdle()
+        assertEquals(SnackStep.Confirm, vm.step.value)
+        claims.answer = { ClaimResult.Spent }
+        vm.getItems()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+        inbox.offer("vettid://add-items#c3.k3")
+        advanceUntilIdle()
+        assertEquals(SnackStep.Confirm, vm.step.value)
+        assertEquals(listOf("c1", "c2"), claims.asked.map { it.claimId })
+    }
+
+    @Test
+    fun aRetryAfterALostAnswerSkipsTheItemAlreadyMade() = runTest(main.dispatcher) {
+        // The first create is stored but its answer is lost.
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                val id = this@SnackImportTest.items.create(draft)
+                if (n++ == 0) throw VaultFailure(FailureKind.NO_RESPONSE, "no_response")
+                return id
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(listOf(gpu, "Root key"), (vm.step.value as SnackStep.Preview).items.map { it.name })
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(listOf(gpu, "Root key"), items.stored.values.map { it.name }) // not three
+    }
+
+    @Test
+    fun aCoverDuringAddingSaysWhatWasAdded() = runTest(main.dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) {
+                    gate.await()
+                    throw VaultFailure(FailureKind.OWNER_CHECK_REQUIRED, "owner_check_required")
+                }
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(slow, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.covered()
+        assertNull(given!!.drafts())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), vm.step.value)
+    }
+
+    @Test
+    fun aCoverWhileFetchingWipesTheBundleWhenItArrives() = runTest(main.dispatcher) {
+        val answer = kotlinx.coroutines.CompletableDeferred<ClaimResult>()
+        val vm = SnackImportViewModel(items, { answer.await() }, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.covered()
+        val b = bundle()
+        answer.complete(ClaimResult.Got(b))
+        advanceUntilIdle()
+        assertNull(b.drafts())
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+    }
+
+    @Test
+    fun theScreenGoneWipesTheValuesAndALateAnswer() = runTest(main.dispatcher) {
+        val store = androidx.lifecycle.ViewModelStore()
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = vm() as T
+        }
+        val vm = androidx.lifecycle.ViewModelProvider(store, factory)[SnackImportViewModel::class.java]
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        store.clear() // onCleared
+        assertNull(given!!.drafts())
+
+        val answer = kotlinx.coroutines.CompletableDeferred<ClaimResult>()
+        val store2 = androidx.lifecycle.ViewModelStore()
+        val factory2 = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                SnackImportViewModel(items, { answer.await() }, inbox) as T
+        }
+        val vm2 = androidx.lifecycle.ViewModelProvider(store2, factory2)[SnackImportViewModel::class.java]
+        vm2.scanned("vettid://add-items#c2.k2")
+        vm2.getItems()
+        advanceUntilIdle()
+        store2.clear() // left while the claim was on its way
+        val late = bundle()
+        answer.complete(ClaimResult.Got(late))
+        advanceUntilIdle()
+        assertNull(late.drafts())
+    }
+
+    @Test
     fun whatHoldsInputAndBack() {
         assertTrue(!SnackStep.Scanning().holdsInput && !SnackStep.Done(1).holdsInput && !SnackStep.Failed(SnackProblem.SPENT).holdsInput)
         assertTrue(SnackStep.Confirm.holdsInput && SnackStep.Fetching.holdsInput && SnackStep.Adding.holdsInput)
@@ -255,6 +377,8 @@ class SnackImportTest {
         val p = SnackStep.Preview(listOf(SnackPreviewItem(gpu, listOf("gpu", "snack"), listOf("Key"))))
         assertTrue(secureOn(p))
         compose.onNodeWithText("Add these items?").assertExists()
+        compose.onNodeWithText("From snacks.vettid.org. Values stay hidden. Sharing rules that use these items' tags apply to them.")
+            .assertExists()
         compose.onNodeWithText(gpu).assertExists() // whole, not cut
         compose.onNodeWithText("gpu · snack").assertExists()
         compose.onNodeWithText("Key ••••").assertExists()
@@ -273,6 +397,50 @@ class SnackImportTest {
         }
         compose.onNodeWithTag("items_snack_add_failed").assertExists()
         compose.onNodeWithText("Root key").assertExists()
+    }
+
+    @Test
+    fun aPartialAddSaysWhatIsIn() {
+        compose.setContent {
+            SnackImportScreen(
+                SnackStep.Preview(listOf(SnackPreviewItem("Root key", listOf("root"), listOf("Key"))), FailureKind.NETWORK, added = 1),
+                SnackActions(),
+                camera = {},
+            )
+        }
+        compose.onNodeWithText("Added 1 item.").assertExists()
+        compose.onNodeWithTag("items_snack_add_failed").assertExists()
+    }
+
+    @Test
+    fun cancelDropsTheValues() {
+        var dropped = 0
+        var back = 0
+        val actions = SnackActions(onDontAdd = { dropped++ }, onBack = { back++ })
+        compose.setContent { SnackImportScreen(SnackStep.Confirm, actions, camera = {}) }
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(1, dropped)
+        assertEquals(1, back)
+    }
+
+    /** The shell's guard: the preview holds input, and the check covering calls the screen's wipe. */
+    @Test
+    fun thePreviewHoldsInputAndIsWipedOnCover() {
+        val guard = com.vettid.core.ui.components.InputGuard()
+        var covered = 0
+        var step by androidx.compose.runtime.mutableStateOf<SnackStep>(SnackStep.Preview(emptyList()))
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalInputGuard provides guard) {
+                SnackImportScreen(step, SnackActions(onCovered = { covered++ }), camera = {})
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(guard.active)
+        guard.cover()
+        assertEquals(1, covered)
+        step = SnackStep.Done(2)
+        compose.waitForIdle()
+        assertTrue(!guard.active)
     }
 
     @Test
