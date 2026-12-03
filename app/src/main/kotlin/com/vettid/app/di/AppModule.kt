@@ -433,6 +433,22 @@ object AppModule {
     fun releaseNotesRepository(env: AppEnvironment, http: OkHttpClient): ReleaseNotesRepository =
         ReleaseNotesClient(env.http(http), env.endpoints.manifestUrl)
 
+    /** Scan to add items (GC #22684): the claim client, on snacks.vettid.org only. */
+    @Provides
+    @Singleton
+    fun snackClaims(env: AppEnvironment, http: OkHttpClient): com.vettid.core.data.items.SnackClaims =
+        com.vettid.core.data.items.SnackClaimClient(env.http(http))
+
+    @Provides
+    @Singleton
+    fun snackLinkInbox(): com.vettid.core.data.items.SnackLinkInbox = com.vettid.core.data.items.SnackLinkInbox()
+
+    /** A wipe drops a waiting scan-to-add link. */
+    @Provides
+    @dagger.multibindings.IntoSet
+    fun snackLinkWipeHook(inbox: com.vettid.core.data.items.SnackLinkInbox): com.vettid.core.data.wipe.WipeHook =
+        com.vettid.core.data.wipe.WipeHook { inbox.clear() }
+
     @Provides
     fun connectionsRepository(m: VaultManager): ConnectionsRepository = m.social
 

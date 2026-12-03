@@ -106,7 +106,33 @@ data class SendUiState(
     /** The question above is out. */
     val checking: Boolean = false,
     val closed: Boolean = false,
+    /** (Owner b, GC #20067) "Discard this payment?" for a typed, unsigned payment, before Back leaves Send. */
+    val leaveAsk: Boolean = false,
+    /**
+     * (GC #22403, #22491, #22515) The payments that may have been signed in this Send ([payment]): each reviewed payment whose
+     * signing reached an outcome other than the vault's refusal of it (its limit, an invalid payment), added when that outcome
+     * comes, so that a later refusal on Try again does not undo it. While the form holds one of them the leave question
+     * ("Nothing was signed or sent") is not asked.
+     */
+    val signedPayments: Set<List<Any?>> = emptySet(),
 ) {
+    /**
+     * (Owner b, GC #20067) A payment typed and not signed: leaving asks first. Also after a signing the vault refused (its
+     * limit, an invalid payment: nothing was signed, and Start over keeps what was typed). Not once something may be signed
+     * (the other outcomes keep their own Discard), nor while a signing is out (it goes on whatever happens to the screen); a
+     * review being prepared is a draft still.
+     */
+    val holdsDraft: Boolean
+        get() {
+            val typed = address.isNotEmpty() || amountText.isNotEmpty() || customFee.isNotEmpty()
+            val unsigned = when (step) {
+                SendStep.DONE -> !busy && nothingSigned(outcome)
+                SendStep.REVIEW -> !busy
+                else -> true
+            }
+            return typed && unsigned && payment() !in signedPayments && block != SendBlock.SIGN_UNSETTLED
+        }
+
     val amount: BtcFormat.Amount
         get() = when {
             amountText.isEmpty() -> BtcFormat.Amount.None
@@ -170,10 +196,15 @@ class SendViewModel internal constructor(
     /** The confirmed payment whose note was dismissed (memory only, for this visit). */
     private var dismissedConfirmed: String? = null
 
+    /** (GC #22515) The payment of the review shown ([prepare]); added to [SendUiState.signedPayments] at a may-be-signed outcome. */
+    private var reviewed: List<Any?>? = null
+
     private var started = false
     private var seen = false
 
     init {
+        // (Owner b, GC #20067) The shell asks before a way out that would drop a typed, unsigned payment.
+        viewModelScope.launch { state.collect { wallets.holdSendDraft(this@SendViewModel, it.holdsDraft) } }
         viewModelScope.launch {
             combine(wallets.wallets, wallets.listed, wallets.flagsChanged, wallets.capsPending) { list, listed, _, _ ->
                 list.firstOrNull { it.id == walletId } to listed
@@ -199,10 +230,12 @@ class SendViewModel internal constructor(
     /** The wallet is gone (deleted, locked, held, wiped): nothing of it stays. */
     private fun clear() {
         engine.forget()
+        reviewed = null
         mutable.update { SendUiState(loading = false, closed = true) }
     }
 
     override fun onCleared() {
+        wallets.holdSendDraft(this, false)
         engine.forget()
         super.onCleared()
     }
@@ -457,10 +490,16 @@ class SendViewModel internal constructor(
         if (!s.canReview) return
         mutable.update { it.copy(busy = true, problem = null) }
         val request = SendRequest(s.address, s.amountSats, rate, s.includeUnconfirmed)
+        // (GC #22515) The payment this review is of, from the state the request is built from: the form may change while the
+        // prepare is out.
+        val payment = s.payment()
         viewModelScope.launch {
             try {
                 when (val p = engine.prepare(walletId, request)) {
-                    is SendPrepared.Ready -> showReview(p.review)
+                    is SendPrepared.Ready -> {
+                        reviewed = payment
+                        showReview(p.review)
+                    }
                     is SendPrepared.Stopped -> stopped(p.result)
                 }
             } catch (e: VaultFailure) {
@@ -624,6 +663,11 @@ class SendViewModel internal constructor(
             is SendResult.Held -> mutable.update { it.copy(busy = false, block = gateBlockOf(r.hold)) }
             SendResult.Cleared -> clear()
         }
+        // (GC #22515) The reviewed payment may have been signed: kept, whatever comes after (a refusal on Try again included).
+        val signed = reviewed
+        if (signed != null && mutable.value.step == SendStep.DONE && !nothingSigned(mutable.value.outcome)) {
+            mutable.update { it.copy(signedPayments = it.signedPayments + listOf(signed)) }
+        }
         if (mutable.value.step == SendStep.DONE && mutable.value.outcome !is SendOutcome.Sent) settleDiscard()
     }
 
@@ -691,10 +735,21 @@ class SendViewModel internal constructor(
 
     fun cancelDiscard() = mutable.update { it.copy(discardAsk = false) }
 
+    /** (Owner b, GC #20067) Back from Send: with a typed, unsigned payment it asks first ([leaveAsk]); whether it may leave now. */
+    fun askLeave(): Boolean {
+        if (!mutable.value.holdsDraft) return true
+        mutable.update { it.copy(leaveAsk = true) }
+        return false
+    }
+
+    fun cancelLeave() = mutable.update { it.copy(leaveAsk = false) }
+
     fun discard() {
         val s = mutable.value
         if (!s.discardAsk || s.discardLocked || s.checking) return
         when (engine.discard(walletId)) {
+            // The screen offers Discard only where something may have been signed (the view model does not enforce it); what
+            // may be signed was kept when its outcome came (signedPayments), so Start over changes nothing of it.
             DiscardResult.DROPPED -> startOver()
             DiscardResult.MUST_CHECK -> {
                 mutable.update { it.copy(discardAsk = false, discardLocked = true) }
@@ -733,6 +788,20 @@ class SendViewModel internal constructor(
 /** An edit of the payment: the 10% agreement and the question asked about it no longer stand. */
 private fun SendUiState.unagreed(): SendUiState =
     copy(tenConfirmedFee = null, tenConfirmedPayee = null, bigFeeAsk = null, bigFeePayee = null)
+
+/**
+ * What would be paid: the payee, the amount (its value, whatever unit it is typed in; none under Send all, which pays the balance
+ * less the fee), Send all, the fee (the chip, and under
+ * Custom the rate: "7", "7." and "07" are one rate), unconfirmed coins.
+ */
+internal fun SendUiState.payment(): List<Any?> = listOf(
+    address, if (sendAll) null else amount, sendAll, feeChoice,
+    if (feeChoice == FeeChoice.CUSTOM) SendFees.customRate(customFee) ?: customFee else null,
+    includeUnconfirmed,
+)
+
+/** (GC #22403) The vault refused the signing itself (its limit, an invalid payment): nothing was signed. */
+internal fun nothingSigned(outcome: SendOutcome?): Boolean = outcome is SendOutcome.CapExceeded || outcome is SendOutcome.InvalidPsbt
 
 /** Back to the form: an open question is dropped; the agreement is kept (nothing was edited). */
 private fun SendUiState.unagreedQuestion(): SendUiState = copy(bigFeeAsk = null, bigFeePayee = null)

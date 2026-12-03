@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Scan to add items (GC #22684). Owner-approved 2026-12-03: the lead's texts (GC #22687), the app's own (GC #22708) and the line for an import ended part-way (GC #22727). -->
+    <string name="items_snack_scan">Scan items to add</string>
+    <string name="items_snack_confirm_title">Add items from %1$s?</string>
+    <string name="items_snack_confirm_once">This code works once.</string>
+    <string name="items_snack_get">Get items</string>
+    <string name="items_snack_preview_title">Add these items?</string>
+    <string name="items_snack_preview_body">From snacks.vettid.org. Values stay hidden. Sharing rules that use these items\' tags apply to them.</string>
+    <!-- A secret field in the preview: its label, then dots; the value is never shown. -->
+    <string name="items_snack_preview_field">%1$s ••••</string>
+    <string name="items_snack_add">Add to vault</string>
+    <string name="items_snack_dont_add">Don\'t add</string>
+    <plurals name="items_snack_added">
+        <item quantity="one">Added %d item.</item>
+        <item quantity="other">Added %d items.</item>
+    </plurals>
+    <!-- Under "Added N items." when the values went before every item was added (the code is spent). -->
+    <string name="items_snack_rest_not_added">The rest weren\'t added. Scan a new code to try again.</string>
+    <string name="items_snack_spent">This code was already used or has expired.</string>
+    <string name="items_snack_not_allowed">Only codes from %1$s can be added.</string>
+    <!-- A bundle that does not read, or an answer that is not one. -->
+    <string name="items_snack_refused">These items can\'t be added.</string>
+    <!-- Copies of the connections scanner's words. -->
+    <string name="items_snack_allow_camera">Allow camera</string>
+    <string name="items_snack_camera_title">Camera access needed</string>
+    <string name="items_snack_camera_body">VettID uses the camera only to read the code; nothing is recorded or stored.</string>
+    <string name="items_snack_done">Done</string>
+</resources>

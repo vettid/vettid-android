@@ -112,6 +112,9 @@ internal object DevicesCatalog {
     private val names = mapOf("c1" to "Sam Lee", "c2" to "Ana Ruiz")
 
     private val code = PairingCode("p1", "eyJ2IjoyLCJ0IjoiYSIsInIiOiJodHRwczovL3JlbGF5LnZldHRpZC5vcmcifQ", now.plus(581, ChronoUnit.SECONDS))
+    private val shortCode = PairingCode("p1", link = null, exp = now.plus(581, ChronoUnit.SECONDS), short = "7K3QM9P2")
+
+    private fun PairingCode.withRelay(relay: String) = PairingCode(pairingId, link, exp, short, relay)
     private val pending = PendingPairing("p1", "Claude on work laptop", "123456", now.plus(10, ChronoUnit.MINUTES))
 
     @Composable
@@ -232,6 +235,10 @@ internal object DevicesCatalog {
         },
         "devices.pair_paired_unknown" to { Pair(PairingStage.Paired("Claude on work laptop", null)) },
         "devices.pair_code" to { Pair(PairingStage.Code(code)) },
+        // (ANDROID-PLAN 0.1.143) The short code first; the relay line only for another relay than the app's own.
+        "devices.pair_short_code" to { Pair(PairingStage.Code(shortCode)) },
+        "devices.pair_short_code_relay" to { Pair(PairingStage.Code(shortCode.withRelay("relay.example.org:8443"))) },
+        "devices.pair_desktop_short_code" to { Pair(PairingStage.Code(shortCode), role = PairRole.DESKTOP) },
         "devices.pair_expired" to { Pair(PairingStage.CodeExpired("p1", now)) },
         "devices.pair_failed" to { Pair(PairingStage.Idle, error = FailureKind.NETWORK) },
         "devices.pair_compare" to { Pair(PairingStage.Compare(pending)) },

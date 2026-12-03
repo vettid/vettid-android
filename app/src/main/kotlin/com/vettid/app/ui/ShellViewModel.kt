@@ -71,6 +71,8 @@ class ShellViewModel @Inject constructor(
     wallet: WalletAccess,
     private val presence: PresenceRepository,
     private val devices: com.vettid.core.data.devices.DevicesRepository? = null,
+    // Scan to add items (GC #22684); a default for the tests that build the shell by hand.
+    private val snackLinks: com.vettid.core.data.items.SnackLinkInbox = com.vettid.core.data.items.SnackLinkInbox(),
 ) : ViewModel() {
     /** The clock of the approvals' deadlines; tests set a virtual one before the first read. */
     @androidx.annotation.VisibleForTesting
@@ -191,6 +193,9 @@ class ShellViewModel @Inject constructor(
 
     fun inviteLinkTaken() = invites.consume()
 
+    /** A `vettid://add-items#…` link waiting for the scan-to-add screen, which takes it (GC #22684). */
+    val snackLink: StateFlow<String?> = snackLinks.link
+
     private val resumes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** The app came back to the front: the approvals' clock reads the time again (a sleep stops in deep sleep). */
@@ -210,6 +215,9 @@ class ShellViewModel @Inject constructor(
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, OpenApprovals())
+
+    /** (Owner b, GC #20067) Send holds a typed, unsigned payment: the shell's ways out that would drop it ask first. */
+    val sendDraft: StateFlow<Boolean> = wallet.sendDraft
 
     val badges: StateFlow<ShellBadges> = combine(
         openApprovals,

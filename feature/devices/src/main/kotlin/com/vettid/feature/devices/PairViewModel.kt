@@ -56,6 +56,7 @@ data class PairUiState(
  * what the screen adds. Leaving the screen with a pairing not approved rejects it: an abandoned pairing grants nothing.
  */
 @HiltViewModel
+@Suppress("TooManyFunctions") // one per screen action, as PairingRepository
 class PairViewModel @Inject constructor(
     saved: SavedStateHandle,
     private val repo: PairingRepository,
@@ -138,6 +139,12 @@ class PairViewModel @Inject constructor(
     }
 
     fun copied() = local.update { it.copy(copied = true) }
+
+    /** (0.1.143) **Show a link instead**: the code is rejected and a link is made; New code and Try again then make links. */
+    fun showLink() {
+        local.update { it.copy(copied = false) }
+        viewModelScope.launch { repo.showLink(token) }
+    }
 
     /** Cancel on the code screen: the vault is told, nothing is held. */
     fun cancel() {

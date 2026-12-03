@@ -47,11 +47,19 @@ suspend fun VaultApi.leashAgentResume(agentId: String) {
 
 /**
  * `device.pair.create{role}` with [role] `agent` or `desktop` (§10.3): `{pairing_id, link, exp}`; the link is a bare pairing
- * payload (§6.4).
+ * payload (§6.4). (0.94.0 §6.7.2) With [code] it sends `form: "code"`: `{pairing_id, code, exp, r}` (its cached copy has no
+ * `code`); a vault before 0.94.0 ignores `form` and answers with a `link`. A request is re-sent only after the request
+ * timeout (30 s), above §6.7.2 step 6 (d)'s 15 s.
  */
-suspend fun VaultApi.devicePairCreate(role: String): JsonObject {
+suspend fun VaultApi.devicePairCreate(role: String, code: Boolean = false): JsonObject {
     require(role == "agent" || role == "desktop") { "pairing role" }
-    return device.op("device.pair.create", buildJsonObject { put("role", role) })
+    return device.op(
+        "device.pair.create",
+        buildJsonObject {
+            put("role", role)
+            if (code) put("form", "code")
+        },
+    )
 }
 
 /**

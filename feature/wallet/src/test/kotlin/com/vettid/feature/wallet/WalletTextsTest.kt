@@ -196,10 +196,20 @@ class WalletTextsTest {
         )
     }
 
+    /** (Owner b, GC #20067, approved 2026-12-02) Leaving a typed, unsigned payment: the body under "Discard this payment?". */
+    @Test
+    fun theDraftDiscardBodyIsTheOwnersWords() {
+        assertEquals("What you typed is dropped. Nothing was signed or sent.", r.getString(R.string.wallet_send_discard_draft_body))
+        assertEquals("Discard this payment?", r.getString(R.string.wallet_send_discard_title))
+        assertEquals("Discard", r.getString(R.string.wallet_send_discard))
+    }
+
     @Test
     fun noSendTextIsMarkedApprovedAndEachIsMarkedDraftNewOrAScreensTableWord() {
         val xml = java.io.File("src/main/res/values/strings.xml").readLines()
+        // (Owner b, GC #20067) The one Send text the owner approved, held word for word below.
         val send = xml.filter { Regex("""name="wallet_(send|cap|psbt)_""").containsMatchIn(it) }
+            .filterNot { it.contains("name=\"wallet_send_discard_draft_body\"") }
         assertTrue(send.size > 90)
         for (line in send) {
             assertFalse("approved: $line", line.substringAfter("-->", "").isEmpty() && line.substringAfter("<!--").contains("approved"))
