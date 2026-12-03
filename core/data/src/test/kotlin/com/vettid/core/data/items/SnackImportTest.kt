@@ -198,8 +198,21 @@ class SnackImportTest {
         assertEquals(ClaimResult.Refused, client().claim(c))
         server.enqueue(answer(200, " ".repeat(SnackBundles.MAX_BYTES) + bundle()))
         assertEquals(ClaimResult.Refused, client().claim(c))
+        // A body without a length (chunked) is still cut at the limit.
+        server.enqueue(
+            MockResponse.Builder().code(200).setHeader("Content-Type", "application/json")
+                .chunkedBody(" ".repeat(SnackBundles.MAX_BYTES) + bundle(), 1024).build(),
+        )
+        assertEquals(ClaimResult.Refused, client().claim(c))
         server.close()
         assertEquals(ClaimResult.Network, client().claim(c))
+    }
+
+    /** The claim spends the code: OkHttp never replays it (the shared client's transport retry is told NEVER by tag). */
+    @Test
+    fun theClaimIsNeverReplayed() {
+        assertEquals(false, client().replays)
+        assertEquals(false, SnackClaimClient(OkHttpClient.Builder().retryOnConnectionFailure(true).build()).replays)
     }
 
     @Test

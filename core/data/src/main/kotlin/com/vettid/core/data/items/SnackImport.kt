@@ -220,6 +220,9 @@ class SnackClaimClient(base: OkHttpClient, private val origin: String = SnackLin
         .callTimeout(TIMEOUT_S, TimeUnit.SECONDS)
         .build()
 
+    /** For the tests: whether OkHttp may replay the request (never). */
+    internal val replays: Boolean get() = http.retryOnConnectionFailure
+
     override suspend fun claim(claim: SnackClaim): ClaimResult = try {
         withContext(Dispatchers.IO) { post(claim) }
     } catch (_: IOException) {
