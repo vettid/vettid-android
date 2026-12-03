@@ -650,6 +650,13 @@ fun AppShell(
         navController.navigate(AcceptRoute(link, opened = true)) { launchSingleTop = true }
     }
 
+    // A scan-to-add link (GC #22684): the screen takes it from the inbox and asks before anything is fetched.
+    val snackLink by shell.snackLink.collectAsStateWithLifecycle()
+    LaunchedEffect(snackLink, gated) {
+        if (gated || snackLink == null) return@LaunchedEffect
+        navController.navigate(com.vettid.feature.items.SnackImportRoute) { launchSingleTop = true }
+    }
+
     if (showAccount && !covered) {
         val presenceState by shell.presenceState.collectAsStateWithLifecycle()
         val presenceError by shell.presenceError.collectAsStateWithLifecycle()
@@ -975,6 +982,8 @@ internal fun NavHostController.navigateTopLevel(route: Any) {
     // The pairing is never saved with the stack (state saving keeps the screen's view model alive, and with it a pairing
     // nobody answers): leaving it by the drawer or a notification pops it, which rejects it.
     popBackStack<PairRoute>(inclusive = true)
+    // Scan to add items holds secret values not yet added: never saved with the stack either.
+    popIfInGraph<com.vettid.feature.items.SnackImportRoute>()
     popWalletSecrets()
     navigate(route) {
         popUpTo(graph.findStartDestination().id) { saveState = true }
@@ -1013,6 +1022,8 @@ internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
     BackupRoute::class,
     SendRoute::class,
     TransferOutRoute::class,
+    // Scan to add items: the indicator's tap would pop it with values not yet added.
+    com.vettid.feature.items.SnackImportRoute::class,
 )
 
 /**
