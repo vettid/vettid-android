@@ -51,8 +51,11 @@ sealed interface SnackStep {
 
     data object Adding : SnackStep
 
-    /** [added] items were created; [failure] (only when the values went before the rest could be) says why not all. */
-    data class Done(val added: Int, val failure: FailureKind? = null) : SnackStep
+    /**
+     * [added] items were created. [incomplete]: the values went before every item was added (a cover, the screen hidden,
+     * a failure then); [failure] is why, when one is known. The screen then says the rest weren't added.
+     */
+    data class Done(val added: Int, val failure: FailureKind? = null, val incomplete: Boolean = false) : SnackStep
 
     data class Failed(val problem: SnackProblem) : SnackStep
 }
@@ -258,7 +261,7 @@ class SnackImportViewModel @Inject constructor(
 
     /** The values are gone before every item was added: what was, or the code is spent. */
     private fun ended(failure: FailureKind?): SnackStep =
-        if (created > 0) SnackStep.Done(created, failure) else SnackStep.Failed(SnackProblem.SPENT)
+        if (created > 0) SnackStep.Done(created, failure, incomplete = true) else SnackStep.Failed(SnackProblem.SPENT)
 
     /**
      * The daily owner check covers the shell (the zeroize rule): values not added yet are wiped, and the screen says what

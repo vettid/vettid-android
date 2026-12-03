@@ -151,8 +151,10 @@ class SnackImportScreenTest {
     /** Done after the values went: what was added, and no app-wide failure text (the owner-check one says "kept"). */
     @Test
     fun doneWithAFailureSaysOnlyWhatWasAdded() {
-        compose.setContent { SnackImportScreen(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), SnackActions(), camera = {}) }
+        val step = SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED, incomplete = true)
+        compose.setContent { SnackImportScreen(step, SnackActions(), camera = {}) }
         compose.onNodeWithText("Added 1 item.").assertExists()
+        compose.onNodeWithText("The rest weren't added. Scan a new code to try again.").assertExists()
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val texts = listOf(
             com.vettid.core.data.R.string.data_failure_owner_check_required,
@@ -166,6 +168,7 @@ class SnackImportScreenTest {
     @Test
     fun doneSaysHowMany() {
         compose.setContent { SnackImportScreen(SnackStep.Done(2), SnackActions(), camera = {}) }
+        compose.onNodeWithText("The rest weren't added. Scan a new code to try again.").assertDoesNotExist()
         compose.onNodeWithText("Added 2 items.").assertExists()
     }
 
