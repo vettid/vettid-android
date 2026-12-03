@@ -288,6 +288,54 @@ class SnackImportTest {
         assertEquals(4, items.stored.size)
     }
 
+    /** Only a lost answer (`no_response`) may be taken for a made item; after any other failure the retry creates. */
+    @Test
+    fun onlyALostAnswerSkips() = runTest(main.dispatcher) {
+        val stored = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                val id = this@SnackImportTest.items.create(draft)
+                if (n++ == 0) throw VaultFailure(FailureKind.NETWORK, "network")
+                return id
+            }
+        }
+        val vm = SnackImportViewModel(stored, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(3, items.stored.size) // the stored one is not taken for made: the network said it failed
+    }
+
+    /** The list could not be read before the first create: nothing is ever skipped (an older item could match). */
+    @Test
+    fun anUnreadSnapshotSkipsNothing() = runTest(main.dispatcher) {
+        for (draft in bundle().drafts()!!) items.create(draft) // an earlier run's
+        items.items.value = emptyList() // not loaded on this phone yet
+        items.fail["refresh"] = VaultFailure(FailureKind.NETWORK, "network") // the snapshot's read fails
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 0) throw VaultFailure(FailureKind.NO_RESPONSE, "no_response")
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(4, items.stored.size)
+    }
+
     @Test
     fun anExpiredLinkSaysSoAndSendsNothing() = runTest(main.dispatcher) {
         var now = 0L
