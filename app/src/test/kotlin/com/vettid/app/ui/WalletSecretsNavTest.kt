@@ -54,6 +54,7 @@ class WalletSecretsNavTest {
                     composable<SecretsStartRoute> { Text("start") }
                     composable<SecretsOtherRoute> { Text("other") }
                     composable<PairRoute> { Text("pair") }
+                    composable<com.vettid.feature.items.SnackImportRoute> { Text("scan to add") }
                     if (withWallet) {
                         composable<NewWalletRoute> { Text("new wallet") }
                         composable<ImportWalletRoute> { Text("import wallet") }
@@ -75,6 +76,18 @@ class WalletSecretsNavTest {
 
     private fun stack() = nav.currentBackStack.value.mapNotNull { it.destination.route?.substringAfterLast('.') }
         .filter { !it.startsWith("ComposeNavGraph") && it.isNotEmpty() }.map { it.substringBefore('/').substringBefore('?') }
+
+    /** Scan to add items holds secret values not yet added: the drawer pops it as it pops the wallet's secrets. */
+    @Test
+    fun scanToAddIsPoppedByTheDrawer() {
+        show()
+        act { nav.navigate(com.vettid.feature.items.SnackImportRoute) }
+        assertEquals(listOf("SecretsStartRoute", "SnackImportRoute"), stack())
+        act { nav.navigateTopLevel(SecretsOtherRoute) }
+        assertEquals(listOf("SecretsStartRoute", "SecretsOtherRoute"), stack())
+        act { nav.navigateTopLevel(SecretsStartRoute) }
+        assertEquals(listOf("SecretsStartRoute"), stack())
+    }
 
     @Test
     fun leavingByTheDrawerPopsThePhraseAndComingBackDoesNotRestoreIt() {
