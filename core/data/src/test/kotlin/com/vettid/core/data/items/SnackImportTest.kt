@@ -85,8 +85,12 @@ class SnackImportTest {
         assertEquals(Sensitivity.SECRET, drafts[0].sensitivity)
         assertEquals("r00t", drafts[1].fields.single().text)
         assertEquals("SnackBundle(2)", b.toString())
+        val f = b.items[0].fields[0]
+        val held = f.value()!!
         b.wipe()
         assertNull(b.drafts())
+        assertNull(f.value())
+        assertTrue(held.all { it == '\u0000' })
     }
 
     /** The owner's names carry the machine's address (GC #22688): kept whole. */
@@ -177,8 +181,13 @@ class SnackImportTest {
             server.enqueue(answer(code))
             assertEquals(ClaimResult.Network, client().claim(c))
         }
-        server.enqueue(answer(302).newBuilder().setHeader("Location", "https://evil.example/").build())
-        assertEquals(ClaimResult.Refused, client().claim(c)) // never followed
+        // A redirect is never followed, even to a path on the same server that would answer a bundle.
+        server.enqueue(answer(302).newBuilder().setHeader("Location", server.url("/elsewhere").toString()).build())
+        server.enqueue(answer(200, bundle()))
+        val before = server.requestCount
+        assertEquals(ClaimResult.Refused, client().claim(c))
+        assertEquals(before + 1, server.requestCount)
+        assertTrue(client().claim(c) is ClaimResult.Got) // the bundle answer was left for the next request
         server.enqueue(answer(200, bundle(), "text/html"))
         assertEquals(ClaimResult.Refused, client().claim(c))
         server.enqueue(answer(200, bundle(v = "2")))

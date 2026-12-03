@@ -103,6 +103,18 @@ class SnackImportTest {
     }
 
     @Test
+    fun aDoubleTapOnAddCreatesEachItemOnce() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(2, items.calls.count { it == "create" })
+    }
+
+    @Test
     fun dontAddDropsTheValues() = runTest(main.dispatcher) {
         val vm = vm()
         vm.scanned("vettid://add-items#c1.k1")
