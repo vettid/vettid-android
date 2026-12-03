@@ -104,7 +104,14 @@ class SnackImportTest {
 
     @Test
     fun aDoubleTapOnAddCreatesEachItemOnce() = runTest(main.dispatcher) {
-        val vm = vm()
+        // A create that suspends, as the vault's does, so a second Add could start while the first is under way.
+        val slow = object : com.vettid.core.data.items.ItemsRepository by items {
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                kotlinx.coroutines.delay(10)
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(slow, claims, inbox)
         vm.scanned("vettid://add-items#c1.k1")
         vm.getItems()
         advanceUntilIdle()
