@@ -39,6 +39,8 @@ class ShellOverlayRulesTest {
             "feature/connections/src/main/kotlin/com/vettid/feature/connections/ShareLocation.kt",
             "feature/connections/src/main/kotlin/com/vettid/feature/connections/LocationViews.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/ItemEditScreen.kt",
+            // (#19922) The Finish-the-move dialog, drawn at the root, takes the shell's guard into its window (ShellCover).
+            "feature/onboarding/src/main/kotlin/com/vettid/feature/onboarding/FinishMove.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/RuleEditScreen.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/SharingScreens.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/SnackImportScreen.kt",

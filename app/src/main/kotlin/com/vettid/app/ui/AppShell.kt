@@ -6,6 +6,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -316,6 +317,12 @@ fun AppShell(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val covered = cover.covered
+    // (#19922) The root's "Finish the move" dialog, outside the shell, follows the shell's guard and cover.
+    SideEffect {
+        ShellCover.guard = inputGuard
+        ShellCover.covered = covered
+    }
+    DisposableEffect(Unit) { onDispose { ShellCover.clear() } }
     LaunchedEffect(covered) {
         if (covered) {
             // (GC #21550, 2) The daily check comes up: a request screen under it settles once it lifts.

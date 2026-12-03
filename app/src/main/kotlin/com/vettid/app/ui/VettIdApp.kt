@@ -370,14 +370,20 @@ private fun MoveNotices(
     val finishVm: FinishMoveViewModel = hiltViewModel()
     val finishState by finishVm.uiState.collectAsStateWithLifecycle()
     val showFinishMove = finishMove && !appLocked && (unlocked || finishing)
-    if (finishMoveOpen && showFinishMove) {
+    // (#19922, VAULT-MESSAGING §3.6.5) The dialog is drawn outside the shell: it follows the shell's cover. While the daily
+    // check covers it is not drawn and its PIN is blanked (its field's own wipe, through the shell's guard, comes first).
+    val covered = ShellCover.covered
+    LaunchedEffect(covered) { if (covered) finishVm.setPin("") }
+    if (finishMoveDialogShown(finishMoveOpen, showFinishMove, covered)) {
         val busy = finishState.busy
         Dialog(
             onDismissRequest = { if (!busy) finishMoveOpen = false },
             properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
         ) {
-            Surface(shape = MaterialTheme.shapes.large) {
-                FinishMovePane(finishState, finishVm, onDone = { if (!busy) finishMoveOpen = false })
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalInputGuard provides ShellCover.guard) {
+                Surface(shape = MaterialTheme.shapes.large) {
+                    FinishMovePane(finishState, finishVm, onDone = { if (!busy) finishMoveOpen = false })
+                }
             }
         }
     }

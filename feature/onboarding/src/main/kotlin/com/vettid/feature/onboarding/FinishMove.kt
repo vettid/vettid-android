@@ -191,6 +191,10 @@ fun FinishMovePane(state: FinishMoveUiState, vm: FinishMoveViewModel, onDone: ()
         }
         Text(stringResource(R.string.onboarding_finish_move_body), style = MaterialTheme.typography.bodyLarge)
         var dropped by remember { mutableStateOf(false) }
+        // (#19922, VAULT-MESSAGING §3.6.5) The PIN is input the daily check waits for, and is wiped before the check covers it:
+        // through the shell's guard, which the root hands this window (the dialog is drawn outside the shell).
+        com.vettid.core.ui.components.HoldsInput(state.pin.isNotEmpty())
+        com.vettid.core.ui.components.WipesOnCover { vm.setPin("") }
         OutlinedTextField(
             value = state.pin,
             onValueChange = {
