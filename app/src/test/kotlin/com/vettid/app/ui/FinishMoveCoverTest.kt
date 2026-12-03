@@ -40,6 +40,7 @@ class FinishMoveCoverTest {
     private val vm = FinishMoveViewModel(FakeVault(AppPhase.Unlocked))
     private var gate by mutableStateOf(OwnerCheckGateState())
     private var shellUp by mutableStateOf(true)
+    private var shown by mutableStateOf(true)
 
     private fun due(overdue: Boolean) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = java.time.Instant.EPOCH)
@@ -50,7 +51,7 @@ class FinishMoveCoverTest {
     private fun Root() {
         val shellCover = remember { ShellCover() }
         val state by vm.uiState.collectAsState()
-        FinishMoveDialog(shellCover, shown = true, state = state, vm = vm, onClose = {})
+        FinishMoveDialog(shellCover, shown = shown, state = state, vm = vm, onClose = {})
         if (shellUp) Shell(shellCover)
     }
 
@@ -131,5 +132,19 @@ class FinishMoveCoverTest {
         rule.runOnIdle { vm.setPin("975310") }
         rule.waitForIdle()
         assertEquals("975310", vm.uiState.value.pin)
+    }
+
+    /** A PIN left in the view model by "Later" (the dialog closed, no field to wipe it) is blanked as the check covers too. */
+    @Test
+    fun aPinLeftByLaterIsBlankedWhenTheCheckCovers() {
+        rule.setContent { Root() }
+        rule.runOnIdle { vm.setPin("975310") }
+        rule.waitForIdle()
+        shown = false
+        rule.waitForIdle()
+        due(overdue = true)
+        rule.waitForIdle()
+        rule.onNodeWithTag("check").assertExists()
+        assertEquals("", vm.uiState.value.pin)
     }
 }
