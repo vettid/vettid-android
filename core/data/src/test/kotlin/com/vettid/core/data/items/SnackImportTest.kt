@@ -140,8 +140,8 @@ class SnackImportTest {
 
     @Test
     fun theLimitsHoldAtTheirEdges() {
-        assertNotNull(parse(bundle("[" + List(4) { item() }.joinToString(",") + "]")))
-        assertNull(parse(bundle("[" + List(5) { item() }.joinToString(",") + "]")))
+        assertNotNull(parse(bundle("[" + List(4) { item(name = "Key $it") }.joinToString(",") + "]")))
+        assertNull(parse(bundle("[" + List(5) { item(name = "Key $it") }.joinToString(",") + "]")))
         assertNull(parse(bundle("[]")))
         assertNotNull(parse(bundle("[${item(name = "n".repeat(64))}]")))
         assertNull(parse(bundle("[${item(name = "n".repeat(65))}]")))
@@ -176,6 +176,7 @@ class SnackImportTest {
             bundle("[${item(name = " GPU key")}]"), // untrimmed: the vault would store another name
             bundle("[${item(name = "GPU key ")}]"),
             bundle("[${item(fields = "[${field(label = "Key ")}]")}]"),
+            bundle("[${item()},${item()}]"), // two items of one name: a retry could not tell them apart
             "[]", "null", "not json",
         ).forEach { assertNull(it, parse(it)) }
     }

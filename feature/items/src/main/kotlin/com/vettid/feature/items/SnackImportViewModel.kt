@@ -100,6 +100,9 @@ class SnackImportViewModel @Inject constructor(
     /** The check covered while the claim was on its way: its answer is wiped as it arrives. */
     private var coveredWhileFetching = false
 
+    /** The screen is not shown (another was pushed over it): values that would sit out of the cover's reach are wiped. */
+    private var hidden = false
+
     init {
         viewModelScope.launch {
             inbox.link.filterNotNull().collect {
@@ -139,7 +142,7 @@ class SnackImportViewModel @Inject constructor(
         viewModelScope.launch {
             // The answer is always taken, so a bundle that arrives after the screen went (or the check covered) is wiped.
             val r = withContext(NonCancellable) { claims.claim(c) }
-            if (r is ClaimResult.Got && (!isActive || coveredWhileFetching)) {
+            if (r is ClaimResult.Got && (!isActive || outOfReach())) {
                 r.bundle.wipe()
                 if (isActive) state.value = SnackStep.Failed(SnackProblem.SPENT)
                 return@launch
@@ -213,8 +216,10 @@ class SnackImportViewModel @Inject constructor(
     }
 
     /**
-     * After a lost answer (`no_response`): an item the vault lists by name, among those added since the first create,
-     * counts as created. Never an older item of the same name (an earlier run's). Best effort: a failed read skips none.
+     * After a lost answer (`no_response`): the one item whose create failed counts as created when an item of its name
+     * was added since the first create. Never an older item of the same name (an earlier run's), never an item not yet
+     * tried; names are unique within a bundle ([com.vettid.core.data.items.SnackBundles]). Best effort: a failed read
+     * skips none.
      */
     private suspend fun skipMade(names: List<String>) {
         if (!snapped) return
@@ -225,7 +230,7 @@ class SnackImportViewModel @Inject constructor(
         }
         val old = before.orEmpty()
         val made = items.items.value.filter { it.itemId !in old }.map { it.name }.toSet()
-        while (created < names.size && names[created] in made) created++
+        if (created < names.size && names[created] in made) created++
     }
 
     /** The values are gone before every item was added: what was, or the code is spent. */
@@ -243,6 +248,22 @@ class SnackImportViewModel @Inject constructor(
         drop()
         // The check ended it: said as the check (whatever failure was shown before).
         if (state.value is SnackStep.Preview) state.value = ended(FailureKind.OWNER_CHECK_REQUIRED)
+    }
+
+    /** A claim answered now could not be wiped by the cover: the check covered meanwhile, or the screen is hidden. */
+    private fun outOfReach(): Boolean = coveredWhileFetching || hidden
+
+    /**
+     * The screen left the composition ([shown] false: a notification's or the drawer's screen pushed over it; not a
+     * rotation) or came back. Its cover wipe is registered only while it is composed, so a preview's values are wiped
+     * when it goes, ending as the cover does. While a claim or create runs they finish; a claim answered while hidden is
+     * wiped as it arrives.
+     */
+    fun shown(shown: Boolean) {
+        hidden = !shown
+        if (shown || bundle == null || state.value !is SnackStep.Preview) return
+        drop()
+        state.value = ended(null)
     }
 
     /** Don't add, or Cancel: the values go (a claimed code stays spent). */

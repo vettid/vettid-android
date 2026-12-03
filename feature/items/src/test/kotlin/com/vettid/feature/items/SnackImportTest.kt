@@ -336,6 +336,118 @@ class SnackImportTest {
         assertEquals(4, items.stored.size)
     }
 
+    /** A lost answer skips only the item whose create failed, never a later one not yet tried. */
+    @Test
+    fun aLostAnswerSkipsOnlyTheFailedItem() = runTest(main.dispatcher) {
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                val id = this@SnackImportTest.items.create(draft)
+                if (n++ == 0) {
+                    // Meanwhile another device added an item of the second one's name.
+                    this@SnackImportTest.items.create(com.vettid.core.data.items.ItemDraft(name = "Root key"))
+                    throw VaultFailure(FailureKind.NO_RESPONSE, "no_response")
+                }
+                return id
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(2, items.stored.values.count { it.name == "Root key" }) // ours was created
+    }
+
+    /** The first Add never skips: it creates every item. */
+    @Test
+    fun theFirstAddNeverSkips() = runTest(main.dispatcher) {
+        var reads = 0
+        var creates = 0
+        val tricky = object : com.vettid.core.data.items.ItemsRepository by items {
+            override suspend fun refresh() {
+                // A second read would find an item of the first one's name, added since the first read.
+                if (++reads == 2) this@SnackImportTest.items.create(com.vettid.core.data.items.ItemDraft(name = gpu))
+                this@SnackImportTest.items.refresh()
+            }
+
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                creates++
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(tricky, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(2, creates)
+    }
+
+    /** A new bundle starts with no failure and a fresh snapshot: its first Add creates every item. */
+    @Test
+    fun aNewBundleForgetsTheOldFailure() = runTest(main.dispatcher) {
+        val lost = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                val id = this@SnackImportTest.items.create(draft)
+                if (n++ == 0) throw VaultFailure(FailureKind.NO_RESPONSE, "no_response")
+                return id
+            }
+        }
+        val vm = SnackImportViewModel(lost, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.covered() // the run ends with the lost answer still the last failure
+        inbox.offer("vettid://add-items#c2.k2")
+        advanceUntilIdle()
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(2), vm.step.value)
+        assertEquals(3, items.stored.values.count { it.name == gpu || it.name == "Root key" }) // 1 from the first run, 2 now
+    }
+
+    /** Another screen pushed over the preview: the values go (out of the cover's reach), said as ended. */
+    @Test
+    fun aScreenPushedOverThePreviewWipesIt() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.shown(false)
+        assertNull(given!!.drafts())
+        assertEquals(SnackStep.Failed(SnackProblem.SPENT), vm.step.value)
+        vm.shown(true)
+        vm.add()
+        advanceUntilIdle()
+        assertTrue(items.calls.isEmpty())
+    }
+
+    @Test
+    fun aClaimAnsweredWhileHiddenIsWiped() = runTest(main.dispatcher) {
+        val answer = kotlinx.coroutines.CompletableDeferred<ClaimResult>()
+        val vm = SnackImportViewModel(items, { answer.await() }, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.shown(false)
+        val b = bundle()
+        answer.complete(ClaimResult.Got(b))
+        advanceUntilIdle()
+        assertNull(b.drafts())
+    }
+
     @Test
     fun anExpiredLinkSaysSoAndSendsNothing() = runTest(main.dispatcher) {
         var now = 0L
@@ -591,6 +703,20 @@ class SnackImportTest {
         step = SnackStep.Done(2)
         compose.waitForIdle()
         assertTrue(!guard.active)
+    }
+
+    /** Leaving the composition reports not shown; a rotation does not. */
+    @Test
+    fun theScreenReportsWhenItIsShown() {
+        val seen = mutableListOf<Boolean>()
+        var on by androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            if (on) SnackImportScreen(SnackStep.Preview(emptyList()), SnackActions(onShown = { seen += it }), camera = {})
+        }
+        compose.waitForIdle()
+        on = false
+        compose.waitForIdle()
+        assertEquals(listOf(true, false), seen)
     }
 
     @Test

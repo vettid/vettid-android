@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -42,6 +43,8 @@ data class SnackActions(
     val onDontAdd: () -> Unit = {},
     /** The daily owner check covers the shell: the values go (the zeroize rule). */
     val onCovered: () -> Unit = {},
+    /** The screen is composed (true) or left the composition other than for a rotation (false). */
+    val onShown: (Boolean) -> Unit = {},
 )
 
 /**
@@ -58,6 +61,12 @@ fun SnackImportScreen(
     SecureWindow()
     HoldsInput(step.holdsInput)
     WipesOnCover(actions.onCovered)
+    val activity = androidx.activity.compose.LocalActivity.current
+    val onShown by androidx.compose.runtime.rememberUpdatedState(actions.onShown)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onShown(true)
+        onDispose { if (activity?.isChangingConfigurations != true) onShown(false) }
+    }
     // While a claim or a create is under way, Back waits for it: leaving would end it midway with the code spent.
     BackHandler(enabled = step.busy) {}
     val leave = {

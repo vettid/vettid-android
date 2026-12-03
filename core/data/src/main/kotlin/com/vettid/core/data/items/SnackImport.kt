@@ -106,7 +106,7 @@ class SnackBundle internal constructor(val items: List<SnackItem>) {
 /**
  * The bundle as snacks.vettid.org answers a claim, read strictly (duplicate members refused):
  * `{"v":1,"from":"snacks.vettid.org","items":[{"name","category","tags":[…],"fields":[{"label","secret":true,"value"}]}]}`,
- * no other member at any level; 1 to 4 items; names and labels 1 to 64 characters; one of the app's categories; tags as
+ * no other member at any level; 1 to 4 items, no two of one name; names and labels 1 to 64 characters; one of the app's categories; tags as
  * the app allows them (normalised, not reserved); 1 to 4 fields, each `secret: true` with a value of 1 to 256
  * characters; and every item one the vault would take ([ItemChecks.check]). Anything else: null, nothing added.
  */
@@ -137,7 +137,10 @@ object SnackBundles {
             need((root["from"] as? JsonString)?.value == SnackLinks.HOST)
             val list = (root["items"] as? JsonArray)?.items.orEmpty()
             need(list.size in 1..MAX_ITEMS)
-            SnackBundle(list.map { item(it as? JsonObject, made) })
+            val items = list.map { item(it as? JsonObject, made) }
+            // One name per item: a retry after a lost answer tells the items apart by name.
+            need(items.map { it.name }.distinct().size == items.size)
+            SnackBundle(items)
         } catch (_: Refused) {
             made.forEach { it.wipe() }
             null

@@ -139,6 +139,7 @@ fun NavGraphBuilder.itemsDestination(chrome: ShellChrome, host: ItemsHost) {
                 onAdd = vm::add,
                 onDontAdd = vm::dontAdd,
                 onCovered = vm::covered,
+                onShown = vm::shown,
             ),
         )
     }
