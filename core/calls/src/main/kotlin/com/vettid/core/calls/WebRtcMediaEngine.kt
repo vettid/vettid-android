@@ -603,6 +603,9 @@ class WebRtcMediaEngine private constructor(
         if (!closed.compareAndSet(false, true)) return
         worker.execute {
             // Each step on its own: one that throws must not keep the microphone or the keys from being let go.
+            // (GC #22278 item 5) The camera's end waits a bounded time for its own stop (off this worker before); still
+            // stuck, the factory its source belongs to is kept rather than disposed under it.
+            var cameraDone = true
             val steps = listOf<() -> Unit>(
                 { connection?.close() },
                 { senderCryptor?.dispose() },
@@ -611,12 +614,12 @@ class WebRtcMediaEngine private constructor(
                 { videoSenderCryptor?.dispose() },
                 { videoReceiverCryptor?.dispose() },
                 { oldVideoCryptors.forEach { it.dispose() } },
-                { camera.close() },
+                { cameraDone = camera.close() },
                 { connection?.dispose() },
                 { track?.dispose() },
                 { source?.dispose() },
                 { provider?.dispose() },
-                { if (!sharedStack) factory.dispose() },
+                { if (!sharedStack && cameraDone) factory.dispose() },
                 { if (!sharedStack) audioDevice.release() },
             )
             for (step in steps) runCatching(step)
