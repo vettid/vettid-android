@@ -387,4 +387,147 @@ class DecisionSettleTest {
         rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
         rule.onNodeWithText("settled").assertExists()
     }
+
+    /** A screen that leaves the composition and comes back, under a saveable holder (another screen on top, then gone). */
+    private fun hideable(hidden: androidx.compose.runtime.MutableState<Boolean>, frames: MutableList<Boolean>? = null) {
+        rule.setContent {
+            val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            if (hidden.value) {
+                Text("hidden")
+            } else {
+                holder.SaveableStateProvider("req") {
+                    val settled by rememberDecisionSettled(swapped = false)
+                    frames?.add(settled)
+                    Text(if (settled) "settled" else "settling")
+                }
+            }
+        }
+    }
+
+    private fun flip(state: androidx.compose.runtime.MutableState<Boolean>, to: Boolean) {
+        state.value = to
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+    }
+
+    /** (owner a, GC #21755, 2) The request screen on top closes itself: the one it reveals settles a second first. */
+    @Test
+    fun aRequestRevealedBySelfCloseSettles() {
+        rule.mainClock.autoAdvance = false
+        val hidden = androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        hideable(hidden, frames)
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        flip(hidden, true) // another request's screen opened over it
+        ApprovalsDeciding.revealing() // that screen's answer landed: it closes itself
+        frames.clear()
+        flip(hidden, false)
+        org.junit.Assert.assertEquals("the first frame after the reveal", false, frames.first())
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** Its live counterpart: the screen on top left by the member's Back (no self-close), the one under is live. */
+    @Test
+    fun aRequestRevealedByBackIsLive() {
+        rule.mainClock.autoAdvance = false
+        val hidden = androidx.compose.runtime.mutableStateOf(false)
+        hideable(hidden)
+        rule.mainClock.advanceTimeBy(16)
+        flip(hidden, true)
+        flip(hidden, false)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** The screen closing itself arms what it reveals (the done state calls [ApprovalsDeciding.revealing], then Back). */
+    @Test
+    fun aDoneScreenRevealsAsItCloses() {
+        val before = ApprovalsDeciding.coverEpoch.value
+        var back = 0
+        rule.setContent {
+            ApprovalDetailScreen(
+                ApprovalDetailUiState(key = session.key, approval = session, done = true),
+                DecisionActions(onBack = { back++ }),
+            )
+        }
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals(1, back)
+        org.junit.Assert.assertNotEquals(before, ApprovalsDeciding.coverEpoch.value)
+    }
+
+    /** (owner a, GC #21755, 1) A call's screen comes up over a live request and closes: the request settles a second first. */
+    @Test
+    fun aRequestUnderACallThatClosesSettles() {
+        rule.mainClock.autoAdvance = false
+        var call by androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            CoverChangeEffect(call)
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCallScreenShown provides call) {
+                val settled by rememberDecisionSettled(swapped = false)
+                frames += settled
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        call = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 2)
+        frames.clear()
+        call = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("the first frame after the call", false, frames.first())
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** A cover the shell sees bumps the epoch on each change, never on its first composition (a rotation changes nothing). */
+    @Test
+    fun aCoverChangeBumpsOnlyOnAChange() {
+        rule.mainClock.autoAdvance = false
+        var up by androidx.compose.runtime.mutableStateOf(true)
+        val before = ApprovalsDeciding.coverEpoch.value
+        rule.setContent { CoverChangeEffect(up) }
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("first composition", before, ApprovalsDeciding.coverEpoch.value)
+        up = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertNotEquals(before, ApprovalsDeciding.coverEpoch.value)
+    }
+
+    /** (#472 recheck 5) Once a cover's second has passed, a later return is live: the epoch is the screen's own now. */
+    @Test
+    fun aScreenSettledAfterACoverIsLiveOnALaterReturn() {
+        rule.mainClock.autoAdvance = false
+        val hidden = androidx.compose.runtime.mutableStateOf(false)
+        hideable(hidden)
+        rule.mainClock.advanceTimeBy(16)
+        ApprovalsDeciding.coverUp()
+        rule.mainClock.advanceTimeBy(16)
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+        flip(hidden, true)
+        flip(hidden, false)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /** Its counterpart: left before the second passed, the screen still settles on its return. */
+    @Test
+    fun aScreenLeftBeforeItsSecondStillSettles() {
+        rule.mainClock.autoAdvance = false
+        val hidden = androidx.compose.runtime.mutableStateOf(false)
+        hideable(hidden)
+        rule.mainClock.advanceTimeBy(16)
+        ApprovalsDeciding.coverUp()
+        rule.mainClock.advanceTimeBy(16)
+        flip(hidden, true)
+        flip(hidden, false)
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
 }

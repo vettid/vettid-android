@@ -82,7 +82,10 @@ class CredentialRequiredViewModel @Inject constructor(
 internal fun CredentialRequiredOverlay(lock: AppLockState, viewModel: CredentialRequiredViewModel = hiltViewModel()) {
     val shown by viewModel.shown.collectAsStateWithLifecycle()
     val retrying by viewModel.retrying.collectAsStateWithLifecycle()
-    if (!shown || lock == AppLockState.LOCKED || lock == AppLockState.PENDING) return
+    val up = shown && lock != AppLockState.LOCKED && lock != AppLockState.PENDING
+    // (#21958 1, as the iPhone) It covers the shell: a request screen under it settles once it goes, one opened under it too.
+    com.vettid.feature.approvals.CoverChangeEffect(up)
+    if (!up) return
     CredentialRequiredScreen(busy = retrying, onTryAgain = viewModel::tryAgain, onLockVault = viewModel::lockVault)
 }
 

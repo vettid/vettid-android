@@ -140,7 +140,16 @@ object ApprovalsDeciding {
      */
     val coverEpoch: StateFlow<Long> = epochFlow.asStateFlow()
 
-    /** A cover is coming up (the app calls it as the lock engages, the vault's unlock shows, or the daily check covers). */
+    /**
+     * (owner a, GC #21755, 2) A request screen closes itself (its answer landed, or its outcome was read): the screen it reveals
+     * appears under the member's finger, so it settles as after a cover.
+     */
+    fun revealing() = coverUp()
+
+    /**
+     * A cover is coming up, or going (the app calls it as the lock engages, the vault's unlock shows, the daily check covers,
+     * a call's screen, the release gate or "This phone can't use your vault" comes up or goes).
+     */
     fun coverUp() {
         var next = random.nextLong()
         while (next == epochFlow.value) next = random.nextLong()
@@ -150,6 +159,21 @@ object ApprovalsDeciding {
     private fun Map<String, Int>.bump(key: String, by: Int): Map<String, Int> {
         val n = (this[key] ?: 0) + by
         return if (n > 0) this + (key to n) else this - key
+    }
+}
+
+/**
+ * A cover the shell can see ([up]: a call's screen, the release gate, "This phone can't use your vault") came up or went:
+ * [ApprovalsDeciding.coverUp] on each change, never on the first composition (a rotation or a recreation changes nothing).
+ */
+@Composable
+fun CoverChangeEffect(up: Boolean) {
+    var last by remember { androidx.compose.runtime.mutableStateOf(up) }
+    LaunchedEffect(up) {
+        if (up != last) {
+            last = up
+            ApprovalsDeciding.coverUp()
+        }
     }
 }
 
@@ -553,7 +577,13 @@ data class DecisionActions(
 @Suppress("CyclomaticComplexMethod", "ReturnCount")
 fun ApprovalDetailScreen(state: ApprovalDetailUiState, actions: DecisionActions, modifier: Modifier = Modifier) {
     HoldsInput(state.holdsCheck)
-    LaunchedEffect(state.done) { if (state.done) actions.onBack() }
+    LaunchedEffect(state.done) {
+        if (state.done) {
+            // (owner a, GC #21755, 2) The screen closes itself: a request screen it reveals settles a second first.
+            ApprovalsDeciding.revealing()
+            actions.onBack()
+        }
+    }
     // A restored entry already done (its result read and left before): nothing is drawn while it closes, so the result is not
     // shown again for the length of the transition (R33). One that becomes done here keeps its screen while it closes.
     val doneWhenShown = remember { state.done }
@@ -1431,7 +1461,11 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
     // the second too, swapped or not, from the first frame after it; a screen opened since, not swapped, is live at once.
     // The value it opened under is saved with it: a screen restored after the lock compares against its own.
     val epoch by ApprovalsDeciding.coverEpoch.collectAsState()
-    val epochAtOpen = androidx.compose.runtime.saveable.rememberSaveable { ApprovalsDeciding.coverEpoch.value }
+    // (#472 recheck 5) Once a cover's second has passed in front, its epoch is the screen's own: a later return is live,
+    // unless another cover came up meanwhile.
+    var epochAtOpen by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableLongStateOf(ApprovalsDeciding.coverEpoch.value)
+    }
     val armed = swapped || epoch != epochAtOpen
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -1447,6 +1481,7 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         if (inFront) {
             kotlinx.coroutines.delay(DECISION_SETTLE_MS)
             settled.value = true
+            epochAtOpen = epoch
         }
     }
     // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
