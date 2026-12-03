@@ -795,6 +795,8 @@ internal class ApprovalOpener(
         val front = nav.approvalEntryInFront()
         when {
             // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
+            // The same request in front: kept as it is (its typed password and choices stay), settling or not.
+            front != null && front.key == key && !gated() -> pending.value = null
             // (#472 recheck 3) A pending request has waited by definition (a held screen, the gate, the lock): it settles.
             front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = true)
             stillOpen(key) -> open(key, swapped = true)

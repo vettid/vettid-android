@@ -140,6 +140,19 @@ object ApprovalsDeciding {
      */
     val coverEpoch: StateFlow<Long> = epochFlow.asStateFlow()
 
+    private val overlayFlow = MutableStateFlow(false)
+
+    /**
+     * (#21958 1) "This phone can't use your vault" is drawn over the shell: a request screen under it is not in front (its
+     * second does not run unseen), as under the daily check.
+     */
+    val overlayCovers: StateFlow<Boolean> = overlayFlow.asStateFlow()
+
+    /** The overlay is drawn ([up]) or gone. */
+    fun overlay(up: Boolean) {
+        overlayFlow.value = up
+    }
+
     /**
      * (owner a, GC #21755, 2) A request screen closes itself (its answer landed, or its outcome was read): the screen it reveals
      * appears under the member's finger, so it settles as after a cover.
@@ -577,10 +590,12 @@ data class DecisionActions(
 @Suppress("CyclomaticComplexMethod", "ReturnCount")
 fun ApprovalDetailScreen(state: ApprovalDetailUiState, actions: DecisionActions, modifier: Modifier = Modifier) {
     HoldsInput(state.holdsCheck)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(state.done) {
         if (state.done) {
-            // (owner a, GC #21755, 2) The screen closes itself: a request screen it reveals settles a second first.
-            ApprovalsDeciding.revealing()
+            // (owner a, GC #21755, 2) The screen closes itself: a request screen it reveals settles a second first. Only one in
+            // front reveals anything (onBack leaves only the entry in front).
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) ApprovalsDeciding.revealing()
             actions.onBack()
         }
     }
@@ -1471,17 +1486,21 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()
     // A call screen drawn over the shell hides the request too: its second does not run under the call.
-    val inFront = state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+    val overlay by ApprovalsDeciding.overlayCovers.collectAsState()
+    val inFront = !overlay && state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
     val front = androidx.compose.runtime.rememberUpdatedState(inFront)
     val armedNow = androidx.compose.runtime.rememberUpdatedState(armed)
     androidx.compose.runtime.LaunchedEffect(inFront, epoch) {
         settled.value = false
+        val at = epoch
         if (inFront) {
             kotlinx.coroutines.delay(DECISION_SETTLE_MS)
+            // A cover that came up in the last frame of the second (not yet recomposed) is not taken as the screen's own.
+            if (ApprovalsDeciding.coverEpoch.value != at) return@LaunchedEffect
             settled.value = true
-            epochAtOpen = epoch
+            epochAtOpen = at
         }
     }
     // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.

@@ -530,4 +530,77 @@ class DecisionSettleTest {
         rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
         rule.onNodeWithText("settled").assertExists()
     }
+
+    /** (Opus review M1) A cover in the last frame of the second is not taken as the screen's own: it settles again. */
+    @Test
+    fun aCoverInTheLastFrameOfTheSecondIsNotLost() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(16)
+        ApprovalsDeciding.coverUp()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS - 10)
+        ApprovalsDeciding.coverUp() // lands as the second ends
+        rule.mainClock.advanceTimeBy(40)
+        rule.onNodeWithText("settling").assertExists()
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /**
+     * (#21958 1, Opus review M2) Under "This phone can't use your vault" a request is not in front: its second does not run
+     * unseen, and when the overlay goes it is not settled on its first frame.
+     */
+    @Test
+    fun aRequestUnderTheCredentialOverlaySettlesWhenItGoes() {
+        rule.mainClock.autoAdvance = false
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            val settled by rememberDecisionSettled(swapped = false)
+            frames += settled
+            Text(if (settled) "settled" else "settling")
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.onNodeWithText("settled").assertExists()
+        try {
+            ApprovalsDeciding.overlay(true)
+            ApprovalsDeciding.coverUp()
+            rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 3)
+            rule.onNodeWithText("settling").assertExists()
+            frames.clear()
+            ApprovalsDeciding.overlay(false)
+            ApprovalsDeciding.coverUp()
+            rule.mainClock.advanceTimeBy(16)
+            org.junit.Assert.assertEquals("the first frame after the overlay", false, frames.first())
+            rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+            rule.onNodeWithText("settled").assertExists()
+        } finally {
+            ApprovalsDeciding.overlay(false)
+        }
+    }
+
+    /** (Opus review L4) A done entry not in front closes without arming the screen the member is using. */
+    @Test
+    fun aDoneEntryNotInFrontRevealsNothing() {
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        val before = ApprovalsDeciding.coverEpoch.value
+        var back = 0
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                ApprovalDetailScreen(
+                    ApprovalDetailUiState(key = session.key, approval = session, done = true),
+                    DecisionActions(onBack = { back++ }),
+                )
+            }
+        }
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals(1, back)
+        org.junit.Assert.assertEquals(before, ApprovalsDeciding.coverEpoch.value)
+    }
 }
