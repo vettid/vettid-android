@@ -1107,6 +1107,7 @@ class VaultManager(
         },
         onPaired = { devices.refreshQuietly() },
         onCompareLeft = { social.closePairing(it) },
+        builtInRelay = { env.endpoints.relayUrl },
     )
 
     /**
