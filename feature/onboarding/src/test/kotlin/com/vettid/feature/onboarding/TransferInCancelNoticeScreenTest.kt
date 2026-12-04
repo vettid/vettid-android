@@ -74,5 +74,26 @@ class TransferInCancelNoticeScreenTest {
         rule.onNodeWithText("Couldn't cancel the move. Try again.").assertExists()
         rule.onNodeWithText("042817", substring = true).assertDoesNotExist()
         rule.onNodeWithTag("waiting_old_phone").assertDoesNotExist()
+        // (#491 pair, M2) Nothing invites an approval on the old phone.
+        rule.onNodeWithText("Compare the code").assertDoesNotExist()
+        rule.onNodeWithText("Your old phone shows a code too", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Cancelling the move").assertExists()
+        rule.onNodeWithTag("transfer_cancelling").assertDoesNotExist()
+    }
+
+    /** (#491 pair, Low) A retry from the unknown state on its way says so. */
+    @Test
+    fun aRetryFromUnknownShowsItsProgress() {
+        rule.setContent {
+            TransferInContent(
+                TransferInUiState(
+                    step = TransferInStep.COMPARE, cancelNotice = CancelNotice.NOT_REACHED, cancelUnknown = true, busy = true,
+                    abandoning = true,
+                ),
+                actions,
+                onLeave = {},
+            )
+        }
+        rule.onNodeWithTag("transfer_cancelling").assertExists()
     }
 }

@@ -146,7 +146,7 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         vm.cancel()
         // As the device: a drop whose save failed has cleared memory first (VaultDevice.saveDropOrStop), so a read-back finds
         // nothing, while the file still holds the transfer.
-        vault.abandonFailure = IllegalStateException("save failed")
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved") // as the guard hands on the device's
         vault.abandonFailureDrops = true
         vm.confirmCancel()
         advanceTimeBy(100)
@@ -218,5 +218,54 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(TransferInStep.DONE, vm.uiState.value.step)
         assertNull(vm.uiState.value.cancelNotice)
+    }
+
+    /** Into the unknown state: the abandon went, both read-backs failed. */
+    private fun kotlinx.coroutines.test.TestScope.unknown(): TransferInViewModel {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vm.confirmCancel()
+        vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.cancelUnknown)
+        vault.waitingFailure = null
+        return vm
+    }
+
+    /** (#491 pair, M1) A retry from the unknown state whose drop is not saved (as on the device) stays unknown. */
+    @Test
+    fun aRetryFromUnknownThatFailsStaysUnknown() = runTest {
+        val vm = unknown()
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vm.cancel()
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
+    }
+
+    /** (#491 pair, M1) Back out of the unknown state asks first, and a failed cancel then stays unknown too. */
+    @Test
+    fun backOutOfUnknownStaysUnknownWhenItFails() = runTest {
+        val vm = unknown()
+        assertTrue(vm.back())
+        assertTrue(vm.uiState.value.confirmCancel)
+        vault.abandonFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
+    }
+
+    /** Only an abandon that went and a read-back that found nothing is cancelled: then the first step. */
+    @Test
+    fun aRetryThatGoesAndFindsNothingIsCancelled() = runTest {
+        val vm = unknown()
+        vm.cancel()
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
     }
 }

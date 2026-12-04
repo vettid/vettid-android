@@ -124,7 +124,7 @@ class TransferInWhileWaitingTest : TransferInWaitingFixture() {
         val vm = waitingFor(120)
         pasteBeforeTheReadBack(vm, other)
         // As in the device: memory no longer holds the transfer when the drop's save fails and it throws.
-        vault.abandonFailure = IllegalStateException("the drop's save failed")
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved") // as the guard hands on the device's
         vault.abandonFailureDrops = true
         vm.confirmCancel()
         advanceTimeBy(100)

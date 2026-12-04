@@ -764,30 +764,50 @@ class TransferInViewModel @Inject constructor(
         }
     }
 
-    /** Where a confirmed cancel leaves the screen, once the abandon and its read-back have answered. */
+    /**
+     * Where a confirmed cancel leaves the screen, once the abandon and its read-back have answered. (#491 pair) Only an abandon
+     * that went and a read-back that found nothing is "cancelled" (the first step, or the code that waited). Otherwise a transfer
+     * still waiting comes back with its code; anything else (a failed abandon, a failed read, nothing found after a failed
+     * abandon: on the device a drop whose save failed reads exactly so) is the unknown state, never the first step.
+     */
     private suspend fun settleCancel(readFailed: Boolean, done: Boolean, stillWaiting: Boolean, notice: CancelNotice?, next: String?) {
         when {
-            // (#491 pair, M1) Neither read could say, or the drop was not saved: the cancel may not have taken. The comparison
-            // screen says so, whatever step this was on, with no code and no countdown (the waiter and its ticker are
-            // gone); Cancel tries again.
-            readFailed -> state.update {
-                it.copy(
-                    step = TransferInStep.COMPARE, busy = false, cancelNotice = notice ?: CancelNotice.NOT_REACHED,
-                    cancelUnknown = true, sas = null,
-                )
-            }
-            !done || stillWaiting -> {
-                backToTheWaitingTransfer()
-                // Said only where the move still waits (the comparison screen); a transfer that ended meanwhile says
-                // nothing more.
-                if (notice != null) state.update { if (it.step == TransferInStep.COMPARE) it.copy(cancelNotice = notice) else it }
-            }
-            next != null -> {
+            !readFailed && done && !stillWaiting && next != null -> {
                 state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
                 begin(next)
             }
-            else -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
+            !readFailed && done && !stillWaiting -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
+            readFailed -> cancelUnknown(notice)
+            else -> {
+                val w = waitingOrNull()
+                if (w == null) return cancelUnknown(notice)
+                state.update { it.copy(busy = false, confirmCancel = false, pendingCode = null) }
+                resumeWaiting(w)
+                // Said only where the move still waits (the comparison screen).
+                if (notice != null) state.update { if (it.step == TransferInStep.COMPARE) it.copy(cancelNotice = notice) else it }
+            }
         }
+    }
+
+    /**
+     * (#491 pair, M1) Whether the cancel took is not known: the comparison screen says so, whatever step this was on, with no
+     * code and no countdown (the waiter and its ticker are gone); Cancel tries again.
+     */
+    private fun cancelUnknown(notice: CancelNotice?) = state.update {
+        it.copy(
+            step = TransferInStep.COMPARE, busy = false, cancelNotice = notice ?: CancelNotice.NOT_REACHED, cancelUnknown = true,
+            sas = null,
+        )
+    }
+
+    /** The transfer that waits, or null when none is found or the read fails. */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun waitingOrNull(): TransferInWaiting? = try {
+        move.transferInWaiting()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     /**

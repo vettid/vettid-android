@@ -631,10 +631,11 @@ fun TransferInContent(
             Waiting(stringResource(R.string.transfer_in_connecting), Modifier.testTag("connecting"))
         }
         TransferInStep.COMPARE -> FormScaffold(
-            title = stringResource(R.string.transfer_in_compare_title),
+            // (#491 pair) Whether a cancel took is not known: nothing invites an approval on the old phone.
+            title = stringResource(if (state.cancelUnknown) R.string.transfer_in_cancel_unknown_title else R.string.transfer_in_compare_title),
             // (VAULT-MESSAGING 0.85.2 §11.14.10 rule 5, ANDROID-PLAN 0.1.121 (vettid.org #537))
             // Past the countdown the old phone can no longer approve: no code, no "0:00 left".
-            body = if (state.settling) null else stringResource(R.string.transfer_in_compare_body),
+            body = if (state.settling || state.cancelUnknown) null else stringResource(R.string.transfer_in_compare_body),
             primaryLabel = null,
             onPrimary = {},
             // No cancel during the settlement window: a device.paired may be leased and must not be thrown away.
@@ -660,7 +661,9 @@ fun TransferInContent(
                 )
             }
             if (state.cancelUnknown) {
-                // (#491 pair) Whether the cancel took is not known: no code, no countdown, only the line above and Cancel.
+                // (#491 pair) Whether the cancel took is not known: no code, no countdown, only the line above and Cancel; a
+                // retry on its way says so.
+                if (state.abandoning) Waiting(stringResource(R.string.transfer_in_cancelling), Modifier.testTag("transfer_cancelling"))
             } else if (state.settling) {
                 Waiting(
                     stringResource(R.string.transfer_in_checking),
