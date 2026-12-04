@@ -380,6 +380,7 @@ private fun HeldFacts(held: HeldShow?, who: String) {
 @Suppress("CyclomaticComplexMethod")
 private fun DeviceOutcomeScreen(a: Approval.DeviceRequest, o: DeviceOutcome, actions: DecisionActions, modifier: Modifier) {
     FinishWhenLeft(actions.onFinish)
+    LeaveAfterConfirmation(o.leavesByItself, actions.onFinish)
     val who = deviceSentenceInline(a)
     val text = when (o) {
         is DeviceOutcome.Allowed ->
@@ -407,7 +408,7 @@ private fun DeviceOutcomeScreen(a: Approval.DeviceRequest, o: DeviceOutcome, act
         primaryLabel = stringResource(R.string.approvals_ok),
         onPrimary = actions.onFinish,
         onBack = actions.onFinish,
-        modifier = modifier.testTag("device_outcome"),
+        modifier = modifier.testTag("device_outcome").announced(),
     ) {
         if (o is DeviceOutcome.Approved && o.pinRecorded && o.item != null) {
             Text(
@@ -415,6 +416,21 @@ private fun DeviceOutcomeScreen(a: Approval.DeviceRequest, o: DeviceOutcome, act
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.testTag("device_pin_recorded"),
             )
+        }
+    }
+}
+
+/**
+ * A plain success is shown for [CONFIRMATION_MS], then the screen leaves ([onLeave]: the member's prior screen). Its title is
+ * a live region, so a screen reader says it. The button stays: a tap leaves at once.
+ */
+@Composable
+internal fun LeaveAfterConfirmation(leaves: Boolean, onLeave: () -> Unit) {
+    val leave by androidx.compose.runtime.rememberUpdatedState(onLeave)
+    LaunchedEffect(leaves) {
+        if (leaves) {
+            kotlinx.coroutines.delay(CONFIRMATION_MS)
+            leave()
         }
     }
 }
