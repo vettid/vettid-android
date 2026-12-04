@@ -776,7 +776,9 @@ class TransferInViewModel @Inject constructor(
                 state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
                 begin(next)
             }
-            !readFailed && done && !stillWaiting -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
+            !readFailed && done && !stillWaiting -> state.update {
+                it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null)
+            }
             readFailed -> cancelUnknown(notice)
             else -> {
                 val w = waitingOrNull()
