@@ -5288,6 +5288,10 @@ class VaultManager(
 
     override val transferDeviceStopped: Boolean get() = session?.device?.stopped == true
 
+    override suspend fun endStoppedTransferSession() {
+        if (session?.device?.stopped == true) dropSession(forget = false)
+    }
+
     override suspend fun abandonTransferIn() = guard {
         // Not during the settlement window: a leased device.paired must not be thrown away (VAULT-MESSAGING 0.85.2). The
         // window starts at 11 minutes, but past the vault's 10 minutes (from the stored start) the old phone can no longer

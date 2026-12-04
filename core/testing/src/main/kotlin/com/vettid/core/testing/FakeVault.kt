@@ -774,6 +774,10 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     /** (#491 pair) The transfer device stopped after a drop it could not save ([MoveRepository.transferDeviceStopped]). */
     override var transferDeviceStopped = false
 
+    override suspend fun endStoppedTransferSession() {
+        call("endStoppedTransferSession")
+    }
+
     /** When set, [transferInWaiting] throws it: another failure than the vault's (no session, the fallback read). */
     var waitingThrows: Exception? = null
 

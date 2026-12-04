@@ -822,12 +822,13 @@ class TransferInViewModel @Inject constructor(
     }
 
     /**
-     * (#491 pair, the lead's ruling) Out of the unknown state once this phone's transfer device was stopped: the first step,
-     * claiming nothing (no "cancelled"). The next code drops the stopped device through its guard, which keeps the file, and
-     * the next start reads it and shows where the move stands.
+     * (#491 pair, the lead's ruling) Out of the unknown state once this phone's transfer device was stopped: the session ends
+     * without forgetting the device, as the app's own stop does, so the file and the transfer it holds stay and the next start
+     * or code reads them; the screen goes to the first step, claiming nothing (no "cancelled").
      */
     override fun leaveStopped() {
         if (!state.value.cancelStopped) return
+        viewModelScope.launch { runCatching { move.endStoppedTransferSession() } }
         state.update {
             it.copy(
                 step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, cancelNotice = null, cancelUnknown = false,

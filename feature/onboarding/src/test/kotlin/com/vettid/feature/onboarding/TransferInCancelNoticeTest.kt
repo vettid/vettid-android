@@ -299,6 +299,7 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
             assertEquals(null, after.cancelNotice)
             assertEquals(false, after.cancelStopped)
             assertEquals("leaving abandons nothing more", abandons, vault.calls.count { it == "abandonTransferIn" })
+            assertTrue("the stopped session ends, the device not forgotten", "endStoppedTransferSession" in vault.calls)
         }
     }
 
@@ -309,5 +310,28 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         vm.leaveStopped()
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
         assertTrue(vm.uiState.value.cancelUnknown)
+    }
+
+    /**
+     * (#491 last look, Low) The drop saved, but settling the dropped transfer failed to save (it throws out of the abandon, not
+     * stopping the device): the unknown state, and a retry that goes and finds nothing is then truly cancelled.
+     */
+    @Test
+    fun aFailedSettleSaveIsUnknownThenARetryCancels() = runTest {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "settle_not_saved")
+        vault.abandonFailureDrops = true
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(CancelNotice.UNKNOWN, vm.uiState.value.cancelNotice)
+        assertFalse(vm.uiState.value.cancelStopped)
+        vault.abandonFailure = null
+        vm.cancel()
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertEquals(null, vm.uiState.value.cancelNotice)
     }
 }

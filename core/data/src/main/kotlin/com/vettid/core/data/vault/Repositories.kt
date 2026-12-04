@@ -552,9 +552,16 @@ interface CredentialRepository {
 interface MoveRepository {
     /**
      * (#491 pair) This phone's transfer device was stopped: a drop it could not save (the file still holds the transfer), after
-     * which nothing more is saved or sent from it. The next code (or the next start) takes it up from the file.
+     * which nothing more is saved or sent from it.
      */
     val transferDeviceStopped: Boolean get() = false
+
+    /**
+     * (#491 pair, the lead's ruling) Ends the session of a stopped transfer device **without forgetting it**, as the app's own
+     * stop does: the file, the transfer it holds included, stays, and the next start or code loads it again. Nothing when the
+     * device is not stopped.
+     */
+    suspend fun endStoppedTransferSession() {}
 
     // --- recovery, on the new phone (§11.11) ---
 
