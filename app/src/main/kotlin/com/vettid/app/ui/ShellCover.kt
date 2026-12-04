@@ -4,7 +4,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.DialogProperties
 import com.vettid.core.ui.components.GuardedRootDialog
 import com.vettid.core.ui.components.InputGuard
@@ -22,6 +27,12 @@ import com.vettid.feature.onboarding.FinishMoveViewModel
 class ShellCover {
     val guard = InputGuard()
     private var shells = 0
+
+    /**
+     * (#492 pair, the lead's ruling) A "Finish the move" is running: the daily check waits until it ends, on any screen (the
+     * finish is short and bounded by its own timeout, and the vault still enforces the check).
+     */
+    var finishing: Boolean by mutableStateOf(false)
 
     fun shellIn() {
         shells += 1
@@ -49,6 +60,15 @@ internal fun FinishMoveDialog(
     onClose: () -> Unit,
 ) {
     // While shown, the PIN field's own wipe runs as the check covers (it registers with the guard GuardedRootDialog hands it).
+    // (#492 pair) Taken out of the composition (the app lock drops the whole content, with `shown` still true): the PIN goes too,
+    // and so does a digit typed between the check's cover and the dialog leaving.
+    DisposableEffect(vm) {
+        onDispose {
+            vm.wipePin()
+            shellCover.finishing = false
+        }
+    }
+    SideEffect { shellCover.finishing = shown && state.busy }
     // (#492 pair) Closed however it closes ("Later", a dismissal, the vault's lock, the app lock): the PIN goes with it, and the
     // dialog never comes back prefilled. A finish running keeps the dialog shown, and holds its PIN in hand already.
     LaunchedEffect(shown) { if (!shown) vm.wipePin() }

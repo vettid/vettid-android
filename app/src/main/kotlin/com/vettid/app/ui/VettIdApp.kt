@@ -130,6 +130,9 @@ fun VettIdApp(
     val lock by viewModel.lock.collectAsStateWithLifecycle()
     // (#19922) The shell's guard, made here so the root's "Finish the move" dialog has it from its first frame.
     val shellCover = remember { ShellCover() }
+    // (#492 pair) Outside the app lock's gate, which drops the dialog with it: the lock takes the Finish-the-move PIN.
+    val finishPin: FinishMoveViewModel = hiltViewModel()
+    LaunchedEffect(lock) { if (lock == AppLockState.LOCKED || lock == AppLockState.PENDING) finishPin.wipePin() }
     val alarm by viewModel.alarm.collectAsStateWithLifecycle()
     val account by viewModel.account.collectAsStateWithLifecycle()
     val paused by viewModel.servicePaused.collectAsStateWithLifecycle()

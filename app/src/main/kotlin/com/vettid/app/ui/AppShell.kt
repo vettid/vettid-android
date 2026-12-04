@@ -304,7 +304,7 @@ fun AppShell(
     val onList = current?.let { d -> TopLevelDestination.entries.any { t -> d.hierarchy.any { it.hasRoute(t.routeClass) } } } ?: true
     // (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: the check stays in front for it.
     var tickShowing by remember { mutableStateOf(false) }
-    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing })
+    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing }, heldOff = shellCover.finishing)
     SideEffect { checkComing.value = cover.coming }
     val checkMode = cover.mode
     // Release R: the owner check sent right after an unlock that cancelled a recovery did not pass; the check screen

@@ -42,6 +42,8 @@ class FinishMoveCoverTest {
     private var shellUp by mutableStateOf(true)
     private var shown by mutableStateOf(true)
     private var onList by mutableStateOf(false)
+    private var present by mutableStateOf(true)
+    private var busy by mutableStateOf(false)
 
     private fun due(overdue: Boolean) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = java.time.Instant.EPOCH)
@@ -52,7 +54,7 @@ class FinishMoveCoverTest {
     private fun Root() {
         val shellCover = remember { ShellCover() }
         val state by vm.uiState.collectAsState()
-        FinishMoveDialog(shellCover, shown = shown, state = state, vm = vm, onClose = {})
+        if (present) FinishMoveDialog(shellCover, shown = shown, state = state.copy(busy = busy || state.busy), vm = vm, onClose = {})
         if (shellUp) Shell(shellCover)
     }
 
@@ -62,7 +64,7 @@ class FinishMoveCoverTest {
             shellCover.shellIn()
             onDispose { shellCover.shellOut() }
         }
-        val cover = rememberOwnerCheckMode(gate, onList = onList, guard = shellCover.guard, asked = null)
+        val cover = rememberOwnerCheckMode(gate, onList = onList, guard = shellCover.guard, asked = null, heldOff = shellCover.finishing)
         if (cover.mode == OwnerCheckMode.GATED) Text("check", Modifier.testTag("check"))
     }
 
@@ -175,5 +177,35 @@ class FinishMoveCoverTest {
         rule.waitForIdle()
         rule.onNodeWithTag("check").assertExists()
         assertEquals("", vm.uiState.value.pin)
+    }
+
+    /** (#492 pair, High) Taken out of the composition with `shown` still true (the app lock drops the content): the PIN goes. */
+    @Test
+    fun aDialogTakenOutOfTheCompositionTakesItsPin() {
+        rule.setContent { Root() }
+        rule.runOnIdle { vm.setPin("975310") }
+        rule.waitForIdle()
+        present = false
+        rule.waitForIdle()
+        assertEquals("", vm.uiState.value.pin)
+    }
+
+    /**
+     * (#492 pair, the lead's ruling) A finish running holds the check off on any screen, a list screen and an overdue check
+     * included, and the dialog stays; once it ends, the check comes.
+     */
+    @Test
+    fun aFinishRunningHoldsTheCheckOnAListScreen() {
+        onList = true
+        busy = true
+        rule.setContent { Root() }
+        rule.waitForIdle()
+        due(overdue = true)
+        rule.waitForIdle()
+        rule.onNodeWithTag("check").assertDoesNotExist()
+        pin().assertExists()
+        busy = false
+        rule.waitForIdle()
+        rule.onNodeWithTag("check").assertExists()
     }
 }

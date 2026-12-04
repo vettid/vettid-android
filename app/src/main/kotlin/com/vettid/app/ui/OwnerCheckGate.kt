@@ -381,6 +381,11 @@ internal fun rememberOwnerCheckMode(
     asked: OwnerCheckMode?,
     /** (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: a latched check is not let go meanwhile. */
     holds: () -> Boolean = { false },
+    /**
+     * (#492 pair, the lead's ruling) A "Finish the move" is running: a check not yet covering waits until it ends, on any screen
+     * and past the overdue bound (the finish is bounded by its own timeout; the vault still enforces the check).
+     */
+    heldOff: Boolean = false,
 ): OwnerCheckCover {
     var latched by rememberSaveable { mutableStateOf(false) }
     var settled by remember { mutableStateOf(false) }
@@ -393,12 +398,13 @@ internal fun rememberOwnerCheckMode(
         mark.clear()
         latched = false
     }
-    val wantsCover = gate.gated && !mark.passed && !latched &&
+    val wantsCover = gate.gated && !mark.passed && !latched && !heldOff &&
         ownerCheckMode(gate.gated, onList, guard.active, gate.overdue, asked) == OwnerCheckMode.GATED
     val now by rememberUpdatedState(Triple(gate, onList, asked))
+    val off by rememberUpdatedState(heldOff)
     CoverWhenWanted(wantsCover && settled, guard, stillWanted = {
         val (g, list, a) = now
-        ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
+        !off && ownerCheckMode(g.gated, list, guard.active, g.overdue, a) == OwnerCheckMode.GATED
     }) { latched = true }
     val member = askedCover(asked, latched, settled, guard)
     GuardCoversWhileLatched(latched || member.mode != null, guard)
