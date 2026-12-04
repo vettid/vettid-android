@@ -64,14 +64,14 @@ class TransferInCancelNoticeScreenTest {
         rule.setContent {
             TransferInContent(
                 TransferInUiState(
-                    step = TransferInStep.COMPARE, sas = "042817", secondsLeft = 300, cancelNotice = CancelNotice.NOT_REACHED,
+                    step = TransferInStep.COMPARE, sas = "042817", secondsLeft = 300, cancelNotice = CancelNotice.UNKNOWN,
                     cancelUnknown = true,
                 ),
                 actions,
                 onLeave = {},
             )
         }
-        rule.onNodeWithText("Couldn't cancel the move. Try again.").assertExists()
+        rule.onNodeWithText("VettID couldn't confirm the cancel. Try again.").assertExists()
         rule.onNodeWithText("042817", substring = true).assertDoesNotExist()
         rule.onNodeWithTag("waiting_old_phone").assertDoesNotExist()
         // (#491 pair, M2) Nothing invites an approval on the old phone.
@@ -95,5 +95,38 @@ class TransferInCancelNoticeScreenTest {
             )
         }
         rule.onNodeWithTag("transfer_cancelling").assertExists()
+    }
+
+    /** (#491 pair) From the unknown state nothing is waiting: the confirmation offers a plain close, not "Keep waiting". */
+    @Test
+    fun theConfirmationFromUnknownHasNoKeepWaiting() {
+        rule.setContent {
+            TransferInContent(
+                TransferInUiState(
+                    step = TransferInStep.COMPARE, cancelNotice = CancelNotice.UNKNOWN, cancelUnknown = true, confirmCancel = true,
+                ),
+                actions,
+                onLeave = {},
+            )
+        }
+        rule.onNodeWithText("Keep waiting").assertDoesNotExist()
+        rule.onNodeWithText("Not now").assertExists()
+    }
+
+    /** (#491 pair) A stopped device: its line, and Back as the only button. */
+    @Test
+    fun aStoppedDeviceOffersOnlyBack() {
+        rule.setContent {
+            TransferInContent(
+                TransferInUiState(
+                    step = TransferInStep.COMPARE, cancelNotice = CancelNotice.STOPPED, cancelUnknown = true, cancelStopped = true,
+                ),
+                actions,
+                onLeave = {},
+            )
+        }
+        rule.onNodeWithText("VettID couldn't save this", substring = true).assertExists()
+        rule.onNodeWithText("Back").assertExists()
+        rule.onNodeWithText("Cancel").assertDoesNotExist()
     }
 }

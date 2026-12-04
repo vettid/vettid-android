@@ -550,6 +550,12 @@ interface CredentialRepository {
  */
 @Suppress("TooManyFunctions")
 interface MoveRepository {
+    /**
+     * (#491 pair) This phone's transfer device was stopped: a drop it could not save (the file still holds the transfer), after
+     * which nothing more is saved or sent from it. The next code (or the next start) takes it up from the file.
+     */
+    val transferDeviceStopped: Boolean get() = false
+
     // --- recovery, on the new phone (§11.11) ---
 
     /** Where a recovery on this phone stands. */

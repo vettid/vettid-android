@@ -554,7 +554,8 @@ fun TransferInContent(
             onConfirm = actions::confirmCancel,
             onDismiss = actions::dismissCancel,
             destructive = true,
-            dismissLabel = stringResource(R.string.transfer_in_keep_waiting),
+            // (#491 pair) From the unknown state nothing is waiting: a plain close, not "Keep waiting".
+            dismissLabel = stringResource(if (state.cancelUnknown) R.string.release_update_not_now else R.string.transfer_in_keep_waiting),
             modifier = Modifier.testTag("transfer_cancel_confirm"),
         )
     }
@@ -641,8 +642,13 @@ fun TransferInContent(
             primaryLabel = null,
             onPrimary = {},
             // No cancel during the settlement window: a device.paired may be leased and must not be thrown away.
-            secondaryLabel = if (state.settling) null else stringResource(R.string.transfer_in_cancel),
-            onSecondary = actions::cancel,
+            // (#491 pair) Once this phone's transfer device was stopped, only Back, to the first step: nothing more can be sent.
+            secondaryLabel = when {
+                state.cancelStopped -> stringResource(R.string.move_back)
+                state.settling -> null
+                else -> stringResource(R.string.transfer_in_cancel)
+            },
+            onSecondary = if (state.cancelStopped) actions::leaveStopped else actions::cancel,
         ) {
             // (A6 audit N1) The screen stays on while the member approves on the old phone.
             KeepScreenOn()
@@ -653,6 +659,8 @@ fun TransferInContent(
                         when (n) {
                             CancelNotice.REFUSED -> R.string.transfer_in_cancel_refused
                             CancelNotice.NOT_REACHED -> R.string.transfer_in_cancel_not_reached
+                            CancelNotice.UNKNOWN -> R.string.transfer_in_cancel_unknown
+                            CancelNotice.STOPPED -> R.string.transfer_in_cancel_stopped
                         },
                     ),
                     color = MaterialTheme.colorScheme.error,

@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,7 +53,7 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
         advanceTimeBy(100)
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
-        assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+        assertEquals(CancelNotice.UNKNOWN, vm.uiState.value.cancelNotice)
         // (#491 pair, M1) Not the old code with a frozen countdown: whether it took is not known, so no code is shown.
         assertTrue(vm.uiState.value.cancelUnknown)
         assertEquals(null, vm.uiState.value.sas)
@@ -151,7 +152,7 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         vm.confirmCancel()
         advanceTimeBy(100)
         val s = vm.uiState.value
-        assertEquals(CancelNotice.NOT_REACHED, s.cancelNotice)
+        assertEquals(CancelNotice.UNKNOWN, s.cancelNotice)
         assertEquals("never read as cancelled", TransferInStep.COMPARE, s.step)
         assertTrue(s.cancelUnknown)
         assertEquals("no code shown", null, s.sas)
@@ -267,5 +268,45 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         vm.confirmCancel()
         advanceTimeBy(100)
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+    }
+
+    /**
+     * (#491 pair, the lead's ruling) A drop not saved stopped this phone's transfer device: the unknown state says so, and its
+     * way out (its button, and Back) goes to the first step, claiming nothing.
+     */
+    @Test
+    fun aStoppedDeviceSaysSoAndLeavesClaimingNothing() = runTest {
+        for (byBack in listOf(false, true)) {
+            vault.abandonFailure = null
+            vault.abandonFailureDrops = false
+            vault.transferDeviceStopped = false
+            val vm = waitingFor(60)
+            advanceTimeBy(100)
+            vm.cancel()
+            vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+            vault.abandonFailureDrops = true
+            vault.transferDeviceStopped = true
+            vm.confirmCancel()
+            advanceTimeBy(100)
+            val s = vm.uiState.value
+            assertEquals(CancelNotice.STOPPED, s.cancelNotice)
+            assertTrue(s.cancelUnknown && s.cancelStopped)
+            if (byBack) assertTrue(vm.back()) else vm.leaveStopped()
+            advanceTimeBy(100)
+            val after = vm.uiState.value
+            assertEquals(TransferInStep.INTRO, after.step)
+            assertEquals(null, after.cancelNotice)
+            assertEquals(false, after.cancelStopped)
+            assertFalse("no cancel claimed: nothing was abandoned again", vault.calls.count { it == "abandonTransferIn" } > 1)
+        }
+    }
+
+    /** Not stopped, the way out does nothing: Cancel is the only way on from the unknown state. */
+    @Test
+    fun leaveStoppedDoesNothingUnlessStopped() = runTest {
+        val vm = unknown()
+        vm.leaveStopped()
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
     }
 }

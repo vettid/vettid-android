@@ -80,6 +80,12 @@ enum class CancelNotice {
 
     /** The abandon, or the read-back after it, did not get through. */
     NOT_REACHED,
+
+    /** (#491 pair) Whether the cancel took is not known ([TransferInUiState.cancelUnknown]): it could not be confirmed. */
+    UNKNOWN,
+
+    /** (#491 pair) Not known, and this phone could not save the transfer's drop: only a new start shows where it stands. */
+    STOPPED,
 }
 
 /** Immutable UI state of the transfer on the new phone. */
@@ -132,6 +138,8 @@ data class TransferInUiState(
      * and it never reads as cancelled. Cancel tries again; a waiting transfer read again ends it.
      */
     val cancelUnknown: Boolean = false,
+    /** (#491 pair) In [cancelUnknown], this phone's transfer device was stopped: Back leaves for the first step, claiming nothing. */
+    val cancelStopped: Boolean = false,
 ) {
     override fun toString(): String = "TransferInUiState(step=$step, busy=$busy, error=$error)"
 }
@@ -151,6 +159,9 @@ interface TransferInActions {
 
     /** (A6 audit N1) Tries the steps after the approval again ([TransferInStep.FINISHING_FAILED]). */
     fun retryFinish() {}
+
+    /** (#491 pair) Out of the unknown state once the transfer device was stopped: the first step, claiming nothing. */
+    fun leaveStopped() {}
 
     /** (N1) The confirmed cancel of a transfer whose code was shown. */
     fun confirmCancel() {}
@@ -219,7 +230,7 @@ class TransferInViewModel @Inject constructor(
         viewModelScope.launch {
             state.collect {
                 if ((it.cancelNotice != null || it.cancelUnknown) && it.step != TransferInStep.COMPARE) {
-                    state.update { s -> s.copy(cancelNotice = null, cancelUnknown = false) }
+                    state.update { s -> s.copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
                 }
                 // (review L1) From the settlement window no cancel is offered: "try again" would be wrong, the move ends.
                 if (it.cancelNotice == CancelNotice.NOT_REACHED && it.settling) {
@@ -319,6 +330,10 @@ class TransferInViewModel @Inject constructor(
         // (ANDROID-PLAN 0.1.141) Also while the screen still reads back a transfer that may wait, or an abandon is on its
         // way: the move screen stays.
         val held = s.reading || s.abandoning || s.busy && s.step == TransferInStep.COMPARE
+        if (s.cancelStopped && !held) {
+            leaveStopped()
+            return true
+        }
         return when {
             settlingNow() || held -> true
             s.step == TransferInStep.SCAN || s.step == TransferInStep.PASTE -> {
@@ -795,11 +810,30 @@ class TransferInViewModel @Inject constructor(
      * (#491 pair, M1) Whether the cancel took is not known: the comparison screen says so, whatever step this was on, with no
      * code and no countdown (the waiter and its ticker are gone); Cancel tries again.
      */
-    private fun cancelUnknown(notice: CancelNotice?) = state.update {
-        it.copy(
-            step = TransferInStep.COMPARE, busy = false, cancelNotice = notice ?: CancelNotice.NOT_REACHED, cancelUnknown = true,
-            sas = null,
-        )
+    @Suppress("UnusedParameter") // (#491 pair) the unknown state says only its own notice, whatever brought it
+    private fun cancelUnknown(notice: CancelNotice?) {
+        val stopped = move.transferDeviceStopped
+        state.update {
+            it.copy(
+                step = TransferInStep.COMPARE, busy = false, cancelNotice = if (stopped) CancelNotice.STOPPED else CancelNotice.UNKNOWN,
+                cancelUnknown = true, cancelStopped = stopped, sas = null,
+            )
+        }
+    }
+
+    /**
+     * (#491 pair, the lead's ruling) Out of the unknown state once this phone's transfer device was stopped: the first step,
+     * claiming nothing (no "cancelled"). The next code drops the stopped device through its guard, which keeps the file, and
+     * the next start reads it and shows where the move stands.
+     */
+    override fun leaveStopped() {
+        if (!state.value.cancelStopped) return
+        state.update {
+            it.copy(
+                step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, cancelNotice = null, cancelUnknown = false,
+                cancelStopped = false, confirmCancel = false,
+            )
+        }
     }
 
     /** The transfer that waits, or null when none is found or the read fails. */

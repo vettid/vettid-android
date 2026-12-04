@@ -771,6 +771,9 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     /** When set, [transferInWaiting] throws it (the screen cannot read the transfer back). */
     var waitingFailure: VaultFailure? = null
 
+    /** (#491 pair) The transfer device stopped after a drop it could not save ([MoveRepository.transferDeviceStopped]). */
+    override var transferDeviceStopped = false
+
     /** When set, [transferInWaiting] throws it: another failure than the vault's (no session, the fallback read). */
     var waitingThrows: Exception? = null
 
