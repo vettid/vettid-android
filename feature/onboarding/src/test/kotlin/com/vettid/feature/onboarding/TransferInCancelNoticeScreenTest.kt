@@ -77,7 +77,7 @@ class TransferInCancelNoticeScreenTest {
         // (#491 pair, M2) Nothing invites an approval on the old phone.
         rule.onNodeWithText("Compare the code").assertDoesNotExist()
         rule.onNodeWithText("Your old phone shows a code too", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("Cancelling the move").assertExists()
+        rule.onNodeWithText("Canceling the move").assertExists()
         rule.onNodeWithTag("transfer_cancelling").assertDoesNotExist()
     }
 
