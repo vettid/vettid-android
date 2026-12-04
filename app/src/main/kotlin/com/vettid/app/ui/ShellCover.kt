@@ -63,10 +63,13 @@ internal fun FinishMoveDialog(
     /** Whether a disposal is a configuration change (a rotation), which keeps a typed PIN; tests set it. */
     changingConfigurations: () -> Boolean = rememberChangingConfigurations(),
 ) {
-    // While shown, the PIN field's own wipe runs as the check covers (it registers with the guard GuardedRootDialog hands it).
-    // (#492 pair) Taken out of the composition (the app lock drops the whole content, with `shown` still true): the PIN goes too,
-    // and so does a digit typed between the check's cover and the dialog leaving. A rotation keeps it, as every screen keeps
-    // what was typed across one (and a typed PIN keeps a waiting check waiting then).
+    // While shown, the PIN field's own wipe runs as the check covers (it registers with the guard GuardedRootDialog hands it);
+    // (#492 pair) a digit typed between that cover and the frame that takes the dialog away is wiped here, once the cover is
+    // seen (the dialog stays composed under it, with `shown` still true).
+    val covered = shellCover.guard.covering
+    LaunchedEffect(covered) { if (covered) vm.wipePin() }
+    // (#492 pair) Taken out of the composition (the app lock drops the whole content, with `shown` still true): the PIN goes too.
+    // A rotation keeps it, as every screen keeps what was typed across one (and a typed PIN keeps a waiting check waiting then).
     val changing by rememberUpdatedState(changingConfigurations)
     DisposableEffect(vm) {
         onDispose {

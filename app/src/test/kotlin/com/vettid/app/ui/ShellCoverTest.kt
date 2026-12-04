@@ -1,5 +1,6 @@
 package com.vettid.app.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,7 +37,10 @@ class ShellCoverTest {
         assertTrue("val inputGuard = shellCover.guard" in shell)
         // (#492 pair) The check waits while a finish runs, and the app lock takes the PIN, outside its gate.
         assertTrue(shell.any { it.startsWith("val cover = rememberOwnerCheckMode(") && it.endsWith("heldOff = shellCover.finishing)") })
-        assertTrue("FinishPinGoesAtTheAppLock(lock)" in root)
+        assertTrue("FinishPinGoesAtTheAppLock(lock, finishVm)" in root)
+        // One view model, the root's, for the dialog and the app lock's wipe.
+        assertEquals(1, root.count { it == "val finishVm: FinishMoveViewModel = hiltViewModel()" })
+        assertTrue("finishVm = finishVm," in root)
         assertTrue("shellCover.shellIn()" in shell && "onDispose { shellCover.shellOut() }" in shell)
     }
 }

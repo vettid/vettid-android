@@ -130,7 +130,9 @@ fun VettIdApp(
     val lock by viewModel.lock.collectAsStateWithLifecycle()
     // (#19922) The shell's guard, made here so the root's "Finish the move" dialog has it from its first frame.
     val shellCover = remember { ShellCover() }
-    FinishPinGoesAtTheAppLock(lock)
+    // (#492 pair) One view model for the dialog's PIN: the root's wipe at the app lock and the dialog share it.
+    val finishVm: FinishMoveViewModel = hiltViewModel()
+    FinishPinGoesAtTheAppLock(lock, finishVm)
     val alarm by viewModel.alarm.collectAsStateWithLifecycle()
     val account by viewModel.account.collectAsStateWithLifecycle()
     val paused by viewModel.servicePaused.collectAsStateWithLifecycle()
@@ -194,6 +196,7 @@ fun VettIdApp(
                     appLocked = locked,
                     statusBarPadding = !topBanner,
                     shellCover = shellCover,
+                    finishVm = finishVm,
                 )
                 Box(
                     Modifier
@@ -279,6 +282,7 @@ private fun MoveNotices(
     appLocked: Boolean,
     statusBarPadding: Boolean,
     shellCover: ShellCover,
+    finishVm: FinishMoveViewModel,
 ): Boolean {
     val finishMove by viewModel.finishMovePending.collectAsStateWithLifecycle()
     val movedBack by viewModel.movedBack.collectAsStateWithLifecycle()
@@ -368,7 +372,6 @@ private fun MoveNotices(
     // the vault is locked and the hold is over (its bound, or the outcome), the unlock screen takes over and says why.
     // Without a usable user_guid nothing is sent and the vault stays open: the screen shows the failure itself.
     val finishing by viewModel.finishingMove.collectAsStateWithLifecycle()
-    val finishVm: FinishMoveViewModel = hiltViewModel()
     val finishState by finishVm.uiState.collectAsStateWithLifecycle()
     val showFinishMove = finishMove && !appLocked && (unlocked || finishing)
     FinishMoveDialog(shellCover, finishMoveOpen && showFinishMove, finishState, finishVm, onClose = { finishMoveOpen = false })

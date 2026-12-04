@@ -231,4 +231,25 @@ class FinishMoveCoverTest {
         rule.waitForIdle()
         assertEquals("", vm.uiState.value.pin)
     }
+
+    /**
+     * (#492 pair) A digit typed between the check's cover and the frame that takes the dialog away (the field's wipe already ran
+     * at the cover) is wiped too, and does not come back when the check passes.
+     */
+    @Test
+    fun aDigitTypedAsTheCheckCoversIsWiped() {
+        lateinit var cover: ShellCover
+        rule.setContent {
+            cover = remember { ShellCover() }
+            val state by vm.uiState.collectAsState()
+            FinishMoveDialog(cover, shown = true, state = state, vm = vm, onClose = {}, changingConfigurations = { false })
+        }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            cover.guard.cover() // the field's wipe runs here
+            vm.setPin("5") // typed before the next frame
+        }
+        rule.waitForIdle()
+        assertEquals("", vm.uiState.value.pin)
+    }
 }

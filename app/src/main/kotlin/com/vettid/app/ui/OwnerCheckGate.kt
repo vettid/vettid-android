@@ -472,8 +472,10 @@ private fun CoverWhenWanted(wanted: Boolean, guard: InputGuard, stillWanted: () 
         if (!wanted) return@LaunchedEffect
         if (guard.windowsOpening) {
             withTimeoutOrNull(WINDOW_WAIT_MS) { snapshotFlow { guard.windowsOpening }.first { !it } }
-            snapshotFlow { stillWanted() }.first { it }
         }
+        // Decided again with what is known now, with or without a window to wait for: (#492 pair) a hold that came up in the
+        // frame that wanted the cover (a finish started then) is seen here.
+        snapshotFlow { stillWanted() }.first { it }
         guard.cover()
         latch()
     }
