@@ -659,7 +659,9 @@ fun TransferInContent(
                         .testTag("transfer_cancel_notice"),
                 )
             }
-            if (state.settling) {
+            if (state.cancelUnknown) {
+                // (#491 pair) Whether the cancel took is not known: no code, no countdown, only the line above and Cancel.
+            } else if (state.settling) {
                 Waiting(
                     stringResource(R.string.transfer_in_checking),
                     Modifier.testTag("checking_old_phone"),

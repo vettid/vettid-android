@@ -53,6 +53,40 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
         assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+        // (#491 pair, M1) Not the old code with a frozen countdown: whether it took is not known, so no code is shown.
+        assertTrue(vm.uiState.value.cancelUnknown)
+        assertEquals(null, vm.uiState.value.sas)
+    }
+
+    /** (#491 pair, M1) A read failing with another error (the session, the fallback read) is no answer either: unknown. */
+    @Test
+    fun aReadBackThatThrowsIsUnknown() = runTest {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vm.confirmCancel()
+        vault.waitingThrows = IllegalStateException("no session")
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
+    }
+
+    /** (#491 pair) A waiting transfer read again (Cancel's retry finding it) ends the unknown, its code shown again. */
+    @Test
+    fun theUnknownEndsWhenTheTransferIsReadAgain() = runTest {
+        val vm = waitingFor(60)
+        advanceTimeBy(100)
+        vm.cancel()
+        vm.confirmCancel()
+        vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.cancelUnknown)
+        vault.waitingFailure = null
+        vault.abandonFailure = FakeVault.failure(FailureKind.BUSY, MoveRepository.CODE_TRANSFER_SETTLING)
+        vm.cancel()
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertEquals(false, vm.uiState.value.cancelUnknown)
     }
 
     /** (Review M1, M2) The first read-back fails, the second finds the transfer kept (an approval landed): the move goes on. */
@@ -105,10 +139,17 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
         val vm = waitingFor(60)
         advanceTimeBy(100)
         vm.cancel()
+        // As the device: a drop whose save failed has cleared memory first (VaultDevice.saveDropOrStop), so a read-back finds
+        // nothing, while the file still holds the transfer.
         vault.abandonFailure = IllegalStateException("save failed")
+        vault.abandonFailureDrops = true
         vm.confirmCancel()
         advanceTimeBy(100)
-        assertEquals(CancelNotice.NOT_REACHED, vm.uiState.value.cancelNotice)
+        val s = vm.uiState.value
+        assertEquals(CancelNotice.NOT_REACHED, s.cancelNotice)
+        assertEquals("never read as cancelled", TransferInStep.COMPARE, s.step)
+        assertTrue(s.cancelUnknown)
+        assertEquals("no code shown", null, s.sas)
     }
 
     /** (Review L1) "Couldn't cancel… try again" turns into "can't be stopped now" once the settlement window begins. */

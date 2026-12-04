@@ -49,7 +49,7 @@ class TransferInCancelNoticeScreenTest {
     @Test
     fun notReached() {
         show(CancelNotice.NOT_REACHED)
-        rule.onNodeWithText("Couldn't cancel the move. Check your connection and try again.").assertExists()
+        rule.onNodeWithText("Couldn't cancel the move. Try again.").assertExists()
     }
 
     @Test
