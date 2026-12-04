@@ -147,6 +147,10 @@
     </plurals>
     <string name="approvals_batch_show">Show the requests</string>
     <string name="approvals_batch_hide">Hide the requests</string>
+    <!-- Owner-approved 2026-12-02 (GC #22416, a): a request's row in the list, under its usual text, when its last answer did not simply succeed (ANDROID-PLAN §4 "The approvals indicator" 9). -->
+    <string name="approvals_row_not_sent">Your answer wasn\'t sent. Open it to try again.</string>
+    <string name="approvals_row_not_accepted">Your answer wasn\'t accepted. Open it to see why.</string>
+    <string name="approvals_row_asked_again">Asked again. Open it to answer.</string>
     <string name="approvals_paused_title">%1$s’s requests are paused</string>
     <string name="approvals_paused_title_unnamed">A connection’s requests are paused</string>
     <string name="approvals_paused_body">Paused after you declined several. Their requests are refused without asking you until you resume them.</string>

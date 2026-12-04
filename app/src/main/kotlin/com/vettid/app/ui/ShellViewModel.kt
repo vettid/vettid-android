@@ -109,6 +109,9 @@ class ShellViewModel @Inject constructor(
     }
 
     /** The tapped item, read (not waiting for the answer); waits a little for the feed after a cold start. */
+    /** Whether the feed holds the item now (a tap whose item is not there yet waits for it, #472 recheck 4). */
+    fun hasItem(itemId: String): Boolean = feed.items.value.any { it.itemId == itemId }
+
     suspend fun openItem(itemId: String): FeedItem? {
         val list = withTimeoutOrNull(ITEM_WAIT_MS) { feed.items.first { l -> l.any { it.itemId == itemId } } }
         val item = list?.firstOrNull { it.itemId == itemId }

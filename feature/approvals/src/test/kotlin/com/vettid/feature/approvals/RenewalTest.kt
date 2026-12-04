@@ -205,6 +205,8 @@ class RenewalTest {
         assertNotNull(s.approval)
         assertEquals(live, s.renewalUntil)
         assertFalse("declineDeviceRequest" in social.calls)
+        // (GC #20099) The list's row says the answer wasn't sent.
+        assertEquals(com.vettid.core.data.social.AnswerOutcome.NOT_SENT, social.answerOutcomes.value[s.key])
         // Try again: the confirmation again, then the end.
         m.askEndAccess()
         runCurrent()
@@ -214,6 +216,7 @@ class RenewalTest {
         runCurrent()
         assertTrue(m.uiState.value.done)
         assertEquals(2, devices.calls.count { it == "endAccess:dev1" })
+        assertEquals(m.uiState.value.key to null, social.notedAnswers.last())
     }
 
     @Test
