@@ -111,6 +111,62 @@ class RouteRequestTest {
         assertEquals(budsB, to(AudioRoute.EARPIECE, listOf(budsA, budsB, earpiece, speaker), setOf(5)))
     }
 
+    /** (GC #22278 item 1, the lead's ruling) Away from Speaker, the device just added and listed takes the call first. */
+    @Test
+    fun awayFromSpeakerTheDeviceJustAddedFirst() {
+        val to = AndroidCallAudio::rerouteTo
+        val withBuds = listOf(budsA, earpiece, speaker)
+        val withWired = withBuds + wired
+        assertEquals("on the earpiece, earbuds there: a wired headset added takes it", wired, to(AudioRoute.EARPIECE, withWired, setOf(3)))
+        assertEquals("on the earbuds, a wired headset added takes it", wired, to(AudioRoute.BLUETOOTH, withBuds + wired, setOf(3)))
+        assertEquals("not listed yet: the earbuds keep it", null, to(AudioRoute.BLUETOOTH, withBuds, setOf(3)))
+        assertEquals("a second Bluetooth device on the first's: stays", null, to(AudioRoute.BLUETOOTH, withBuds + budsB, setOf(5)))
+        assertEquals("on the wired headset it is already on: stays", null, to(AudioRoute.WIRED, withBuds + wired, setOf(3)))
+        assertEquals("no mark: the preferred route, as before", budsA, to(AudioRoute.EARPIECE, withBuds + wired, emptySet()))
+    }
+
+    /** (Review L1) Several just added: the first in the preferred order that is not the type in use. */
+    @Test
+    fun severalAddedTheFirstOfAnotherType() {
+        val to = AndroidCallAudio::rerouteTo
+        val all = listOf(budsA, budsB, earpiece, speaker, wired)
+        assertEquals("on A, B and W added: W", wired, to(AudioRoute.BLUETOOTH, all, setOf(5, 3)))
+        assertEquals("on the earpiece, B and W added: B (Bluetooth first)", budsB, to(AudioRoute.EARPIECE, all, setOf(5, 3)))
+        assertEquals("on W, a second wired headset added: stays (not to the earbuds)", null,
+            to(AudioRoute.WIRED, listOf(budsA, earpiece, speaker, wired, dev(6, AudioRoute.WIRED)), setOf(6)))
+    }
+
+    /** (GC #22278 item 2, review M1) Where the reroute starts, and the tap kept when nothing is picked. */
+    @Test
+    fun theStartAndTheKeptTap() {
+        val from = AndroidCallAudio::rerouteFrom
+        val keep = AndroidCallAudio::keepAsked
+        val (sp, bt, ep) = Triple(AudioRoute.SPEAKER, AudioRoute.BLUETOOTH, AudioRoute.EARPIECE)
+        assertEquals("a pending Speaker tap is the start", sp, from(sp, bt))
+        assertEquals("another pending tap is not", ep, from(bt, ep))
+        assertEquals("no tap: the platform's", ep, from(null, ep))
+        val routes = listOf(ep, sp, bt)
+        assertEquals("Speaker asked again", sp, keep(sp, bt, routes))
+        assertEquals("already there", null, keep(ep, ep, routes))
+        assertEquals("not on the phone", null, keep(AudioRoute.WIRED, ep, routes))
+        assertEquals("no start", null, keep(null, ep, routes))
+    }
+
+    /** (GC #22278 items 2, 3) refresh's decision: none while the member's request is kept; from the route given. */
+    @Test
+    fun theRefreshDecision() {
+        val pick = AndroidCallAudio::reroutePick
+        val all = listOf(budsA, earpiece, speaker, wired)
+        assertEquals("the member's request kept: no reroute of ours", null, pick(true, true, AudioRoute.BLUETOOTH, all, setOf(3)))
+        assertEquals("nothing due: nothing", null, pick(false, false, AudioRoute.EARPIECE, phone, emptySet()))
+        assertEquals("not due: earbuds there do not take it", null, pick(false, false, AudioRoute.EARPIECE, all, emptySet()))
+        assertEquals("due: they do", budsA, pick(true, false, AudioRoute.EARPIECE, all, emptySet()))
+        // A Speaker tap not applied yet (the platform still shows the old earbuds): rerouted from Speaker, to the new headset.
+        assertEquals(wired, pick(true, false, AudioRoute.SPEAKER, all, setOf(3)))
+        assertEquals("from Speaker, a change with no mark: the speaker stays", null, pick(true, false, AudioRoute.SPEAKER, all, emptySet()))
+        assertEquals("from the earbuds, no mark: it stays there", null, pick(true, false, AudioRoute.BLUETOOTH, all, emptySet()))
+    }
+
     /** (GC #22027 item 1) A headset listed late as a call device: its mark is kept until it shows, and then reroutes. */
     @Test
     fun aHeadsetListedLateStillTakesTheCall() {
