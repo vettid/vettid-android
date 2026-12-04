@@ -6,6 +6,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,7 +51,6 @@ import com.vettid.core.data.wallet.TransactionsRoute
 import com.vettid.core.notify.NotificationOpenInbox
 import com.vettid.core.notify.Visible
 import com.vettid.core.ui.components.InfoBanner
-import com.vettid.core.ui.components.InputGuard
 import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
@@ -171,6 +171,8 @@ fun AppShell(
     alarm: CredentialAlarm?,
     onLockVault: () -> Unit,
     onEnableAppLock: (com.vettid.core.data.prefs.AppLockMethod) -> Unit,
+    /** (#19922) The root's: the "Finish the move" dialog, drawn outside the shell, follows this guard too. */
+    shellCover: ShellCover = remember { ShellCover() },
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -213,7 +215,11 @@ fun AppShell(
     // (#19721 step 4) "Your vault isn't answering", never during a call.
     val silentVm: VaultSilentViewModel = hiltViewModel()
     val silentShown by silentVm.shown.collectAsStateWithLifecycle()
-    val inputGuard = remember { InputGuard() }
+    val inputGuard = shellCover.guard
+    DisposableEffect(shellCover) {
+        shellCover.shellIn()
+        onDispose { shellCover.shellOut() }
+    }
     // (Owner b, GC #20067) The ways out that would drop a typed, unsigned payment ask first; a draft that goes (a lock, the
     // payment signed) drops the question.
     val sendDraft by shell.sendDraft.collectAsStateWithLifecycle()
@@ -304,7 +310,7 @@ fun AppShell(
     val onList = current?.let { d -> TopLevelDestination.entries.any { t -> d.hierarchy.any { it.hasRoute(t.routeClass) } } } ?: true
     // (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: the check stays in front for it.
     var tickShowing by remember { mutableStateOf(false) }
-    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing })
+    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing }, heldOff = shellCover.finishing)
     SideEffect { checkComing.value = cover.coming }
     val checkMode = cover.mode
     // Release R: the owner check sent right after an unlock that cancelled a recovery did not pass; the check screen
