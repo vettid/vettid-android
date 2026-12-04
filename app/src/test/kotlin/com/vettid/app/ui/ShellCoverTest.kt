@@ -36,9 +36,7 @@ class ShellCoverTest {
         assertTrue("val inputGuard = shellCover.guard" in shell)
         // (#492 pair) The check waits while a finish runs, and the app lock takes the PIN, outside its gate.
         assertTrue(shell.any { it.startsWith("val cover = rememberOwnerCheckMode(") && it.endsWith("heldOff = shellCover.finishing)") })
-        assertTrue(
-            "LaunchedEffect(lock) { if (lock == AppLockState.LOCKED || lock == AppLockState.PENDING) finishPin.wipePin() }" in root,
-        )
+        assertTrue("FinishPinGoesAtTheAppLock(lock)" in root)
         assertTrue("shellCover.shellIn()" in shell && "onDispose { shellCover.shellOut() }" in shell)
     }
 }

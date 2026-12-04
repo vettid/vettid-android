@@ -45,6 +45,9 @@ class FinishMoveCoverTest {
     private var present by mutableStateOf(true)
     private var busy by mutableStateOf(false)
 
+    /** The disposal is a configuration change (a rotation): the restore tests' recreation. */
+    private var recreating = false
+
     private fun due(overdue: Boolean) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = java.time.Instant.EPOCH)
         Snapshot.sendApplyNotifications()
@@ -54,7 +57,12 @@ class FinishMoveCoverTest {
     private fun Root() {
         val shellCover = remember { ShellCover() }
         val state by vm.uiState.collectAsState()
-        if (present) FinishMoveDialog(shellCover, shown = shown, state = state.copy(busy = busy || state.busy), vm = vm, onClose = {})
+        if (present) {
+            FinishMoveDialog(
+                shellCover, shown = shown, state = state.copy(busy = busy || state.busy), vm = vm, onClose = {},
+                changingConfigurations = { recreating },
+            )
+        }
         if (shellUp) Shell(shellCover)
     }
 
@@ -102,7 +110,9 @@ class FinishMoveCoverTest {
         rule.waitForIdle()
         due(overdue = false)
         rule.waitForIdle()
+        recreating = true
         restore.emulateSavedInstanceStateRestore()
+        recreating = false
         rule.waitForIdle()
         rule.onNodeWithTag("check").assertDoesNotExist()
         pin().assertExists()
@@ -207,5 +217,18 @@ class FinishMoveCoverTest {
         busy = false
         rule.waitForIdle()
         rule.onNodeWithTag("check").assertExists()
+    }
+
+    /** (#492 pair) The app lock, at the root, takes the PIN; unlocked or with the lock off it stays. */
+    @Test
+    fun theAppLockTakesThePin() {
+        var lock by mutableStateOf(com.vettid.core.data.lock.AppLockState.UNLOCKED)
+        rule.setContent { FinishPinGoesAtTheAppLock(lock, vm) }
+        rule.runOnIdle { vm.setPin("975310") }
+        rule.waitForIdle()
+        assertEquals("975310", vm.uiState.value.pin)
+        lock = com.vettid.core.data.lock.AppLockState.LOCKED
+        rule.waitForIdle()
+        assertEquals("", vm.uiState.value.pin)
     }
 }

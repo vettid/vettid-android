@@ -8,6 +8,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.DialogProperties
@@ -58,13 +60,17 @@ internal fun FinishMoveDialog(
     state: FinishMoveUiState,
     vm: FinishMoveViewModel,
     onClose: () -> Unit,
+    /** Whether a disposal is a configuration change (a rotation), which keeps a typed PIN; tests set it. */
+    changingConfigurations: () -> Boolean = rememberChangingConfigurations(),
 ) {
     // While shown, the PIN field's own wipe runs as the check covers (it registers with the guard GuardedRootDialog hands it).
     // (#492 pair) Taken out of the composition (the app lock drops the whole content, with `shown` still true): the PIN goes too,
-    // and so does a digit typed between the check's cover and the dialog leaving.
+    // and so does a digit typed between the check's cover and the dialog leaving. A rotation keeps it, as every screen keeps
+    // what was typed across one (and a typed PIN keeps a waiting check waiting then).
+    val changing by rememberUpdatedState(changingConfigurations)
     DisposableEffect(vm) {
         onDispose {
-            vm.wipePin()
+            if (!changing()) vm.wipePin()
             shellCover.finishing = false
         }
     }
@@ -81,6 +87,33 @@ internal fun FinishMoveDialog(
     ) {
         Surface(shape = MaterialTheme.shapes.large) {
             FinishMovePane(state, vm, onDone = { if (!busy) onClose() })
+        }
+    }
+}
+
+/**
+ * (#492 pair) At the root, outside the app lock's gate, which drops the "Finish the move" dialog with it: the lock takes the
+ * dialog's PIN (the activity's view model, the one the dialog uses).
+ */
+@Composable
+internal fun FinishPinGoesAtTheAppLock(
+    lock: com.vettid.core.data.lock.AppLockState,
+    vm: FinishMoveViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+) {
+    LaunchedEffect(lock) {
+        if (lock == com.vettid.core.data.lock.AppLockState.LOCKED || lock == com.vettid.core.data.lock.AppLockState.PENDING) vm.wipePin()
+    }
+}
+
+/** Whether the activity is going through a configuration change (read when a disposal asks). */
+@Composable
+internal fun rememberChangingConfigurations(): () -> Boolean {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(context) {
+        {
+            var c: android.content.Context? = context
+            while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+            (c as? android.app.Activity)?.isChangingConfigurations == true
         }
     }
 }
