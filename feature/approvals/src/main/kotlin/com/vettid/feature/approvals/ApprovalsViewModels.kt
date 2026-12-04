@@ -817,7 +817,7 @@ class ApprovalDetailViewModel @Inject constructor(
                 )
                 is Approval.CriticalUse -> {
                     val status = repo.approveCriticalUse(a.requestId, pw)
-                    local.update { it.copy(criticalResult = status ?: "ok") }
+                    local.update { it.copy(criticalResult = status ?: CRITICAL_NO_STATUS) }
                 }
                 is Approval.ShareDecision -> {
                     val ids = shown ?: a.items.map { it.itemId }

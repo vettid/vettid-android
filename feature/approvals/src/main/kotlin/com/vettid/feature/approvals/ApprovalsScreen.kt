@@ -907,12 +907,14 @@ internal fun failureText(
 
 /** What a critical-item use came to (§10.13 `status`), shown before the screen closes. */
 @Composable
-private fun CriticalResult(status: String, a: Approval, onFinish: () -> Unit, modifier: Modifier) {
+internal fun CriticalResult(status: String, a: Approval, onFinish: () -> Unit, modifier: Modifier) {
     FinishWhenLeft(onFinish)
+    LeaveAfterConfirmation(criticalLeavesByItself(status), onFinish)
     val who = themOf(a.connectionName)
     FormScaffold(
         title = stringResource(if (status == "ok") R.string.approvals_critical_done_title else R.string.approvals_critical_failed_title),
         body = when (status) {
+            CRITICAL_NO_STATUS -> stringResource(R.string.approvals_held_no_result)
             "ok" -> stringResource(R.string.approvals_critical_done_body, who)
             "unsuitable" -> stringResource(R.string.approvals_critical_unsuitable)
             else -> stringResource(R.string.approvals_critical_unavailable)

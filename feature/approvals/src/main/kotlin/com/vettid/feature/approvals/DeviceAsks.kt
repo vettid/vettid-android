@@ -205,6 +205,18 @@ internal object DeviceAsks {
 
 /** How a decision on a device request ended (shown before the screen closes). */
 sealed interface DeviceOutcome {
+    /**
+     * Whether the screen that says this answer leaves by itself after [CONFIRMATION_MS] (the member sees "Approved" for a
+     * moment and is back where they were). Only a plain success: an answer that failed or was refused, a referral, and the
+     * pin note the member must read stay until they tap OK.
+     */
+    val leavesByItself: Boolean
+        get() = when (this) {
+            is Allowed, Denied -> true
+            is Approved -> result == "ok" && !pinRecorded
+            Referred, NoLongerWaiting -> false
+        }
+
     /** `device.session.approve` answered: access until [until], or null when the answer gave no `expires_at`. */
     data class Allowed(val until: java.time.Instant?) : DeviceOutcome
 
@@ -231,3 +243,12 @@ sealed interface DeviceOutcome {
 
 /** The two ways an agent uses a secret that AA8's screens show. */
 enum class AgentWay { RUN, PROXY }
+
+/** How long a plain success ("Approved", "Denied", "Access allowed", a critical use's "Done") stays before the screen leaves. */
+const val CONFIRMATION_MS = 1_000L
+
+/** Whether a critical use's result [status] is a plain success that leaves by itself (a failure stays until read). */
+/** The result when the vault's answer carried no status: said as such, never as done, and it does not leave by itself. */
+const val CRITICAL_NO_STATUS = "no_status"
+
+fun criticalLeavesByItself(status: String): Boolean = status == "ok"
