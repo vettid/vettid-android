@@ -794,10 +794,10 @@ class TransferInViewModel @Inject constructor(
             !readFailed && done && !stillWaiting -> state.update {
                 it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null)
             }
-            readFailed -> cancelUnknown(notice)
+            readFailed -> cancelUnknown()
             else -> {
                 val w = waitingOrNull()
-                if (w == null) return cancelUnknown(notice)
+                if (w == null) return cancelUnknown()
                 state.update { it.copy(busy = false, confirmCancel = false, pendingCode = null) }
                 resumeWaiting(w)
                 // Said only where the move still waits (the comparison screen).
@@ -810,8 +810,8 @@ class TransferInViewModel @Inject constructor(
      * (#491 pair, M1) Whether the cancel took is not known: the comparison screen says so, whatever step this was on, with no
      * code and no countdown (the waiter and its ticker are gone); Cancel tries again.
      */
-    @Suppress("UnusedParameter") // (#491 pair) the unknown state says only its own notice, whatever brought it
-    private fun cancelUnknown(notice: CancelNotice?) {
+    // (#491 pair) The unknown state says only its own notice, whatever brought it.
+    private fun cancelUnknown() {
         val stopped = move.transferDeviceStopped
         state.update {
             it.copy(
