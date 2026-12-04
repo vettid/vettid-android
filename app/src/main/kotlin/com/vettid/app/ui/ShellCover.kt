@@ -36,7 +36,8 @@ class ShellCover {
 /**
  * The "Finish the move" dialog, drawn at the root (it stays open through the lock and unlock it sends, while no shell is
  * composed). (#19922, VAULT-MESSAGING §3.6.5) It follows the shell's guard: its PIN is input the daily check waits for, it is
- * blanked as the check covers (the field's own wipe first, and again here), and the dialog is not drawn while the check covers.
+ * blanked as the check covers (the field's own wipe) and whenever the dialog closes, and the dialog is not drawn while the
+ * check covers.
  * Never dismissed while busy.
  */
 @Composable
@@ -47,8 +48,7 @@ internal fun FinishMoveDialog(
     vm: FinishMoveViewModel,
     onClose: () -> Unit,
 ) {
-    val covered = shellCover.guard.covering
-    LaunchedEffect(covered) { if (covered) vm.wipePin() }
+    // While shown, the PIN field's own wipe runs as the check covers (it registers with the guard GuardedRootDialog hands it).
     // (#492 pair) Closed however it closes ("Later", a dismissal, the vault's lock, the app lock): the PIN goes with it, and the
     // dialog never comes back prefilled. A finish running keeps the dialog shown, and holds its PIN in hand already.
     LaunchedEffect(shown) { if (!shown) vm.wipePin() }
