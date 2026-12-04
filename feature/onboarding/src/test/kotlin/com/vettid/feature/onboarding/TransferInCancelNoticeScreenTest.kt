@@ -57,4 +57,22 @@ class TransferInCancelNoticeScreenTest {
         show(null)
         rule.onNodeWithTag("transfer_cancel_notice").assertDoesNotExist()
     }
+
+    /** (#491 pair) Whether the cancel took is not known: the line, and no code or countdown, even with a code still held. */
+    @Test
+    fun anUnknownCancelShowsNoCode() {
+        rule.setContent {
+            TransferInContent(
+                TransferInUiState(
+                    step = TransferInStep.COMPARE, sas = "042817", secondsLeft = 300, cancelNotice = CancelNotice.NOT_REACHED,
+                    cancelUnknown = true,
+                ),
+                actions,
+                onLeave = {},
+            )
+        }
+        rule.onNodeWithText("Couldn't cancel the move. Try again.").assertExists()
+        rule.onNodeWithText("042817", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag("waiting_old_phone").assertDoesNotExist()
+    }
 }

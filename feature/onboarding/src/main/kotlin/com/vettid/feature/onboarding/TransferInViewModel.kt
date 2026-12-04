@@ -734,7 +734,8 @@ class TransferInViewModel @Inject constructor(
         waiter?.cancel()
         ticker?.cancel()
         behind = null
-        state.update { it.copy(busy = true, abandoning = true, cancelNotice = null, cancelUnknown = false) }
+        // (A retry from the unknown state stays unknown until it answers: no code comes back meanwhile.)
+        state.update { it.copy(busy = true, abandoning = true, cancelNotice = null) }
         viewModelScope.launch {
             val result = tryAbandon()
             val failed = result.notice

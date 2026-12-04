@@ -75,18 +75,23 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
     @Test
     fun theUnknownEndsWhenTheTransferIsReadAgain() = runTest {
         val vm = waitingFor(60)
+        val waiting = vault.waitingTransfer
         advanceTimeBy(100)
         vm.cancel()
         vm.confirmCancel()
         vault.waitingFailure = FakeVault.failure(FailureKind.NETWORK, "network")
         advanceTimeBy(100)
         assertTrue(vm.uiState.value.cancelUnknown)
+        // The retry finds the transfer still waiting (its abandon refused from minute 10): its code is shown again.
         vault.waitingFailure = null
+        vault.waitingTransfer = waiting
         vault.abandonFailure = FakeVault.failure(FailureKind.BUSY, MoveRepository.CODE_TRANSFER_SETTLING)
         vm.cancel()
         vm.confirmCancel()
         advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
         assertEquals(false, vm.uiState.value.cancelUnknown)
+        assertEquals(waiting?.sas, vm.uiState.value.sas)
     }
 
     /** (Review M1, M2) The first read-back fails, the second finds the transfer kept (an approval landed): the move goes on. */
