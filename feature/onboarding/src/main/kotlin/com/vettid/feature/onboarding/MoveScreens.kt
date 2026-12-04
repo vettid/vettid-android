@@ -554,7 +554,8 @@ fun TransferInContent(
             onConfirm = actions::confirmCancel,
             onDismiss = actions::dismissCancel,
             destructive = true,
-            dismissLabel = stringResource(R.string.transfer_in_keep_waiting),
+            // (#491 pair) From the unknown state nothing is waiting: a plain close, not "Keep waiting".
+            dismissLabel = stringResource(if (state.cancelUnknown) R.string.release_update_not_now else R.string.transfer_in_keep_waiting),
             modifier = Modifier.testTag("transfer_cancel_confirm"),
         )
     }
@@ -631,19 +632,49 @@ fun TransferInContent(
             Waiting(stringResource(R.string.transfer_in_connecting), Modifier.testTag("connecting"))
         }
         TransferInStep.COMPARE -> FormScaffold(
-            title = stringResource(R.string.transfer_in_compare_title),
+            // (#491 pair) Whether a cancel took is not known: nothing invites an approval on the old phone.
+            title = stringResource(
+                if (state.cancelUnknown) R.string.transfer_in_cancel_unknown_title else R.string.transfer_in_compare_title,
+            ),
             // (VAULT-MESSAGING 0.85.2 §11.14.10 rule 5, ANDROID-PLAN 0.1.121 (vettid.org #537))
             // Past the countdown the old phone can no longer approve: no code, no "0:00 left".
-            body = if (state.settling) null else stringResource(R.string.transfer_in_compare_body),
+            body = if (state.settling || state.cancelUnknown) null else stringResource(R.string.transfer_in_compare_body),
             primaryLabel = null,
             onPrimary = {},
             // No cancel during the settlement window: a device.paired may be leased and must not be thrown away.
-            secondaryLabel = if (state.settling) null else stringResource(R.string.transfer_in_cancel),
-            onSecondary = actions::cancel,
+            // (#491 pair) Once this phone's transfer device was stopped, only Back, to the first step: nothing more can be sent.
+            secondaryLabel = when {
+                state.cancelStopped -> stringResource(R.string.move_back)
+                state.settling -> null
+                else -> stringResource(R.string.transfer_in_cancel)
+            },
+            onSecondary = if (state.cancelStopped) actions::leaveStopped else actions::cancel,
         ) {
             // (A6 audit N1) The screen stays on while the member approves on the old phone.
             KeepScreenOn()
-            if (state.settling) {
+            // (owner a, GC #20806) Why a confirmed cancel did not cancel, one line above the rest, read out when it comes.
+            state.cancelNotice?.let { n ->
+                Text(
+                    stringResource(
+                        when (n) {
+                            CancelNotice.REFUSED -> R.string.transfer_in_cancel_refused
+                            CancelNotice.NOT_REACHED -> R.string.transfer_in_cancel_not_reached
+                            CancelNotice.UNKNOWN -> R.string.transfer_in_cancel_unknown
+                            CancelNotice.STOPPED -> R.string.transfer_in_cancel_stopped
+                        },
+                    ),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .padding(bottom = Spacing.m)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                        .testTag("transfer_cancel_notice"),
+                )
+            }
+            if (state.cancelUnknown) {
+                // (#491 pair) Whether the cancel took is not known: no code, no countdown, only the line above and Cancel; a
+                // retry on its way says so.
+                if (state.abandoning) Waiting(stringResource(R.string.transfer_in_cancelling), Modifier.testTag("transfer_cancelling"))
+            } else if (state.settling) {
                 Waiting(
                     stringResource(R.string.transfer_in_checking),
                     Modifier.testTag("checking_old_phone"),
