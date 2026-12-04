@@ -91,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import com.vettid.feature.approvals.approvalsDestination
+import com.vettid.feature.approvals.isFrontEntry
 import com.vettid.feature.connections.connectionsDestination
 import com.vettid.feature.credential.credentialDestination
 import com.vettid.feature.devices.DeviceRoute
@@ -480,6 +481,7 @@ fun AppShell(
                                 navigate = navigate,
                                 onBack = back,
                                 onLeaveDetail = navController::leaveApprovalDetail,
+                                isFront = navController::isFrontEntry,
                                 onOpenPairing = { navigate(PairRoute(held = true)) },
                                 onShareLocation = { id, request ->
                                     navController.navigate(ConnectionDetailRoute(id, request)) { launchSingleTop = true }

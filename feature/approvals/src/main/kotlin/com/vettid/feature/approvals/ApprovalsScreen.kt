@@ -190,6 +190,18 @@ fun CoverChangeEffect(up: Boolean) {
     }
 }
 
+/**
+ * (owner a, GC #21755, 2) Closes a request screen so that the one it reveals settles a second first: only when the closing entry is
+ * the one in front ([inFront]); one closing behind another reveals nothing, so the screen in use is not armed.
+ */
+internal fun closeRevealing(inFront: Boolean, leave: () -> Unit) {
+    if (inFront) ApprovalsDeciding.revealing()
+    leave()
+}
+
+/** Whether the back stack entry [entryId] is the one in front: the navigation's own, at once, during a transition's fade too. */
+fun androidx.navigation.NavHostController.isFrontEntry(entryId: String): Boolean = currentBackStackEntry?.id == entryId
+
 /** Registers the Approvals destinations. */
 fun NavGraphBuilder.approvalsDestination(
     chrome: ShellChrome,
@@ -197,6 +209,11 @@ fun NavGraphBuilder.approvalsDestination(
     onBack: () -> Unit,
     /** Leaves the approval screen of the back stack entry with this id (only if it is still the one in front). */
     onLeaveDetail: (entryId: String) -> Unit = { onBack() },
+    /**
+     * Whether the back stack entry with this id is the one in front (the navigation's own, not the entry's lifecycle: during the
+     * transition's fade an entering entry is only STARTED, and a system dialog pauses it).
+     */
+    isFront: (entryId: String) -> Boolean = { false },
     /** (AA5) Opens the comparison of the pairing this phone holds (Devices & agents). */
     onOpenPairing: () -> Unit = {},
     /** **Share for a while…** on a location request: the connection's share sheet with the request's id (connection, request). */
@@ -237,6 +254,7 @@ fun NavGraphBuilder.approvalsDestination(
             shownWhile(state, settled),
             guarded({ settled }, DecisionActions(
                 onBack = { onLeaveDetail(entry.id) },
+                onCloseRevealing = { closeRevealing(isFront(entry.id)) { onLeaveDetail(entry.id) } },
                 onPassword = vm::setPassword,
                 onApprove = { vm.approve(shown) },
                 onDeny = { vm.deny(shown) },
@@ -583,6 +601,13 @@ data class DecisionActions(
     val onRetryDocument: () -> Unit = {},
     /** The whole of the document of that hash, in that showing, has (true) or has not (false) been on screen. */
     val onDocumentSeen: (String, Int, Boolean) -> Unit = { _, _, _ -> },
+    /**
+     * Closes the screen so that a request it reveals settles a second first (owner a, GC #21755, 2): the screen's own close when
+     * its answer landed, and the in-place Close / Back primary of the withdrawn and gone screens, which sits where Approve was
+     * (the lead's ruling, under owner a #21755). The destination gives it, revealing only while its entry is the one in front;
+     * null: Back. The system Back gesture stays [onBack], live.
+     */
+    val onCloseRevealing: (() -> Unit)? = null,
 )
 
 /** One approval: what is asked and by whom, then approve or deny (the password when it is a critical action). */
@@ -590,14 +615,10 @@ data class DecisionActions(
 @Suppress("CyclomaticComplexMethod", "ReturnCount")
 fun ApprovalDetailScreen(state: ApprovalDetailUiState, actions: DecisionActions, modifier: Modifier = Modifier) {
     HoldsInput(state.holdsCheck)
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(state.done) {
-        if (state.done) {
-            // (owner a, GC #21755, 2) The screen closes itself: a request screen it reveals settles a second first. Only one in
-            // front reveals anything (onBack leaves only the entry in front).
-            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) ApprovalsDeciding.revealing()
-            actions.onBack()
-        }
+        // (owner a, GC #21755, 2) The screen closes itself: a request screen it reveals settles a second first (only while this
+        // entry is the one in front: the destination's onCloseRevealing).
+        if (state.done) (actions.onCloseRevealing ?: actions.onBack)()
     }
     // A restored entry already done (its result read and left before): nothing is drawn while it closes, so the result is not
     // shown again for the length of the transition (R33). One that becomes done here keeps its screen while it closes.
@@ -697,7 +718,7 @@ private fun WithdrawnScreen(a: Approval, state: ApprovalDetailUiState, actions: 
         title = titleOf(a),
         body = null,
         primaryLabel = stringResource(R.string.approvals_withdrawn_close),
-        onPrimary = actions.onBack,
+        onPrimary = actions.onCloseRevealing ?: actions.onBack, // where Approve was: it reveals as a self-close does
         onBack = actions.onBack,
         modifier = modifier.testTag("approval_detail"),
     ) {
@@ -724,7 +745,7 @@ private fun GoneScreen(a: Approval?, state: ApprovalDetailUiState, actions: Deci
         title = stringResource(if (a is Approval.Authentication) R.string.approvals_gone_authn else R.string.approvals_gone_title),
         body = if (a is Approval.Authentication) null else stringResource(R.string.approvals_gone_body),
         primaryLabel = stringResource(R.string.approvals_back),
-        onPrimary = actions.onBack,
+        onPrimary = actions.onCloseRevealing ?: actions.onBack, // where Approve was: it reveals as a self-close does
         onBack = actions.onBack,
         modifier = modifier,
     ) {
@@ -1481,12 +1502,18 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
     var epochAtOpen by androidx.compose.runtime.saveable.rememberSaveable {
         androidx.compose.runtime.mutableLongStateOf(ApprovalsDeciding.coverEpoch.value)
     }
-    val armed = swapped || epoch != epochAtOpen
     val settled = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val state = lifecycle.currentStateAsState()
     // A call screen drawn over the shell hides the request too: its second does not run under the call.
     val overlay by ApprovalsDeciding.overlayCovers.collectAsState()
+    // (#488 pair, item 2) A call's screen or "This phone can't use your vault" over the screen arms it from the frame it comes
+    // up: the epoch's bump (CoverChangeEffect) comes a frame after it goes, and Enter or TalkBack can act in that frame. Kept until
+    // the screen's own second has passed (as the epoch); saved, as the epoch is.
+    val coverNow = overlay || com.vettid.core.ui.components.LocalCallScreenShown.current
+    var coveredSince by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.SideEffect { if (coverNow) coveredSince = true }
+    val armed = swapped || epoch != epochAtOpen || coveredSince || coverNow
     val inFront = !overlay && state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
@@ -1501,6 +1528,7 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
             if (ApprovalsDeciding.coverEpoch.value != at) return@LaunchedEffect
             settled.value = true
             epochAtOpen = at
+            coveredSince = false
         }
     }
     // Settled only while in front: leaving the front takes the decisions away at once, before the effect has run again.
