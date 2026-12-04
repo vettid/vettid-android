@@ -41,6 +41,7 @@ class FinishMoveCoverTest {
     private var gate by mutableStateOf(OwnerCheckGateState())
     private var shellUp by mutableStateOf(true)
     private var shown by mutableStateOf(true)
+    private var onList by mutableStateOf(false)
 
     private fun due(overdue: Boolean) {
         gate = OwnerCheckGateState(gated = true, overdue = overdue, deadline = java.time.Instant.EPOCH)
@@ -61,7 +62,7 @@ class FinishMoveCoverTest {
             shellCover.shellIn()
             onDispose { shellCover.shellOut() }
         }
-        val cover = rememberOwnerCheckMode(gate, onList = false, guard = shellCover.guard, asked = null)
+        val cover = rememberOwnerCheckMode(gate, onList = onList, guard = shellCover.guard, asked = null)
         if (cover.mode == OwnerCheckMode.GATED) Text("check", Modifier.testTag("check"))
     }
 
@@ -132,6 +133,34 @@ class FinishMoveCoverTest {
         rule.runOnIdle { vm.setPin("975310") }
         rule.waitForIdle()
         assertEquals("975310", vm.uiState.value.pin)
+    }
+
+    /** (#492 pair) A closed dialog ("Later", a dismissal, a lock) takes its PIN with it: it never comes back prefilled. */
+    @Test
+    fun aClosedDialogTakesItsPin() {
+        rule.setContent { Root() }
+        rule.runOnIdle { vm.setPin("975310") }
+        rule.waitForIdle()
+        shown = false
+        rule.waitForIdle()
+        assertEquals("", vm.uiState.value.pin)
+        shown = true
+        rule.waitForIdle()
+        assertEquals("", vm.uiState.value.pin)
+    }
+
+    /** (#492 pair) On a list screen the check comes at once, a typed PIN in the dialog or not: it is blanked and the dialog goes. */
+    @Test
+    fun onAListTheCheckComesAtOnceAndBlanksThePin() {
+        onList = true
+        rule.setContent { Root() }
+        rule.runOnIdle { vm.setPin("975310") }
+        rule.waitForIdle()
+        due(overdue = false)
+        rule.waitForIdle()
+        rule.onNodeWithTag("check").assertExists()
+        pin().assertDoesNotExist()
+        assertEquals("", vm.uiState.value.pin)
     }
 
     /** A PIN left in the view model by "Later" (the dialog closed, no field to wipe it) is blanked as the check covers too. */

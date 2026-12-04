@@ -68,8 +68,11 @@ data class FinishMoveUiState(
      */
     val pinAllowed: Boolean get() = held == null && !busy && !done && !noUserGuid
 
-    /** (#19922, VAULT-MESSAGING §3.6.5) A typed PIN is input the daily check waits for. */
-    val holdsInput: Boolean get() = pin.isNotEmpty()
+    /**
+     * (#19922, VAULT-MESSAGING §3.6.5) A typed PIN is input the daily check waits for, and so is a finish running (its lock and
+     * unlock under way): a check that comes due then waits (to its bound) rather than hide the dialog mid-move.
+     */
+    val holdsInput: Boolean get() = pin.isNotEmpty() || busy
 
     override fun toString(): String =
         "FinishMoveUiState(busy=$busy, done=$done, failure=$failure, noUserGuid=$noUserGuid, held=$held)"

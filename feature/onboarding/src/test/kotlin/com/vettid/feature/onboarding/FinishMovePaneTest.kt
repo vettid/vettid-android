@@ -102,6 +102,7 @@ class FinishMovePaneTest {
         org.junit.Assert.assertEquals("", vm.uiState.value.pin)
         org.junit.Assert.assertEquals(FailureKind.NETWORK, vm.uiState.value.failure)
         org.junit.Assert.assertTrue(FinishMoveUiState(pin = "1").holdsInput)
+        org.junit.Assert.assertTrue("a finish running holds the check", FinishMoveUiState(busy = true).holdsInput)
         org.junit.Assert.assertFalse(FinishMoveUiState().holdsInput)
     }
 }

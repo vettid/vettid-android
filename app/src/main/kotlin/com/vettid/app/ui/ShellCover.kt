@@ -49,6 +49,9 @@ internal fun FinishMoveDialog(
 ) {
     val covered = shellCover.guard.covering
     LaunchedEffect(covered) { if (covered) vm.wipePin() }
+    // (#492 pair) Closed however it closes ("Later", a dismissal, the vault's lock, the app lock): the PIN goes with it, and the
+    // dialog never comes back prefilled. A finish running keeps the dialog shown, and holds its PIN in hand already.
+    LaunchedEffect(shown) { if (!shown) vm.wipePin() }
     if (!shown) return
     val busy = state.busy
     GuardedRootDialog(
