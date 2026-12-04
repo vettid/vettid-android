@@ -21,6 +21,8 @@ internal class TapWait {
     /** The shell took a run with no tap and no gate: it is live, and a tap that comes later waited for nothing. */
     fun seenLive() {
         live = true
+        // (#21958 2) A gate seen before is over: nothing waits behind it now.
+        waited = false
     }
 
     /**
@@ -71,6 +73,8 @@ internal suspend fun runTapEffect(
     wait: TapWait,
     resolve: suspend (String) -> FeedTarget?,
     consume: (NotificationOpenInbox.Open) -> Unit,
+    /** Whether the feed holds the item now: a tap whose item arrives only later waited for it (#472 recheck 4). */
+    hasItem: (String) -> Boolean = { true },
     go: (NotificationOpenInbox.Open, FeedTarget?, Boolean) -> Unit,
 ) {
     if (gated) {
@@ -81,6 +85,7 @@ internal suspend fun runTapEffect(
         wait.seenLive()
         return
     }
-    val waited = wait.take(t)
+    val late = t is NotificationOpenInbox.Open.Item && !hasItem(t.itemId)
+    val waited = wait.take(t) || late
     takeTap(t, resolve, consume = { consume(t) }) { target -> go(t, target, waited) }
 }

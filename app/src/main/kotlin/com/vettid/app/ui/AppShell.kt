@@ -91,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import com.vettid.feature.approvals.approvalsDestination
+import com.vettid.feature.approvals.isFrontEntry
 import com.vettid.feature.connections.connectionsDestination
 import com.vettid.feature.credential.credentialDestination
 import com.vettid.feature.devices.DeviceRoute
@@ -247,6 +248,8 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
+    // (#472 recheck 6, as the iPhone's #372) The release gate replaces the shell, and lifts: a request screen across it settles.
+    com.vettid.feature.approvals.CoverChangeEffect(gated)
     // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
     // taken up again when it lifts).
     LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }
@@ -279,6 +282,9 @@ fun AppShell(
     val open by shell.openApprovals.collectAsStateWithLifecycle()
     // Not under a call's screen either, which covers the shell. Remembered: the top bars recompose only when it changes.
     val callShown = LocalCallScreenShown.current
+    // (owner a, GC #21755, 1) A call's screen comes up over the shell, or closes: a request screen under it settles before its
+    // decisions go live, and one opened under it too.
+    com.vettid.feature.approvals.CoverChangeEffect(callShown)
     // Always the list, never the single request, even at 1 (6).
     val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }
     val indicator = remember(open, gate.gated, current, callShown) {
@@ -475,6 +481,7 @@ fun AppShell(
                                 navigate = navigate,
                                 onBack = back,
                                 onLeaveDetail = navController::leaveApprovalDetail,
+                                isFront = navController::isFrontEntry,
                                 onOpenPairing = { navigate(PairRoute(held = true)) },
                                 onShareLocation = { id, request ->
                                     navController.navigate(ConnectionDetailRoute(id, request)) { launchSingleTop = true }
@@ -623,6 +630,7 @@ fun AppShell(
         runTapEffect(
             tap, gated, tapWait,
             resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } },
+            hasItem = shell::hasItem,
             consume = { shell.tapTaken(it) },
         ) { t, target, waited ->
             when (t) {
@@ -787,13 +795,13 @@ internal class ApprovalOpener(
     fun resume() {
         val key = pending.value ?: return
         val front = nav.approvalEntryInFront()
-        // A waiting tap that replaces another request's screen: its hold may have ended during the recreation (holds are memory),
-        // so it is a swap under the member's finger all the same, gated or not (GC #20745).
-        val swaps = front != null && front.key != key
         when {
             // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
-            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = swaps)
-            stillOpen(key) -> open(key, swapped = swaps)
+            // The same request in front: kept as it is (its typed password and choices stay), settling or not.
+            front != null && front.key == key && !gated() -> pending.value = null
+            // (#472 recheck 3) A pending request has waited by definition (a held screen, the gate, the lock): it settles.
+            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = true)
+            stillOpen(key) -> open(key, swapped = true)
             else -> openList()
         }
     }
