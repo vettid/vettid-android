@@ -759,28 +759,33 @@ class TransferInViewModel @Inject constructor(
                 return@launch
             }
             state.update { it.copy(abandoning = false, confirmCancel = false) }
-            when {
-                // (#491 pair, M1) Neither read could say, or the drop was not saved: the cancel may not have taken. The comparison
-                // screen says so, whatever step this was on, with no code and no countdown (the waiter and its ticker are
-                // gone); Cancel tries again.
-                readFailed -> state.update {
-                    it.copy(
-                        step = TransferInStep.COMPARE, busy = false, cancelNotice = notice ?: CancelNotice.NOT_REACHED,
-                        cancelUnknown = true, sas = null,
-                    )
-                }
-                !done || left != null -> {
-                    backToTheWaitingTransfer()
-                    // Said only where the move still waits (the comparison screen); a transfer that ended meanwhile says
-                    // nothing more.
-                    if (notice != null) state.update { if (it.step == TransferInStep.COMPARE) it.copy(cancelNotice = notice) else it }
-                }
-                next != null -> {
-                    state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
-                    begin(next)
-                }
-                else -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
+            settleCancel(readFailed = readFailed, done = done, stillWaiting = left != null, notice = notice, next = next)
+        }
+    }
+
+    /** Where a confirmed cancel leaves the screen, once the abandon and its read-back have answered. */
+    private suspend fun settleCancel(readFailed: Boolean, done: Boolean, stillWaiting: Boolean, notice: CancelNotice?, next: String?) {
+        when {
+            // (#491 pair, M1) Neither read could say, or the drop was not saved: the cancel may not have taken. The comparison
+            // screen says so, whatever step this was on, with no code and no countdown (the waiter and its ticker are
+            // gone); Cancel tries again.
+            readFailed -> state.update {
+                it.copy(
+                    step = TransferInStep.COMPARE, busy = false, cancelNotice = notice ?: CancelNotice.NOT_REACHED,
+                    cancelUnknown = true, sas = null,
+                )
             }
+            !done || stillWaiting -> {
+                backToTheWaitingTransfer()
+                // Said only where the move still waits (the comparison screen); a transfer that ended meanwhile says
+                // nothing more.
+                if (notice != null) state.update { if (it.step == TransferInStep.COMPARE) it.copy(cancelNotice = notice) else it }
+            }
+            next != null -> {
+                state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
+                begin(next)
+            }
+            else -> state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null) }
         }
     }
 

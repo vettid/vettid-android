@@ -129,7 +129,9 @@ class TransferInWhileWaitingTest : TransferInWaitingFixture() {
         vm.confirmCancel()
         advanceTimeBy(100)
         assertFalse("transferIn" in vault.calls)
-        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        // (#491 pair, M2) Never read as cancelled: the file still holds the transfer, so whether the cancel took is not known.
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
     }
 
     @Test
