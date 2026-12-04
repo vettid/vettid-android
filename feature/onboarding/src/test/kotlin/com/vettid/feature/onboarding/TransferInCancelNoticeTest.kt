@@ -291,13 +291,14 @@ class TransferInCancelNoticeTest : TransferInWaitingFixture() {
             val s = vm.uiState.value
             assertEquals(CancelNotice.STOPPED, s.cancelNotice)
             assertTrue(s.cancelUnknown && s.cancelStopped)
+            val abandons = vault.calls.count { it == "abandonTransferIn" }
             if (byBack) assertTrue(vm.back()) else vm.leaveStopped()
             advanceTimeBy(100)
             val after = vm.uiState.value
             assertEquals(TransferInStep.INTRO, after.step)
             assertEquals(null, after.cancelNotice)
             assertEquals(false, after.cancelStopped)
-            assertFalse("no cancel claimed: nothing was abandoned again", vault.calls.count { it == "abandonTransferIn" } > 1)
+            assertEquals("leaving abandons nothing more", abandons, vault.calls.count { it == "abandonTransferIn" })
         }
     }
 
