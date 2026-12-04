@@ -31,11 +31,11 @@ android {
     }
 }
 
-// (GC #20071) InputGuardHooksTest reads every build file: a change to one runs it again.
+// (GC #20071, #22482) InputGuardHooksTest reads every build file and every module's sources: a change to one runs it again.
 tasks.withType<Test>().configureEach {
     inputs.files(
         rootProject.fileTree(rootProject.projectDir) {
-            include("**/*.gradle.kts")
+            include("**/*.gradle.kts", "**/src/**/*.kt", "**/src/**/*.java")
             exclude("**/build/**", "**/.gradle/**")
         },
     ).withPropertyName("buildFiles").withPathSensitivity(PathSensitivity.RELATIVE)
