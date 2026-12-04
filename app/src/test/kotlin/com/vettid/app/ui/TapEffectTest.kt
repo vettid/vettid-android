@@ -52,6 +52,42 @@ class TapEffectTest {
         assertEquals(listOf("resolve i-1", "consume", "go waited=true"), log)
     }
 
+    private suspend fun runWith(tap: NotificationOpenInbox.Open?, wait: TapWait, present: Boolean) = runTapEffect(
+        tap, false, wait,
+        resolve = { id -> log += "resolve $id"; null },
+        consume = { log += "consume" },
+        hasItem = { present },
+    ) { _, _, waited -> log += "go waited=$waited" }
+
+    /** (#472 recheck 4) A tap whose item is not in the feed yet waits for it: it opens settling, even after a live run. */
+    @Test
+    fun aTapWhoseItemArrivesLateWaited() = runTest {
+        val wait = TapWait()
+        runWith(null, wait, present = true)
+        runWith(item, wait, present = false)
+        assertEquals(listOf("resolve i-1", "consume", "go waited=true"), log)
+    }
+
+    /** Its live counterpart: the item is already there, so the tap waited for nothing. */
+    @Test
+    fun aTapWhoseItemIsThereIsLive() = runTest {
+        val wait = TapWait()
+        runWith(null, wait, present = true)
+        runWith(item, wait, present = true)
+        assertEquals(listOf("resolve i-1", "consume", "go waited=false"), log)
+    }
+
+    /** (#21958 2) A gate seen behind a tap that went elsewhere: a live run after it clears the mark, so a later tap is live. */
+    @Test
+    fun aLiveRunClearsAStaleGateMark() = runTest {
+        val wait = TapWait()
+        run(null, gated = false, wait)
+        run(item, gated = true, wait) // marked, then the tap is taken elsewhere
+        run(null, gated = false, wait)
+        run(NotificationOpenInbox.Open.Item("i-2"), gated = false, wait)
+        assertEquals(listOf("resolve i-2", "consume", "go waited=false"), log)
+    }
+
     /** The tap is consumed only once its target is resolved: a slow feed keeps it waiting, never lost. */
     @Test
     fun theTapIsConsumedOnlyAfterItsTarget() = runTest {
