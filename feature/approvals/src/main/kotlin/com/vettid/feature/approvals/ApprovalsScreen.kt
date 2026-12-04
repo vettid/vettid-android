@@ -1507,13 +1507,13 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
     val state = lifecycle.currentStateAsState()
     // A call screen drawn over the shell hides the request too: its second does not run under the call.
     val overlay by ApprovalsDeciding.overlayCovers.collectAsState()
-    // (#488 pair, item 2) A call's screen or "This phone can't use your vault" over the screen arms it from the frame it comes
-    // up: the epoch's bump (CoverChangeEffect) comes a frame after it goes, and Enter or TalkBack can act in that frame. Kept until
-    // the screen's own second has passed (as the epoch); saved, as the epoch is.
+    // (#488 pair, item 2) A call's screen or "This phone can't use your vault" over the screen arms it (it is not in front while
+    // either is up): the epoch's bump (CoverChangeEffect) comes a frame after it goes, and Enter or TalkBack can act in that frame.
+    // Kept until the screen's own second has passed (as the epoch); saved, as the epoch is.
     val coverNow = overlay || com.vettid.core.ui.components.LocalCallScreenShown.current
     var coveredSince by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
     androidx.compose.runtime.SideEffect { if (coverNow) coveredSince = true }
-    val armed = swapped || epoch != epochAtOpen || coveredSince || coverNow
+    val armed = swapped || epoch != epochAtOpen || coveredSince
     val inFront = !overlay && state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
