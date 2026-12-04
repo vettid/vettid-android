@@ -1,5 +1,6 @@
 package com.vettid.feature.approvals
 
+import com.vettid.core.data.social.AnswerOutcome
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -357,8 +358,11 @@ fun ApprovalsScreen(
                 }
                 items(state.entries, key = { it.key }) { e ->
                     when (e) {
-                        is ApprovalEntry.One -> ApprovalRow(e.approval, onOpen, items = state.items, itemsLoaded = state.itemsLoaded)
-                        is ApprovalEntry.Batch -> BatchRow(e, e.key in expanded, onOpen) {
+                        is ApprovalEntry.One -> ApprovalRow(
+                            e.approval, onOpen, items = state.items, itemsLoaded = state.itemsLoaded,
+                            outcome = state.outcomes[e.approval.key],
+                        )
+                        is ApprovalEntry.Batch -> BatchRow(e, e.key in expanded, onOpen, state.outcomes) {
                             expanded = if (e.key in expanded) expanded - e.key else expanded + e.key
                         }
                     }
@@ -401,8 +405,14 @@ private fun ApprovalRow(
     modifier: Modifier = Modifier,
     items: List<com.vettid.core.data.items.ItemSummary> = emptyList(),
     itemsLoaded: Boolean = true,
+    /** (GC #20099) What its last answer came to, said under the row; null: nothing to say. */
+    outcome: AnswerOutcome? = null,
 ) {
     val who = whoOf(a)
+    // (0.1.145) A desktop's block or removal of a service: the label beside the service's name, not the desktop's.
+    val service = (a as? Approval.DeviceRequest)
+        ?.takeIf { it.heldService && it.held is com.vettid.core.data.social.HeldRequest.DesktopConnection }
+        ?.heldConnection?.let { name -> name to (a as Approval.DeviceRequest).heldConnectedOn }
     VettIdListRow(
         title = titleOf(a, items, itemsLoaded),
         supporting = if (a is Approval.DeviceRequest) {
@@ -415,16 +425,45 @@ private fun ApprovalRow(
         emphasized = a.needsDecision,
         onClick = { onOpen(a.key) },
         modifier = modifier.testTag("approval_${a.key}"),
-        // (0.1.145) A desktop's block or removal of a service: the label beside the service's name, not the desktop's.
-        below = (a as? Approval.DeviceRequest)
-            ?.takeIf { it.heldService && it.held is com.vettid.core.data.social.HeldRequest.DesktopConnection }
-            ?.let { d -> d.heldConnection?.let { name -> { DesktopServiceLine(name, d.heldConnectedOn) } } },
+        below = if (service == null && outcome == null) {
+            null
+        } else {
+            {
+                Column {
+                    service?.let { (name, on) -> DesktopServiceLine(name, on) }
+                    outcome?.let { AnswerOutcomeLine(it, Modifier.testTag("approval_outcome_${a.key}")) }
+                }
+            }
+        },
+    )
+}
+
+/** (GC #20099, owner-approved texts #22416) What a request's last answer came to, under its row. */
+@Composable
+internal fun AnswerOutcomeLine(outcome: AnswerOutcome, modifier: Modifier = Modifier) {
+    Text(
+        stringResource(
+            when (outcome) {
+                AnswerOutcome.NOT_SENT -> R.string.approvals_row_not_sent
+                AnswerOutcome.NOT_ACCEPTED -> R.string.approvals_row_not_accepted
+                AnswerOutcome.ASKED_AGAIN -> R.string.approvals_row_asked_again
+            },
+        ),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error.takeIf { outcome != AnswerOutcome.ASKED_AGAIN } ?: MaterialTheme.colorScheme.primary,
+        modifier = modifier,
     )
 }
 
 /** One entry for a batch of a connection's asks (§10.4.1): "Dr Lee asks for 3 things", listing them when opened. */
 @Composable
-private fun BatchRow(b: ApprovalEntry.Batch, open: Boolean, onOpen: (String) -> Unit, onToggle: () -> Unit) {
+private fun BatchRow(
+    b: ApprovalEntry.Batch,
+    open: Boolean,
+    onOpen: (String) -> Unit,
+    outcomes: Map<String, AnswerOutcome> = emptyMap(),
+    onToggle: () -> Unit,
+) {
     val who = AccountNames.isolateOrNull(b.connectionName) ?: stringResource(R.string.approvals_a_connection)
     Column(Modifier.testTag("approval_${b.key}")) {
         VettIdListRow(
@@ -443,7 +482,7 @@ private fun BatchRow(b: ApprovalEntry.Batch, open: Boolean, onOpen: (String) -> 
                 .testTag("approval_batch_toggle_${b.key}"),
         ) { Text(stringResource(if (open) R.string.approvals_batch_hide else R.string.approvals_batch_show)) }
         if (open) {
-            b.asks.forEach { a -> ApprovalRow(a, onOpen, Modifier.padding(start = Spacing.xl)) }
+            b.asks.forEach { a -> ApprovalRow(a, onOpen, Modifier.padding(start = Spacing.xl), outcome = outcomes[a.key]) }
         }
     }
 }

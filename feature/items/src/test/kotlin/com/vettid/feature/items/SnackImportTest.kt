@@ -414,7 +414,7 @@ class SnackImportTest {
         vm.add()
         advanceUntilIdle()
         assertNull(given!!.drafts())
-        assertEquals(SnackStep.Done(1), vm.step.value)
+        assertEquals(SnackStep.Done(1, incomplete = true), vm.step.value)
     }
 
     /** A non-vault error on the first create: nothing was added, so it reads as the code spent, never "Added 0 items.". */
@@ -548,7 +548,7 @@ class SnackImportTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertNull(given!!.drafts())
-        assertEquals(SnackStep.Done(1, FailureKind.NETWORK), vm.step.value)
+        assertEquals(SnackStep.Done(1, FailureKind.NETWORK, incomplete = true), vm.step.value)
     }
 
     /** Leaving a preview shown after a failure keeps the failure's reason. */
@@ -568,7 +568,7 @@ class SnackImportTest {
         vm.add()
         advanceUntilIdle()
         vm.shown(false)
-        assertEquals(SnackStep.Done(1, FailureKind.NETWORK), vm.step.value)
+        assertEquals(SnackStep.Done(1, FailureKind.NETWORK, incomplete = true), vm.step.value)
     }
 
     @Test
@@ -641,7 +641,7 @@ class SnackImportTest {
         vm.add()
         advanceUntilIdle()
         vm.covered()
-        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), vm.step.value)
+        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED, incomplete = true), vm.step.value)
     }
 
     @Test
@@ -667,7 +667,45 @@ class SnackImportTest {
         assertNull(given!!.drafts())
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED), vm.step.value)
+        assertEquals(SnackStep.Done(1, FailureKind.OWNER_CHECK_REQUIRED, incomplete = true), vm.step.value)
+    }
+
+    /** A cover during Adding, then the create's answer is lost: nothing left to retry, so the add ended incomplete. */
+    @Test
+    fun aCoverThenALostAnswerEndsIncomplete() = runTest(main.dispatcher) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : com.vettid.core.data.items.ItemsRepository by items {
+            var n = 0
+            override suspend fun create(draft: com.vettid.core.data.items.ItemDraft): String {
+                if (n++ == 1) {
+                    gate.await()
+                    throw VaultFailure(FailureKind.NO_RESPONSE, "no_response")
+                }
+                return this@SnackImportTest.items.create(draft)
+            }
+        }
+        val vm = SnackImportViewModel(slow, claims, inbox)
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        vm.covered()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SnackStep.Done(1, FailureKind.NO_RESPONSE, incomplete = true), vm.step.value)
+    }
+
+    /** A complete add is not incomplete. */
+    @Test
+    fun aCompleteAddIsNotIncomplete() = runTest(main.dispatcher) {
+        val vm = vm()
+        vm.scanned("vettid://add-items#c1.k1")
+        vm.getItems()
+        advanceUntilIdle()
+        vm.add()
+        advanceUntilIdle()
+        assertEquals(false, (vm.step.value as SnackStep.Done).incomplete)
     }
 
     @Test
