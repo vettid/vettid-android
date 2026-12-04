@@ -248,4 +248,7 @@ enum class AgentWay { RUN, PROXY }
 const val CONFIRMATION_MS = 1_000L
 
 /** Whether a critical use's result [status] is a plain success that leaves by itself (a failure stays until read). */
+/** The result when the vault's answer carried no status: said as such, never as done, and it does not leave by itself. */
+const val CRITICAL_NO_STATUS = "no_status"
+
 fun criticalLeavesByItself(status: String): Boolean = status == "ok"

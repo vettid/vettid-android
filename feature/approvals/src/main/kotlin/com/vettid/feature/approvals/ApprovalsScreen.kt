@@ -72,7 +72,6 @@ import com.vettid.core.ui.components.ServiceRequestLine
 import com.vettid.core.ui.components.ShellChrome
 import com.vettid.core.ui.components.TopLevelScaffold
 import com.vettid.core.ui.components.VettIdListRow
-import com.vettid.core.ui.components.announced
 import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.format.failureText
 import com.vettid.core.ui.theme.Spacing
@@ -908,13 +907,14 @@ internal fun failureText(
 
 /** What a critical-item use came to (§10.13 `status`), shown before the screen closes. */
 @Composable
-private fun CriticalResult(status: String, a: Approval, onFinish: () -> Unit, modifier: Modifier) {
+internal fun CriticalResult(status: String, a: Approval, onFinish: () -> Unit, modifier: Modifier) {
     FinishWhenLeft(onFinish)
     LeaveAfterConfirmation(criticalLeavesByItself(status), onFinish)
     val who = themOf(a.connectionName)
     FormScaffold(
         title = stringResource(if (status == "ok") R.string.approvals_critical_done_title else R.string.approvals_critical_failed_title),
         body = when (status) {
+            CRITICAL_NO_STATUS -> stringResource(R.string.approvals_held_no_result)
             "ok" -> stringResource(R.string.approvals_critical_done_body, who)
             "unsuitable" -> stringResource(R.string.approvals_critical_unsuitable)
             else -> stringResource(R.string.approvals_critical_unavailable)
@@ -922,7 +922,7 @@ private fun CriticalResult(status: String, a: Approval, onFinish: () -> Unit, mo
         primaryLabel = stringResource(R.string.approvals_back),
         onPrimary = onFinish,
         onBack = onFinish,
-        modifier = modifier.testTag("critical_result").announced(),
+        modifier = modifier.testTag("critical_result"),
     ) {}
 }
 
