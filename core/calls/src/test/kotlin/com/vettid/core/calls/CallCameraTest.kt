@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class CallCameraTest {
     private val log = Collections.synchronizedList(mutableListOf<String>())
+
+    /** What reached a source: a capturer's frame ("c1") or a black frame ("black1", of source 1). */
+    private val frames = Collections.synchronizedList(mutableListOf<String>())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "test-worker") }
     private val ops = CameraOps()
     private val ticker = FakeTicker()
@@ -249,6 +252,93 @@ class CallCameraTest {
         )
     }
 
+    // --- the camera's frames stop at once ---
+
+    /**
+     * Every way the camera is stopped, with its capture still running on the camera's thread (its stop stuck behind it):
+     * from that moment none of its frames reach the source, and the black frames that take their place still do.
+     */
+    @Test
+    fun theCamerasFramesStopTheMomentItsStopIsDecided() {
+        // The ways that keep the call's video going (black frames in the camera's place), and those that end it.
+        val blackAfter = setOf("Camera off", "the camera failing", "a switch error after Camera off and on")
+        val ways = listOf<Pair<String, CallCameraTest.() -> Unit>>(
+            "Camera off" to { onWorker { camera.setWanted(false, active = true) } },
+            "video stopped" to { onWorker { camera.stop() } },
+            "a new track" to { onWorker { camera.track(true) } },
+            "the camera failing" to {
+                stack.capturers[0].stopped()
+                flushWorker()
+            },
+            "a switch error after Camera off and on" to {
+                onWorker { camera.switch {} }
+                settleUntil { stack.capturers[0].switchError != null }
+                onWorker { camera.setWanted(false, active = true) }
+                onWorker { camera.setWanted(true, active = true) }
+                stack.noCamera = true // the fresh camera can't be had: off, black frames
+                stack.capturers[0].switchError!!.invoke("failed")
+                flushWorker()
+            },
+            "the call's end" to { onWorker { camera.close(waitMs = 50) } },
+        )
+        for ((name, way) in ways) {
+            val t = CallCameraTest()
+            try {
+                t.capturing()
+                val cam = t.stack.capturers[0]
+                cam.frame()
+                assertEquals("$name: capturing", listOf("c1"), t.frames)
+                cam.stopGate = t.stopGate
+                way(t)
+                cam.frame() // the camera's thread is still in its capture: the stop is stuck behind it
+                assertEquals("$name: no frame of the stopped camera", listOf("c1"), t.frames.filter { it.startsWith("c") })
+                if (name in blackAfter) {
+                    t.ticker.tick()
+                    t.flushWorker()
+                    assertTrue("$name: the black frames still go: ${t.frames}", t.frames.any { it.startsWith("black") })
+                }
+            } finally {
+                t.tearDown()
+            }
+        }
+    }
+
+    /** Camera off, then on: the camera's frames go again once its start is decided. */
+    @Test
+    fun cameraOnLetsItsFramesThroughAgain() {
+        capturing()
+        val cam = stack.capturers[0]
+        onWorker { camera.setWanted(false, active = true) }
+        cam.frame()
+        onWorker { camera.setWanted(true, active = true) }
+        settle()
+        cam.frame()
+        assertEquals(listOf("c1"), frames)
+    }
+
+    /**
+     * A switch error that restarts the camera (Camera off and on while it ran) and finds no camera to open: the start
+     * Camera on queued, still waiting behind the camera's thread, never runs on the camera let go.
+     */
+    @Test
+    fun aRestartThatFindsNoCameraOvertakesTheStartStillQueued() {
+        capturing()
+        val cam = stack.capturers[0]
+        onWorker { camera.switch {} }
+        settleUntil { cam.switchError != null }
+        val hold = holdTheCameraThread()
+        onWorker { camera.setWanted(false, active = true) }
+        onWorker { camera.setWanted(true, active = true) }
+        stack.noCamera = true
+        cam.switchError!!.invoke("failed")
+        flushWorker()
+        assertEquals("the camera failing, told", 1, failures.get())
+        hold.countDown()
+        settle()
+        assertEquals("the queued start never ran: $log", 1, log.count { it == "start c1" })
+        assertTrue(ticker.blackRunning)
+    }
+
     // --- helpers ---
 
     /** A camera track with the camera on and its capture started. */
@@ -301,8 +391,19 @@ class CallCameraTest {
 
         @Volatile var switchError: ((String?) -> Unit)? = null
 
+        @Volatile private var passing = false
+
+        /** One frame from the camera, as the stack's camera thread delivers it: into the source only while let through. */
+        fun frame() {
+            if (passing) frames += name
+        }
+
         override fun initialize() {
             log += "initialize $name"
+        }
+
+        override fun frames(open: Boolean) {
+            passing = open
         }
 
         override fun startCapture(width: Int, height: Int, fps: Int) {
@@ -328,13 +429,18 @@ class CallCameraTest {
 
     private inner class FakeStack : CameraStack<FakeTrack> {
         val capturers = Collections.synchronizedList(mutableListOf<FakeCapturer>())
+
+        /** No camera can be opened (it was taken, or went). */
+        @Volatile var noCamera = false
         private var sources = 0
         private var tracks = 0
 
         override fun createSource(): CameraSource {
             val id = ++sources
             return object : CameraSource {
-                override fun feedBlack() = Unit
+                override fun feedBlack() {
+                    frames += "black$id"
+                }
 
                 override fun dispose() {
                     log += "source$id disposed"
@@ -348,7 +454,8 @@ class CallCameraTest {
 
         override fun otherCamera(front: Boolean) = "the other camera"
 
-        override fun open(front: Boolean, source: CameraSource, onStopped: () -> Unit): OpenedCamera {
+        override fun open(front: Boolean, source: CameraSource, onStopped: () -> Unit): OpenedCamera? {
+            if (noCamera) return null
             val c = FakeCapturer("c${capturers.size + 1}")
             c.stopped = onStopped
             capturers += c
@@ -370,15 +477,18 @@ class CallCameraTest {
 
     /** Ticks only when told: the black frames' state, and the deadlines with their delays. */
     private class FakeTicker : CameraTicker {
-        private val running = Collections.synchronizedSet(mutableSetOf<Int>())
+        private val running = Collections.synchronizedMap(mutableMapOf<Int, () -> Unit>())
         private var next = 0
         val once = Collections.synchronizedList(mutableListOf<Pair<Long, () -> Unit>>())
 
         val blackRunning: Boolean get() = running.isNotEmpty()
 
+        /** One tick of every black frames' timer still running. */
+        fun tick() = synchronized(running) { running.values.toList() }.forEach { it() }
+
         override fun every(periodMs: Long, task: () -> Unit): () -> Unit {
             val id = ++next
-            running += id
+            running[id] = task
             return { running -= id }
         }
 

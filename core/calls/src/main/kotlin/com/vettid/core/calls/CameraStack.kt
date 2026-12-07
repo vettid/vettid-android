@@ -53,6 +53,13 @@ internal interface CameraTrack {
 internal interface CameraCapturer {
     fun initialize()
 
+    /**
+     * Whether the camera's frames reach the source: shut until opened, and shut at once from any thread, whatever the
+     * camera's thread is doing (a start already running there, a stop queued behind it). The source's own frames
+     * ([CameraSource.feedBlack]) never go through it.
+     */
+    fun frames(open: Boolean)
+
     fun startCapture(width: Int, height: Int, fps: Int)
 
     fun stopCapture()
