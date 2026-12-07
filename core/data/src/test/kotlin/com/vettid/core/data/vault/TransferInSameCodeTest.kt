@@ -116,4 +116,15 @@ class TransferInSameCodeTest {
             assertFalse("$sig: no expiry refusal", b.any { it.contains("parseTransfer") })
         }
     }
+
+    /**
+     * (#491 last look, the lead's ruling) A stopped transfer device's session ends without a forget, as the app's own stop
+     * does: the file, the transfer it holds included, stays for the next start or code; only a stopped device.
+     */
+    @Test
+    fun aStoppedTransferSessionEndsWithoutAForget() {
+        val b = body("override suspend fun endStoppedTransferSession() {")
+        assertTrue(b.any { it == "if (session?.device?.stopped == true) dropSession(forget = false)" })
+        assertFalse(b.any { "forget = true" in it || "forgetIfTransferOpen" in it })
+    }
 }

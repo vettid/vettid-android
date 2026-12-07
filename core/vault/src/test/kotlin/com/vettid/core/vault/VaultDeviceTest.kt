@@ -1700,6 +1700,9 @@ class VaultDeviceTest {
             fun obj(s: String) = kotlinx.serialization.json.Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
             assertEquals(obj("""{"role":"desktop"}"""), body("device.pair.create") { api.devicePairCreate("desktop") })
             assertEquals(obj("""{"role":"agent"}"""), body("device.pair.create") { api.devicePairCreate("agent") })
+            // (0.94.0 §6.7.2) The short code: form "code"; without it no form (the vault's "link").
+            assertEquals(obj("""{"role":"agent","form":"code"}"""), body("device.pair.create") { api.devicePairCreate("agent", code = true) })
+            assertEquals(obj("""{"role":"desktop","form":"code"}"""), body("device.pair.create") { api.devicePairCreate("desktop", code = true) })
             assertEquals(
                 obj("""{"pairing_id":"p1","session_seconds":3600}"""),
                 body("device.pair.approve") { api.devicePairApprove("p1", 3600) },

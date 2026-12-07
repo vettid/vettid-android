@@ -5,6 +5,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -45,9 +46,10 @@ class InputGuard {
     /**
      * (#17918) True from the check's wipe until it lets go ([cover], [uncover]). A secret field that registers meanwhile is
      * blanked at once: on a new composition (a state restore) a dialog's field may register only after the wipe that
-     * latched the check, and would otherwise keep what was typed under it.
+     * latched the check, and would otherwise keep what was typed under it. (#19922) State, so a window drawn outside the shell
+     * ([GuardedRootDialog]) goes in the same frame as the check latches.
      */
-    var covering: Boolean = false
+    var covering: Boolean by mutableStateOf(false)
         private set
 
     internal fun addWiper(w: () -> Unit) {

@@ -1107,6 +1107,7 @@ class VaultManager(
         },
         onPaired = { devices.refreshQuietly() },
         onCompareLeft = { social.closePairing(it) },
+        builtInRelay = { env.endpoints.relayUrl },
     )
 
     /**
@@ -5283,6 +5284,12 @@ class VaultManager(
         s.device.finishTransferIn()
         // FINISHING is the caller's to publish, with the mark it took before its own vault calls (an unlock's end, a
         // refresh, the wait for the transfer): one taken here would be after them, and miss a lock during them.
+    }
+
+    override val transferDeviceStopped: Boolean get() = session?.device?.stopped == true
+
+    override suspend fun endStoppedTransferSession() {
+        if (session?.device?.stopped == true) dropSession(forget = false)
     }
 
     override suspend fun abandonTransferIn() = guard {

@@ -45,8 +45,12 @@ internal class FakeEngine : SendEngine {
 
     override suspend fun feeEstimates(walletId: String) = estimates
 
+    /** When set, [prepare] waits here before it answers (a review being prepared). */
+    var prepareGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun prepare(walletId: String, request: SendRequest): SendPrepared {
         requests += request
+        prepareGate?.await()
         prepareFailure?.let { throw it }
         return prepared
     }

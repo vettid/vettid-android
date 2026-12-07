@@ -180,6 +180,36 @@ class LocationRequestTest {
         assertEquals(listOf("location:r1"), social.approvals.value.map { it.key })
     }
 
+    /** (GC #20099) Share once's answer is noted for the list's row: nothing sent, the vault's refusal, or a success. */
+    @Test
+    fun shareOnceNotesWhatItCameTo() = runTest {
+        val m = vm(ask())
+        runCurrent()
+        location.fail = VaultFailure(FailureKind.OTHER, SendIssue.NO_PERMISSION.code)
+        m.shareOnce()
+        runCurrent()
+        assertEquals(com.vettid.core.data.social.AnswerOutcome.NOT_SENT, social.answerOutcomes.value["location:r1"])
+        location.fail = VaultFailure(FailureKind.OWNER_CHECK_REQUIRED)
+        m.shareOnce()
+        runCurrent()
+        assertEquals(com.vettid.core.data.social.AnswerOutcome.NOT_ACCEPTED, social.answerOutcomes.value["location:r1"])
+        location.fail = null
+        m.shareOnce()
+        runCurrent()
+        assertEquals("location:r1" to null, social.notedAnswers.last())
+    }
+
+    /** (GC #20099) The phone's permission refused: nothing could be sent, as the row says. */
+    @Test
+    fun aRefusedPermissionIsNotedAsNotSent() = runTest {
+        val m = vm(ask())
+        runCurrent()
+        m.permissionAsked()
+        m.permissionAnswered(false)
+        runCurrent()
+        assertEquals(com.vettid.core.data.social.AnswerOutcome.NOT_SENT, social.answerOutcomes.value["location:r1"])
+    }
+
     @Test
     fun anotherFailureIsShownAndKeepsTheRequest() = runTest {
         val m = vm(ask())

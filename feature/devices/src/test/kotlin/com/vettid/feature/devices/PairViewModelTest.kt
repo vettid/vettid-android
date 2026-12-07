@@ -104,6 +104,18 @@ class PairViewModelTest {
     }
 
     @Test
+    fun showALinkInsteadAsksForTheLinkAndClearsCopied() = runTest {
+        val vm = vm()
+        advanceUntilIdle()
+        vm.copied()
+        pairing.calls.clear()
+        vm.showLink()
+        advanceUntilIdle()
+        assertEquals(listOf("link"), pairing.calls)
+        assertFalse(vm.uiState.value.copied)
+    }
+
+    @Test
     fun aNewCodeAfterExpiryStartsAgain() = runTest {
         val vm = vm()
         pairing.state.value = PairingState(PairingStage.CodeExpired("p1", exp))

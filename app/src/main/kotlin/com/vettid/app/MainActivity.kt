@@ -79,6 +79,9 @@ class MainActivity : ComponentActivity() {
     lateinit var invites: InviteLinkInbox
 
     @Inject
+    lateinit var snackLinks: com.vettid.core.data.items.SnackLinkInbox
+
+    @Inject
     lateinit var canaryManifests: CanaryManifestInbox
 
     @Inject
@@ -188,7 +191,12 @@ class MainActivity : ComponentActivity() {
                 notificationTaps.offer(com.vettid.core.notify.NotificationOpenInbox.Open.Settings)
             Intent.ACTION_SEND -> receiveCanaryManifest(intent)
             Intent.ACTION_VIEW -> intent.dataString?.let { data ->
-                if (InviteLinks.isConnectUri(data)) invites.offer(data) else inbox.offer(data)
+                when {
+                    InviteLinks.isConnectUri(data) -> invites.offer(data)
+                    // Scan to add items (GC #22684): the screen checks the code; nothing is fetched before its tap.
+                    com.vettid.core.data.items.SnackLinks.isAddItemsUri(data) -> snackLinks.offer(data)
+                    else -> inbox.offer(data)
+                }
             }
         }
     }

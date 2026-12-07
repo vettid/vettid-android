@@ -15,10 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -48,7 +44,6 @@ import com.vettid.core.ui.components.InfoBanner
 import com.vettid.core.ui.components.UrgentBanner
 import com.vettid.feature.approvals.ApprovalsDeciding
 import com.vettid.feature.onboarding.AppLockScreen
-import com.vettid.feature.onboarding.FinishMovePane
 import com.vettid.feature.onboarding.FinishMoveViewModel
 import com.vettid.feature.onboarding.OnboardingFlow
 import com.vettid.feature.onboarding.ReleaseUpdateFlowRoute
@@ -133,6 +128,11 @@ fun VettIdApp(
 ) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
     val lock by viewModel.lock.collectAsStateWithLifecycle()
+    // (#19922) The shell's guard, made here so the root's "Finish the move" dialog has it from its first frame.
+    val shellCover = remember { ShellCover() }
+    // (#492 pair) One view model for the dialog's PIN: the root's wipe at the app lock and the dialog share it.
+    val finishVm: FinishMoveViewModel = hiltViewModel()
+    FinishPinGoesAtTheAppLock(lock, finishVm)
     val alarm by viewModel.alarm.collectAsStateWithLifecycle()
     val account by viewModel.account.collectAsStateWithLifecycle()
     val paused by viewModel.servicePaused.collectAsStateWithLifecycle()
@@ -195,6 +195,8 @@ fun VettIdApp(
                     phase == AppPhase.Unlocked,
                     appLocked = locked,
                     statusBarPadding = !topBanner,
+                    shellCover = shellCover,
+                    finishVm = finishVm,
                 )
                 Box(
                     Modifier
@@ -247,6 +249,7 @@ fun VettIdApp(
                                         alarm = alarm,
                                         onLockVault = viewModel::lockVault,
                                         onEnableAppLock = onEnableAppLock,
+                                        shellCover = shellCover,
                                     )
                                 }
                             }
@@ -278,6 +281,8 @@ private fun MoveNotices(
     unlocked: Boolean,
     appLocked: Boolean,
     statusBarPadding: Boolean,
+    shellCover: ShellCover,
+    finishVm: FinishMoveViewModel,
 ): Boolean {
     val finishMove by viewModel.finishMovePending.collectAsStateWithLifecycle()
     val movedBack by viewModel.movedBack.collectAsStateWithLifecycle()
@@ -367,20 +372,9 @@ private fun MoveNotices(
     // the vault is locked and the hold is over (its bound, or the outcome), the unlock screen takes over and says why.
     // Without a usable user_guid nothing is sent and the vault stays open: the screen shows the failure itself.
     val finishing by viewModel.finishingMove.collectAsStateWithLifecycle()
-    val finishVm: FinishMoveViewModel = hiltViewModel()
     val finishState by finishVm.uiState.collectAsStateWithLifecycle()
     val showFinishMove = finishMove && !appLocked && (unlocked || finishing)
-    if (finishMoveOpen && showFinishMove) {
-        val busy = finishState.busy
-        Dialog(
-            onDismissRequest = { if (!busy) finishMoveOpen = false },
-            properties = DialogProperties(dismissOnBackPress = !busy, dismissOnClickOutside = !busy),
-        ) {
-            Surface(shape = MaterialTheme.shapes.large) {
-                FinishMovePane(finishState, finishVm, onDone = { if (!busy) finishMoveOpen = false })
-            }
-        }
-    }
+    FinishMoveDialog(shellCover, finishMoveOpen && showFinishMove, finishState, finishVm, onClose = { finishMoveOpen = false })
     return askFinishMove || movedBack || moveNotDone || movedAway || deleted || changeDecided != null || lockRefused
 }
 

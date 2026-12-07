@@ -46,7 +46,7 @@ class PairKeptRefusalTest {
     private inner class Ops(private val createRefused: Boolean = false) : PairingOps {
         val calls: MutableList<String> = CopyOnWriteArrayList()
 
-        override suspend fun create(role: PairRole): JsonObject {
+        override suspend fun create(role: PairRole, code: Boolean): JsonObject {
             calls += "create"
             if (createRefused) throw VaultOpException("device.pair.create", "owner_check_required")
             return Json.parseToJsonElement("""{"pairing_id":"p1","link":"${link()}","exp":"${clock.plusSeconds(600)}"}""") as JsonObject

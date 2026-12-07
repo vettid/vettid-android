@@ -49,7 +49,7 @@ class PairHandoverTest {
         /** The phone's time the next code is made at (its end is 10 minutes on). */
         var base: Instant = clock
 
-        override suspend fun create(role: PairRole): JsonObject {
+        override suspend fun create(role: PairRole, code: Boolean): JsonObject {
             val id = "p${next++}"
             calls += "create:$id"
             gate?.await()

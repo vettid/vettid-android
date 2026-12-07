@@ -68,6 +68,26 @@ class WalletWiringTest {
         scope.cancel()
     }
 
+    /** (Owner b, GC #20067) The shell's send draft is the manager's, as Send's view model holds it. */
+    @Test
+    fun theSendDraftIsTheManagers() {
+        val flags = WalletFlags(object : WalletFlagsFile {
+            override fun load(): ByteArray? = null
+
+            override fun save(bytes: ByteArray) = Unit
+        }) { 0L }
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val m = WalletsManager(scope, { error("no vault") }, { error("no chain") }, flags, { true })
+        val access = WalletModule.walletAccess(m, scope)
+        val owner = Any()
+        assertFalse(access.sendDraft.value)
+        m.holdSendDraft(owner, true)
+        assertTrue(access.sendDraft.value)
+        m.holdSendDraft(owner, false)
+        assertFalse(access.sendDraft.value)
+        scope.cancel()
+    }
+
     @Test
     fun theSessionIsTheOpeningsCountWhileOpenAndNoneWhileNot() {
         assertEquals(7, WalletModule.sessionOf(AppPhase.Unlocked, null, 7, false))

@@ -314,6 +314,21 @@ The A2 exit test:
   non-idle pairing it saw (`seenRole`), also for "New code" and for the words of "This pairing has ended". The chooser button
   announces a menu (`Role.DropdownList`, "Menu open/closed"). Approvals: a held desktop pairing's entry says "desktop"
   (`ApprovalDetailUiState.pairingDesktop`, `approvals_pair_compare_body_desktop`).
+  **The short code first** (ANDROID-PLAN 0.1.143, 0.1.144, 0.1.147 AA2; VAULT-MESSAGING 0.94.0/0.94.1 §6.7.2; texts owner-approved,
+  GC #17983, `pair_short_body`, `pair_short_body_desktop`, `pair_show_link`, `pair_relay`): `device.pair.create{role, form: "code"}`
+  (`devicePairCreate(role, code = true)`) → `{pairing_id, code, exp, r}`; `PairingCode.short` (8 symbols of the §6.7.2 alphabet,
+  shown `XXXX-XXXX`, `shown`), `relay` (host[:port], only when `r` is not the built-in `env.endpoints.relayUrl`), `link` null; a `code`
+  or an `r` that does not read (`PairingManager.CODE`, `canonicalRelay`: https, a lower-case DNS host, no IP literal, `:port` only when
+  not 443) is never shown and its pairing is rejected. The screen (`ShortCode` in `PairScreen.kt`): the code in a large monospace
+  selectable box read symbol by symbol (`shortCodeSpoken`), "Relay: …", Copy and Share with the code as shown, the countdown, Cancel,
+  and the text button **Show a link instead** (`PairingRepository.showLink`: the code rejected, then a create without `form`). A
+  `link` answer (a vault before 0.94.0) and `claim_unavailable` go to the link screen at once; a code-less answer (the cached copy) is
+  asked again once, then (still code-less, or `limit` on that re-ask) each code-less pairing is rejected and the link is made;
+  `busy`, `limit` and every other error are "A pairing code could not be made. Try again.". **The form shown is kept**
+  (`PairingManager.form`, `PairForm`): New code and Try again make what is shown; it becomes the link once a link was asked for, and
+  goes back to the code only when the screen is left (`cancel`), a new screen takes the pairing, or at a lock (`clear`). `exp` is the
+  vault's, at most 11 minutes. Tests: `PairingCodeFormTest`, `PairCodeScreenTest`. Catalog: `devices.pair_short_code`,
+  `devices.pair_short_code_relay`, `devices.pair_desktop_short_code`.
 
 - What an agent may use (ANDROID-PLAN 0.1.116 §4 AA4, decisions 1-8, 17 and 18; VAULT-MESSAGING 0.83.2 §10.12, §10.11, §11.10.9):
   an agent's share rules, on the agent's page under **What it may use** (`share.rule.list{agent_id}` via
@@ -666,6 +681,7 @@ The A2 exit test:
   `decided` choice that is not a real choice of the vote, or abstain, shows nothing), so it shows and hides with the numbers
   (`VoteRules.showNumbers`); the existing unhandled line stays last in Results.
 
+- Scan to add items (owner decision 2026-12-02 for the NYU demo, GC #22684; texts owner-approved, GC #22687, in `feature/items/.../strings_snacks.xml`, a few marked NEW): Vault → Add → **Scan items to add** (`TemplatePickerScreen`) or a `vettid://add-items#…` link (manifest filter; `MainActivity` → `SnackLinkInbox` → `AppShell` opens `SnackImportRoute` when not gated; the screen takes the link: at the scanner or after a claim has ended it starts over at Confirm, from Confirm to Adding it is dropped; a link waits at most 10 minutes, a claim's life, and a wipe clears it). `SnackLinks.parse` accepts exactly `https://snacks.vettid.org/claim#<id>.<k>` or `vettid://add-items#<id>.<k>` (each part 1-128 of `A-Za-z0-9_-`); anything else shows "Only codes from snacks.vettid.org can be added." with nothing sent. Nothing is fetched before **Get items**: `SnackClaimClient` POSTs `/api/claim/<id>` with `{"k"}` (no redirects, cookies, cache, OkHttp retry or `TransportRetry`: the claim spends the code; 15 s; at most 16 KiB of JSON). `SnackBundles.parse` reads the answer strictly (exact members at every level, `v` 1, `from` the host, 1-4 items, names and labels 1-64 characters and already trimmed (values are kept exactly), a category of `RECOMMENDED_CATEGORIES`, tags as the app allows, 1-4 fields each `secret: true` with a value of 1-256, `ItemChecks.check`). The preview (with its approved body, "From snacks.vettid.org. Values stay hidden. …") shows names (whole), tags and "Key ••••", never a value; **Add to vault** creates each as a secret item with password fields through `ItemsRepository.create`; a failed create shows "Added N items." and why above the items not added yet, and Add tries them again, first skipping any the vault now lists by name (a lost answer). Values are held as `CharArray`s and wiped after the creates, on Don't add, when the screen goes and when the daily check covers (`WipesOnCover`; then the screen says what was added, or that the code is spent), and a claim answered after the screen went or the check covered is wiped as it arrives; best effort, the JSON reader's and the create's strings are only dropped. The flow is `FLAG_SECURE`, reports `HoldsInput` from Confirm to Adding, holds Back while a claim or create runs, `navigateTopLevel` pops it, and the approvals indicator is hidden on it (`INDICATOR_HIDDEN_ON`). Tests: `SnackImportTest` in `:core:data` and `:feature:items`.
 - Wallet (ANDROID-PLAN §4 "Wallet", W1; VAULT-MESSAGING §10.18): **not in production builds**, laid out as calls were before 2026-11-14 (`src/noWallet`, `-PvettidWalletInRelease=true`). `:core:chain` (bitcoin-kmp
   behind the module, PSBT, the Esplora client, `ChainServers`: the chain server per network in `chain-servers.bin`, block 0 checked
   once per session), `WalletApi.kt` in `:core:vault` (reached only from `:core:wallet`; `walletMarkers` in app/build.gradle.kts fail a

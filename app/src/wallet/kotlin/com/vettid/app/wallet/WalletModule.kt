@@ -126,6 +126,8 @@ object WalletModule {
 
         override val wallets: StateFlow<List<WalletLabel>> =
             m.wallets.map { list -> list.map { WalletLabel(it.id, it.name) } }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+        override val sendDraft: StateFlow<Boolean> = m.sendDraft
     }
 
     /** The open session's identity ([opens], the vault's openings) while the wallets may be held ([openOf]); null while not. */

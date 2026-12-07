@@ -13,8 +13,9 @@ import org.junit.Test
 import java.time.Instant
 
 /**
- * The order of `wallet.list` reads and of changes made here: a read begun before a later read, or before a change, never puts
- * its older list back when it ends; a change made while the first list loads is not hidden by it.
+ * The order of `wallet.list` reads and of membership changes (a wallet created, imported or deleted here, or deleted by the
+ * event): a read begun before a later read, or before such a change, never puts its older list back when it ends; such a change
+ * made while the first list loads is not hidden by it. A change of one wallet drops no list (the version decides per wallet).
  */
 class WalletReadOrderTest {
     private val ops = FakeWalletOps()

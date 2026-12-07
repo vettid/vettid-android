@@ -6,6 +6,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,7 +51,6 @@ import com.vettid.core.data.wallet.TransactionsRoute
 import com.vettid.core.notify.NotificationOpenInbox
 import com.vettid.core.notify.Visible
 import com.vettid.core.ui.components.InfoBanner
-import com.vettid.core.ui.components.InputGuard
 import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
@@ -91,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import com.vettid.feature.approvals.approvalsDestination
+import com.vettid.feature.approvals.isFrontEntry
 import com.vettid.feature.connections.connectionsDestination
 import com.vettid.feature.credential.credentialDestination
 import com.vettid.feature.devices.DeviceRoute
@@ -103,6 +104,7 @@ import com.vettid.feature.votes.VoteRoute
 import com.vettid.feature.votes.VotesHost
 import com.vettid.feature.votes.VotesRoute
 import com.vettid.feature.votes.votesDestination
+import com.vettid.app.walletui.WalletLeaveQuestion
 import com.vettid.app.walletui.walletDestinations
 import com.vettid.feature.history.ConnectionHistoryRoute
 import com.vettid.feature.history.DeviceHistoryRoute
@@ -169,6 +171,8 @@ fun AppShell(
     alarm: CredentialAlarm?,
     onLockVault: () -> Unit,
     onEnableAppLock: (com.vettid.core.data.prefs.AppLockMethod) -> Unit,
+    /** (#19922) The root's: the "Finish the move" dialog, drawn outside the shell, follows this guard too. */
+    shellCover: ShellCover = remember { ShellCover() },
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -211,7 +215,15 @@ fun AppShell(
     // (#19721 step 4) "Your vault isn't answering", never during a call.
     val silentVm: VaultSilentViewModel = hiltViewModel()
     val silentShown by silentVm.shown.collectAsStateWithLifecycle()
-    val inputGuard = remember { InputGuard() }
+    val inputGuard = shellCover.guard
+    DisposableEffect(shellCover) {
+        shellCover.shellIn()
+        onDispose { shellCover.shellOut() }
+    }
+    // (Owner b, GC #20067) The ways out that would drop a typed, unsigned payment ask first; a draft that goes (a lock, the
+    // payment signed) drops the question.
+    val sendDraft by shell.sendDraft.collectAsStateWithLifecycle()
+    val leaveGate = remember(shell) { LeaveGate { shell.sendDraft.value } }
     var asked by rememberSaveable { mutableStateOf<OwnerCheckMode?>(null) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         gateVm.onForeground()
@@ -242,13 +254,21 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
+    // (#472 recheck 6, as the iPhone's #372) The release gate replaces the shell, and lifts: a request screen across it settles.
+    com.vettid.feature.approvals.CoverChangeEffect(gated)
+    // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
+    // taken up again when it lifts).
+    LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }
     val pendingApproval = rememberSaveable { mutableStateOf<String?>(null) }
     val stillOpen = { key: String -> shell.openAsks().any { it.key == key } }
     // (GC #21519) Whether the daily check covers the shell or is about to: an opening then settles (its cover is where the
     // member's finger is). Set after each composition from the check's cover, which is made below.
     val checkComing = remember { mutableStateOf(false) }
     val approvalOpener = remember(navController, scope) {
-        ApprovalOpener(navController, scope, pendingApproval, stillOpen, covered = { checkComing.value }, gated = { gatedNow })
+        ApprovalOpener(
+            navController, scope, pendingApproval, stillOpen, covered = { checkComing.value }, gated = { gatedNow },
+            leave = leaveGate::leave,
+        )
     }
     // A request a recreated activity was still waiting to open is taken up again once the shell has its back stack.
     LaunchedEffect(approvalOpener) {
@@ -268,8 +288,11 @@ fun AppShell(
     val open by shell.openApprovals.collectAsStateWithLifecycle()
     // Not under a call's screen either, which covers the shell. Remembered: the top bars recompose only when it changes.
     val callShown = LocalCallScreenShown.current
+    // (owner a, GC #21755, 1) A call's screen comes up over the shell, or closes: a request screen under it settles before its
+    // decisions go live, and one opened under it too.
+    com.vettid.feature.approvals.CoverChangeEffect(callShown)
     // Always the list, never the single request, even at 1 (6).
-    val openApprovalsList = remember(navController) { { navController.navigateTopLevel(ApprovalsRoute) } }
+    val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }
     val indicator = remember(open, gate.gated, current, callShown) {
         val on = indicatorHiddenBy(callShown) { route -> current?.hierarchy?.any { it.hasRoute(route) } == true }
         approvalsIndicator(open, gate.gated, on, openApprovalsList)
@@ -287,7 +310,7 @@ fun AppShell(
     val onList = current?.let { d -> TopLevelDestination.entries.any { t -> d.hierarchy.any { it.hasRoute(t.routeClass) } } } ?: true
     // (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: the check stays in front for it.
     var tickShowing by remember { mutableStateOf(false) }
-    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing })
+    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing }, heldOff = shellCover.finishing)
     SideEffect { checkComing.value = cover.coming }
     val checkMode = cover.mode
     // Release R: the owner check sent right after an unlock that cancelled a recovery did not pass; the check screen
@@ -353,7 +376,7 @@ fun AppShell(
                     onItemClick = { item ->
                         scope.launch { drawerState.close() }
                         val route = TopLevelDestination.fromKey(item.key)?.route ?: debugTools.routeFor(item.key)
-                        if (route != null) navController.navigateTopLevel(route)
+                        if (route != null) leaveGate.leave { navController.navigateTopLevel(route) }
                     },
                     versionLabel = stringResource(R.string.drawer_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                 )
@@ -464,6 +487,7 @@ fun AppShell(
                                 navigate = navigate,
                                 onBack = back,
                                 onLeaveDetail = navController::leaveApprovalDetail,
+                                isFront = navController::isFrontEntry,
                                 onOpenPairing = { navigate(PairRoute(held = true)) },
                                 onShareLocation = { id, request ->
                                     navController.navigate(ConnectionDetailRoute(id, request)) { launchSingleTop = true }
@@ -550,13 +574,20 @@ fun AppShell(
                                     onOpenArchived = {
                                         navController.navigate(NotificationsRoute(archived = true)) { launchSingleTop = true }
                                     },
-                                    onOpen = { t -> navController.openFeedTarget(t, badges.walletShown, approvalOpener) },
+                                    onOpen = { t ->
+                                        val open = { navController.openFeedTarget(t, badges.walletShown, approvalOpener) }
+                                        if (t.popsSend()) leaveGate.leave(open) else open()
+                                    },
                                 ),
                             )
                             debugTools.register(
                                 this,
                                 DebugHost(theme.mode, theme.set, onBack = { navController.popBackStack() }),
                             )
+                        }
+                        // (Owner b, GC #20067) A way out that would drop a typed, unsigned payment asks first.
+                        if (leaveGate.pending != null && sendDraft && !callShown) {
+                            WalletLeaveQuestion(onDiscard = leaveGate::discard, onCancel = leaveGate::cancel)
                         }
                     }
                 }
@@ -591,7 +622,7 @@ fun AppShell(
     // Below, while the release gate replaces the shell (Rule 3), nothing navigates the shell (its NavHost is not there):
     // what waits for it waits until the gate lifts.
     LaunchedEffect(launchRoute, gated) {
-        if (launchRoute != null && !gated) navController.navigateTopLevel(launchRoute)
+        if (launchRoute != null && !gated) leaveGate.leave { navController.navigateTopLevel(launchRoute) }
     }
 
     // A notification's tap (ANDROID-PLAN 0.1.23): the item, read, then its target (or the list when it has none);
@@ -605,6 +636,7 @@ fun AppShell(
         runTapEffect(
             tap, gated, tapWait,
             resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } },
+            hasItem = shell::hasItem,
             consume = { shell.tapTaken(it) },
         ) { t, target, waited ->
             when (t) {
@@ -616,7 +648,8 @@ fun AppShell(
                     if (target == null || target == FeedTarget.Sheet) {
                         navController.navigate(NotificationsRoute()) { launchSingleTop = true }
                     } else {
-                        navController.openFeedTarget(target, badges.walletShown, approvalOpener, settle = waited)
+                        val open = { navController.openFeedTarget(target, badges.walletShown, approvalOpener, settle = waited) }
+                        if (target.popsSend()) leaveGate.leave(open) else open()
                     }
             }
         }
@@ -629,6 +662,13 @@ fun AppShell(
         val link = inviteLink ?: return@LaunchedEffect
         shell.inviteLinkTaken()
         navController.navigate(AcceptRoute(link, opened = true)) { launchSingleTop = true }
+    }
+
+    // A scan-to-add link (GC #22684): the screen takes it from the inbox and asks before anything is fetched.
+    val snackLink by shell.snackLink.collectAsStateWithLifecycle()
+    LaunchedEffect(snackLink, gated) {
+        if (gated || snackLink == null) return@LaunchedEffect
+        navController.navigate(com.vettid.feature.items.SnackImportRoute) { launchSingleTop = true }
     }
 
     if (showAccount && !covered) {
@@ -747,6 +787,8 @@ internal class ApprovalOpener(
     private val stillOpen: (String) -> Boolean = { true },
     /** (GC #21519, #21550) Whether the daily check covers the shell or is about to: an opening then settles. */
     private val covered: () -> Boolean = { false },
+    /** (Owner b, GC #20067) The list, a top-level route, pops Send: it goes through the shell's [LeaveGate]. */
+    private val leave: (() -> Unit) -> Unit = { it() },
     /** Whether the release gate is up: nothing opens until it lifts (its NavHost is not there); then it settles (GC #21550). */
     private val gated: () -> Boolean = { false },
 ) {
@@ -759,13 +801,13 @@ internal class ApprovalOpener(
     fun resume() {
         val key = pending.value ?: return
         val front = nav.approvalEntryInFront()
-        // A waiting tap that replaces another request's screen: its hold may have ended during the recreation (holds are memory),
-        // so it is a swap under the member's finger all the same, gated or not (GC #20745).
-        val swaps = front != null && front.key != key
         when {
             // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
-            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = swaps)
-            stillOpen(key) -> open(key, swapped = swaps)
+            // The same request in front: kept as it is (its typed password and choices stay), settling or not.
+            front != null && front.key == key && !gated() -> pending.value = null
+            // (#472 recheck 3) A pending request has waited by definition (a held screen, the gate, the lock): it settles.
+            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = true)
+            stillOpen(key) -> open(key, swapped = true)
             else -> openList()
         }
     }
@@ -773,7 +815,7 @@ internal class ApprovalOpener(
     /** The request is no longer waiting: the Approvals list, as the feed opens it. */
     private fun openList() {
         pending.value = null
-        nav.navigateTopLevel(ApprovalsRoute)
+        leave { nav.navigateTopLevel(ApprovalsRoute) }
     }
 
     /**
@@ -954,6 +996,8 @@ internal fun NavHostController.navigateTopLevel(route: Any) {
     // The pairing is never saved with the stack (state saving keeps the screen's view model alive, and with it a pairing
     // nobody answers): leaving it by the drawer or a notification pops it, which rejects it.
     popBackStack<PairRoute>(inclusive = true)
+    // Scan to add items holds secret values not yet added: never saved with the stack either.
+    popIfInGraph<com.vettid.feature.items.SnackImportRoute>()
     popWalletSecrets()
     navigate(route) {
         popUpTo(graph.findStartDestination().id) { saveState = true }
@@ -992,6 +1036,8 @@ internal val INDICATOR_HIDDEN_ON: List<kotlin.reflect.KClass<*>> = listOf(
     BackupRoute::class,
     SendRoute::class,
     TransferOutRoute::class,
+    // Scan to add items: the indicator's tap would pop it with values not yet added.
+    com.vettid.feature.items.SnackImportRoute::class,
 )
 
 /**
