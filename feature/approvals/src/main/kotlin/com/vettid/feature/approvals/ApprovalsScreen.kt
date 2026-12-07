@@ -149,6 +149,26 @@ object ApprovalsDeciding {
      */
     val overlayCovers: StateFlow<Boolean> = overlayFlow.asStateFlow()
 
+    @Volatile
+    private var coverChangingFlag = false
+
+    /**
+     * A cover the shell sees changed and its bump has not run yet: set by [CoverChangeEffect] during the composition that sees
+     * the change, cleared by [coverUp] (the bump, a frame later) or [coverChangeSeen]. A request screen composed for the first
+     * time while it is set starts armed.
+     */
+    val coverChanging: Boolean get() = coverChangingFlag
+
+    /** Marks [coverChanging] (only [CoverChangeEffect], during composition). */
+    fun markCoverChanging() {
+        coverChangingFlag = true
+    }
+
+    /** Clears [coverChanging] with no bump: the change it marked was undone before its effect ran, or the effect went. */
+    fun coverChangeSeen() {
+        coverChangingFlag = false
+    }
+
     /** The overlay is drawn ([up]) or gone. */
     fun overlay(up: Boolean) {
         overlayFlow.value = up
@@ -165,6 +185,7 @@ object ApprovalsDeciding {
      * a call's screen, the release gate or "This phone can't use your vault" comes up or goes).
      */
     fun coverUp() {
+        coverChangingFlag = false
         var next = random.nextLong()
         while (next == epochFlow.value) next = random.nextLong()
         epochFlow.value = next
@@ -178,17 +199,30 @@ object ApprovalsDeciding {
 
 /**
  * A cover the shell can see ([up]: a call's screen, the release gate, "This phone can't use your vault") came up or went:
- * [ApprovalsDeciding.coverUp] on each change, never on the first composition (a rotation or a recreation changes nothing).
+ * [ApprovalsDeciding.coverUp] on each change, never on the first composition (a rotation changes nothing). The value seen
+ * last is saved, so a cover that came up or went while the activity was recreated still counts as a change.
+ *
+ * The shell composes it before its NavHost (`ApprovalOpenTest` holds the order): in the pass where [up] changes it marks the
+ * change at once ([ApprovalsDeciding.coverChanging]), so a request screen composed for the first time in that same pass starts
+ * armed; the epoch's bump comes a frame later. That is the case for every request screen when the release gate lifts: the
+ * NavHost is not composed under the gate, so each one is composed afresh in the pass the gate goes. "This phone can't use
+ * your vault" composes its effect after the shell, so its mark comes too late for that pass; a fresh screen is armed there by
+ * the overlay's own `overlayCovers` (set in a SideEffect, so still up when that screen composes) instead.
  */
 @Composable
 fun CoverChangeEffect(up: Boolean) {
-    var last by remember { androidx.compose.runtime.mutableStateOf(up) }
+    var last by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(up) }
+    if (up != last) ApprovalsDeciding.markCoverChanging()
     LaunchedEffect(up) {
         if (up != last) {
             last = up
             ApprovalsDeciding.coverUp()
+        } else {
+            // Marked and flipped back before the bump ran: nothing changed, so the mark goes (it would arm screens opened later).
+            ApprovalsDeciding.coverChangeSeen()
         }
     }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { ApprovalsDeciding.coverChangeSeen() } }
 }
 
 /**
@@ -199,6 +233,10 @@ internal fun closeRevealing(inFront: Boolean, leave: () -> Unit) {
     if (inFront) ApprovalsDeciding.revealing()
     leave()
 }
+
+/** The destination's revealing close for the back stack entry [entryId]: it reveals only while [isFront] says that entry is in front. */
+internal fun revealingClose(entryId: String, isFront: (entryId: String) -> Boolean, leave: () -> Unit): () -> Unit =
+    { closeRevealing(isFront(entryId), leave) }
 
 /** Whether the back stack entry [entryId] is the one in front: the navigation's own, at once, during a transition's fade too. */
 fun androidx.navigation.NavHostController.isFrontEntry(entryId: String): Boolean = currentBackStackEntry?.id == entryId
@@ -214,7 +252,7 @@ fun NavGraphBuilder.approvalsDestination(
      * Whether the back stack entry with this id is the one in front (the navigation's own, not the entry's lifecycle: during the
      * transition's fade an entering entry is only STARTED, and a system dialog pauses it).
      */
-    isFront: (entryId: String) -> Boolean = { false },
+    isFront: (entryId: String) -> Boolean,
     /** (AA5) Opens the comparison of the pairing this phone holds (Devices & agents). */
     onOpenPairing: () -> Unit = {},
     /** **Share for a while…** on a location request: the connection's share sheet with the request's id (connection, request). */
@@ -255,7 +293,7 @@ fun NavGraphBuilder.approvalsDestination(
             shownWhile(state, settled),
             guarded({ settled }, DecisionActions(
                 onBack = { onLeaveDetail(entry.id) },
-                onCloseRevealing = { closeRevealing(isFront(entry.id)) { onLeaveDetail(entry.id) } },
+                onCloseRevealing = revealingClose(entry.id, isFront) { onLeaveDetail(entry.id) },
                 onPassword = vm::setPassword,
                 onApprove = { vm.approve(shown) },
                 onDeny = { vm.deny(shown) },
@@ -1552,7 +1590,11 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
     // either is up): the epoch's bump (CoverChangeEffect) comes a frame after it goes, and Enter or TalkBack can act in that frame.
     // Kept until the screen's own second has passed (as the epoch); saved, as the epoch is.
     val coverNow = overlay || com.vettid.core.ui.components.LocalCallScreenShown.current
-    var coveredSince by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    // A screen composed for the first time in the pass a cover goes (the shell's CoverChangeEffect marked it, the bump not yet
+    // made) starts armed too.
+    var coveredSince by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(ApprovalsDeciding.coverChanging)
+    }
     androidx.compose.runtime.SideEffect { if (coverNow) coveredSince = true }
     val armed = swapped || epoch != epochAtOpen || coveredSince
     val inFront = !overlay && state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
