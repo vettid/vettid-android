@@ -73,6 +73,9 @@ internal class RouteRequest(private val now: () -> Long, private val holdMs: Lon
     /** Whether a request is still being kept. */
     val pending: Boolean get() = live() != null
 
+    /** The request while it is kept (its route, the end of its hold and the asks made so far), else null. */
+    val tap: Tap? get() = live()?.let { Tap(it, until, asks) }
+
     /** The route to ask the platform for again now ([current] is not it), or null. */
     fun again(current: AudioRoute?, available: List<AudioRoute>): AudioRoute? {
         val w = live()
@@ -99,6 +102,49 @@ internal class RouteRequest(private val now: () -> Long, private val holdMs: Lon
         const val MAX_AGAIN = 3
     }
 }
+
+/**
+ * A member's route request as it stands: the [route], the end of its hold ([until], on [RouteRequest]'s clock) and how many
+ * times it was asked for ([asks], at most [RouteRequest.MAX_AGAIN] more after the first).
+ */
+internal data class Tap(val route: AudioRoute, val until: Long, val asks: Int)
+
+/**
+ * The [device] a reroute of ours set, kept as the start of the reroutes that follow until [until]; [resent] once it was set
+ * again because the platform did not report it at a later reroute.
+ */
+internal data class Placed(val device: RouteDevice, val until: Long, val resent: Boolean = false)
+
+/**
+ * What [AndroidCallAudio]'s refresh knows: [reroute] (a device came or went), [asked] (the member's request as it was before
+ * a device callback's add, [fresh] when that add brought a headset and cleared the request), [pending] (the member's request
+ * kept now), [held] (a Speaker tap an earlier add cleared, still held), [placed] (the device a reroute of ours set),
+ * [now], the platform's [current] route, the call [devices] listed and the headsets just added, [marked].
+ */
+internal data class RouteFacts(
+    val reroute: Boolean,
+    val current: AudioRoute?,
+    val devices: List<RouteDevice>,
+    val marked: Set<Int> = emptySet(),
+    val asked: Tap? = null,
+    val fresh: Boolean = false,
+    val pending: Boolean = false,
+    val held: Tap? = null,
+    val placed: Placed? = null,
+    val now: Long = 0L,
+)
+
+/**
+ * What a refresh does: the marks [used] (headsets just added that the phone now lists), the device to [set] (ours), the
+ * route to [ask] for (the member's Speaker tap held), and the Speaker tap [held] and the device [placed] after it.
+ */
+internal data class RouteDecision(
+    val used: Set<Int> = emptySet(),
+    val set: RouteDevice? = null,
+    val ask: AudioRoute? = null,
+    val held: Tap? = null,
+    val placed: Placed? = null,
+)
 
 /**
  * The devices the platform has reported to the device callback, by id, so that a headset is told new by its own id
@@ -152,6 +198,92 @@ internal class HeadsetWatch {
     }
 }
 
+/**
+ * A call's route state, apart from the platform: the member's [request], the headsets just added ([HeadsetWatch]), a
+ * Speaker tap that an add cleared, held ([AndroidCallAudio.decide]), and a reroute owed at the request's hold's end.
+ */
+internal class CallRoutes(private val now: () -> Long) {
+    val request = RouteRequest(now)
+    private val headsets = HeadsetWatch()
+    private var held: Tap? = null
+    private var placed: Placed? = null
+
+    /** A device came or went while a request was kept: its reroute is made when the hold ends. */
+    private var owed = false
+
+    /** A device callback's add: the member's request as it was before it ([asked]), and whether it brought a headset. */
+    data class Added(val asked: Tap?, val fresh: Boolean)
+
+    /** The headsets just added, by id. */
+    val marked: Set<Int> get() = headsets.marked
+
+    fun seed(ids: Collection<Int>) = headsets.seed(ids)
+
+    /**
+     * Devices just added (id, route). A headset just added takes the call, as before: the member's pending tap does not
+     * keep it away (it is cleared). The callback's first call, at registration, lists the devices already there: those
+     * clear nothing, and a request kept then owes a reroute at its hold's end.
+     */
+    fun added(devices: List<Pair<Int, AudioRoute?>>): Added {
+        val asked = request.tap
+        val fresh = headsets.added(devices)
+        if (fresh) {
+            request.clear()
+        } else if (request.pending) {
+            owed = true
+        }
+        return Added(asked, fresh)
+    }
+
+    fun removed(ids: Collection<Int>) {
+        headsets.removed(ids)
+        if (request.pending) owed = true
+    }
+
+    /** The reroute owed, if any, taken. */
+    fun takeOwed(): Boolean = owed.also { owed = false }
+
+    /** The member's choice after an add wins: no mark, held tap or device of ours moves the call later. */
+    fun memberChose() {
+        headsets.clear()
+        held = null
+        placed = null
+    }
+
+    /** The call's end: nothing kept. */
+    fun reset() {
+        request.clear()
+        held = null
+        placed = null
+        owed = false
+        headsets.clear()
+    }
+
+    /**
+     * A refresh's decision ([AndroidCallAudio.decide]) on the platform's [current] route and the call [devices] listed,
+     * after [added] when it follows a device callback's add: the marks it uses are used, and the Speaker tap it holds kept.
+     */
+    fun decide(reroute: Boolean, added: Added?, current: AudioRoute?, devices: List<RouteDevice>): RouteDecision {
+        val facts = RouteFacts(
+            reroute = reroute,
+            current = current,
+            devices = devices,
+            marked = headsets.marked,
+            asked = added?.asked,
+            fresh = added?.fresh == true,
+            pending = request.pending,
+            held = held,
+            placed = placed,
+            now = now(),
+        )
+        return AndroidCallAudio.decide(facts).also {
+            headsets.shown(it.used)
+            held = it.held
+            placed = it.placed
+        }
+    }
+}
+
 /** The sounds around a call. */
 interface CallTones {
     /** The caller's ring-back tone while the other phone rings. */
@@ -172,18 +304,12 @@ class AndroidCallAudio(context: Context) : CallAudio {
     override val state: StateFlow<AudioState> = flow.asStateFlow()
     private val direct = Executor { it.run() }
     private var active = false
-    private val request = RouteRequest(SystemClock::elapsedRealtime)
+    private val calls = CallRoutes(SystemClock::elapsedRealtime)
     private val main = Handler(Looper.getMainLooper())
-
-    private val headsets = HeadsetWatch()
-
-    /** A device came or went while a request was kept: its reroute is made when the hold ends. */
-    private var rerouteOwed = false
 
     /** When a request's hold ends, the platform's route is looked at and shown again (and a reroute owed is made). */
     private val holdEnded = Runnable {
-        val owed = synchronized(this) { rerouteOwed.also { rerouteOwed = false } }
-        refresh(reroute = owed)
+        synchronized(this) { refresh(reroute = calls.takeOwed()) }
     }
 
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -196,26 +322,18 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
     private val devices = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
-            // A headset just added takes the call, as before: the member's pending tap does not keep it away. The
-            // callback's first call, at registration, lists the devices already there: those clear nothing.
+            // Only an output is marked (a headset's microphone has its own id, never a call device);
+            // every id is known. The add and its refresh are one step ([CallRoutes.added]).
             synchronized(this@AndroidCallAudio) {
-                // (GC #22238 nit) Only an output is marked (a headset's microphone has its own id, never a call
-                // device); every id is known.
-                if (headsets.added(added.map { d -> d.id to routeOf(d)?.takeIf { d.isSink } })) {
-                    request.clear()
-                } else if (request.pending) {
-                    rerouteOwed = true
-                }
+                refresh(reroute = true, added = calls.added(added.map { d -> d.id to routeOf(d)?.takeIf { d.isSink } }))
             }
-            refresh(reroute = true)
         }
 
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
             synchronized(this@AndroidCallAudio) {
-                headsets.removed(removed.map { it.id })
-                if (request.pending) rerouteOwed = true
+                calls.removed(removed.map { it.id })
+                refresh(reroute = true)
             }
-            refresh(reroute = true)
         }
     }
     private val changed = AudioManager.OnCommunicationDeviceChangedListener { refresh(reroute = false) }
@@ -226,7 +344,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
         active = true
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
         manager.requestAudioFocus(focus)
-        headsets.seed(manager.getDevices(AudioManager.GET_DEVICES_INPUTS or AudioManager.GET_DEVICES_OUTPUTS).map { it.id })
+        calls.seed(manager.getDevices(AudioManager.GET_DEVICES_INPUTS or AudioManager.GET_DEVICES_OUTPUTS).map { it.id })
         manager.registerAudioDeviceCallback(devices, null)
         manager.addOnCommunicationDeviceChangedListener(direct, changed)
         refresh(reroute = true)
@@ -235,7 +353,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
     @Synchronized
     override fun setRoute(route: AudioRoute) {
         if (!active || manager == null) return
-        request.ask(route)
+        calls.request.ask(route)
         refresh(reroute = false) // asks the platform for it (once: the switch is asynchronous)
         main.removeCallbacks(holdEnded)
         main.postDelayed(holdEnded, RouteRequest.HOLD_MS + HOLD_SLACK_MS)
@@ -243,7 +361,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
     @Synchronized
     override fun memberChoseRoute() {
-        headsets.clear() // the member's choice after an add wins: no mark moves the call later
+        calls.memberChose()
     }
 
     private fun apply(route: AudioRoute) {
@@ -254,9 +372,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
     override fun stop() {
         if (!active || manager == null) return
         active = false
-        request.clear()
-        rerouteOwed = false
-        headsets.clear()
+        calls.reset()
         main.removeCallbacks(holdEnded)
         runCatching { manager.unregisterAudioDeviceCallback(devices) }
         runCatching { manager.removeOnCommunicationDeviceChangedListener(changed) }
@@ -268,21 +384,17 @@ class AndroidCallAudio(context: Context) : CallAudio {
 
     /** A headset that was plugged in or went away changes the route: to it, or back to the earpiece. */
     @Synchronized
-    private fun refresh(reroute: Boolean) {
+    private fun refresh(reroute: Boolean, added: CallRoutes.Added? = null) {
         if (!active || manager == null) return
         val available = manager.availableCommunicationDevices
         val routes = available.mapNotNull(::routeOf).distinct().sortedBy { it.ordinal }
         // The member's own request wins while it is kept: asked for again, and no reroute of ours over it.
-        request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
+        calls.request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
         val devices = available.mapNotNull { d -> routeOf(d)?.let { RouteDevice(d.id, it) } }
-        val marked = headsets.marked
-        if (rerouteDue(reroute, marked, devices) && !request.pending) {
-            headsets.shown(devices.map { it.id })
-            rerouteTo(manager.communicationDevice?.let(::routeOf), devices, marked)?.let { to ->
-                available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) }
-            }
-        }
-        flow.value = AudioState(request.shown(manager.communicationDevice?.let(::routeOf)), routes)
+        val decision = calls.decide(reroute, added, manager.communicationDevice?.let(::routeOf), devices)
+        decision.set?.let { to -> available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) } }
+        decision.ask?.let(::apply)
+        flow.value = AudioState(calls.request.shown(manager.communicationDevice?.let(::routeOf)), routes)
     }
 
     companion object {
@@ -299,11 +411,64 @@ class AndroidCallAudio(context: Context) : CallAudio {
          * device: never to another of the same type that was there before.
          */
         internal fun rerouteTo(current: AudioRoute?, devices: List<RouteDevice>, marked: Set<Int> = emptySet()): RouteDevice? {
-            if (current == AudioRoute.SPEAKER) {
-                return PREFERRED.firstNotNullOfOrNull { r -> devices.firstOrNull { it.route == r && it.id in marked } }
+            // The device just added and listed, in the preferred order of the marked ones.
+            fun added(skip: AudioRoute?) =
+                PREFERRED.firstNotNullOfOrNull { r -> devices.firstOrNull { it.route == r && r != skip && it.id in marked } }
+            return when {
+                current == AudioRoute.SPEAKER -> added(null)
+                // (GC #22278 item 1, the lead's ruling) Away from Speaker too, a device just added takes the call first, the
+                // first in the preferred order that is not of the type in use; a second headset of the type already in
+                // use does not (accepted, GC #22238 item 2), and then nothing moves.
+                added(null) != null -> added(current)
+                else -> PREFERRED.firstOrNull { r -> devices.any { it.route == r } }?.takeIf { it != current }
+                    ?.let { p -> devices.first { it.route == p } }
             }
-            val preferred = PREFERRED.firstOrNull { r -> devices.any { it.route == r } }?.takeIf { it != current }
-            return preferred?.let { p -> devices.firstOrNull { it.route == p && it.id in marked } ?: devices.first { it.route == p } }
+        }
+
+        /**
+         * [refresh]'s decision, pure. While the member's request is kept ([RouteFacts.pending]) nothing of ours moves the
+         * call. Otherwise, when a reroute is due ([rerouteDue]), the marks of the headsets just added that the phone now
+         * lists are used, and [rerouteTo] picks the device to set.
+         *
+         * A Speaker tap the platform has not applied yet, cleared by a headset just added, is held: until the platform
+         * reports Speaker, its hold ends, the call goes to a device or the member asks again, every refresh's reroute
+         * starts from Speaker (only the headset just added takes the call, not the earbuds the platform still shows), and
+         * Speaker is asked for again when nothing is picked, within the tap's asks. Any other tapped route is not held: the
+         * route the platform shows is the start, so a tap for one headset is not lost to another of its type being added.
+         *
+         * The device a reroute of ours sets is placed: for [RouteRequest.HOLD_MS], while it is listed and no request of the
+         * member's is kept, it is the start of the reroutes that follow, and only a headset just added moves the call from
+         * it. So a second callback of the same add (the headset's microphone, a device going), before or just after the
+         * platform applies it, does not send the call to the preferred headset instead. When a reroute is due and the
+         * platform does not report it (not applied yet, refused, or the platform fell back after the route in use went),
+         * it is set again, once per placing.
+         */
+        internal fun decide(f: RouteFacts): RouteDecision {
+            val tap = heldTap(f)
+            val placed = placedNow(f, tap)
+            val due = !f.pending && rerouteDue(f.reroute, f.marked, f.devices)
+            val used = if (due) f.marked.intersect(f.devices.map { it.id }.toSet()) else emptySet()
+            val start = tap?.route ?: placed?.device?.route ?: f.current
+            val pick = if (due) rerouteTo(start, f.devices, f.marked)?.takeIf { placed == null || it.id in f.marked } else null
+            val set = pick?.let { Placed(it, f.now + RouteRequest.HOLD_MS) }
+                ?: placed?.takeIf { due && !it.resent && it.device.route != f.current }?.copy(resent = true)
+            if (set != null) return RouteDecision(used = used, set = set.device, placed = set)
+            val again = tap?.takeIf { t -> f.devices.any { it.route == t.route } && t.asks <= RouteRequest.MAX_AGAIN }
+            return RouteDecision(used = used, ask = again?.route, held = again?.copy(asks = again.asks + 1) ?: tap, placed = placed)
+        }
+
+        /**
+         * The device placed at this refresh, while it stands. A held tap and a placed device never stand together (a pick
+         * ends the hold; a tap is held only after a request of the member's, which ends the placing); should both come,
+         * the tap wins and the placing ends.
+         */
+        private fun placedNow(f: RouteFacts, tap: Tap?): Placed? =
+            f.placed?.takeIf { tap == null && !f.pending && f.now < it.until && it.device in f.devices }
+
+        /** The Speaker tap held at this refresh: the one this add cleared, else the one held before, while it stands. */
+        private fun heldTap(f: RouteFacts): Tap? {
+            val cleared = f.asked?.takeIf { f.fresh && it.route == AudioRoute.SPEAKER }
+            return (cleared ?: f.held)?.takeIf { !f.pending && f.now < it.until && it.route != f.current }
         }
 
         /**
