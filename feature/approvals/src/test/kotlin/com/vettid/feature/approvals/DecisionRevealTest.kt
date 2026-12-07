@@ -301,4 +301,121 @@ class DecisionRevealTest {
         rule.mainClock.advanceTimeBy(16)
         org.junit.Assert.assertFalse("cleared when the effect goes", ApprovalsDeciding.coverChanging)
     }
+
+    /** The bump clears the mark: a request opened next from the list is live on its first frame (GC #20745). */
+    @Test
+    fun theBumpClearsTheMark() {
+        rule.mainClock.autoAdvance = false
+        var up by androidx.compose.runtime.mutableStateOf(true)
+        var shown by androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            CoverChangeEffect(up)
+            if (shown) {
+                val settled by rememberDecisionSettled(swapped = false)
+                frames += settled
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        up = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(32) // the pass that marks, then the bump
+        org.junit.Assert.assertFalse("the bump cleared the mark", ApprovalsDeciding.coverChanging)
+        shown = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("its first frame", true, frames.first())
+    }
+
+    /**
+     * The gate lifting with the shell's own layout: the effect, then a NavHost composed only while not gated. Every request
+     * screen is composed afresh in the pass the gate goes, and its first frames are settling.
+     */
+    @Test
+    fun aRequestUnderANavHostComposedAsTheGateLiftsSettles() {
+        rule.mainClock.autoAdvance = false
+        var gated by androidx.compose.runtime.mutableStateOf(true)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            CoverChangeEffect(gated)
+            if (!gated) {
+                val nav = androidx.navigation.compose.rememberNavController()
+                androidx.navigation.compose.NavHost(nav, startDestination = "request") {
+                    composable("request") {
+                        val settled by rememberDecisionSettled(swapped = false)
+                        frames += settled
+                        Text(if (settled) "settled" else "settling")
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 2)
+        gated = false
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(48)
+        org.junit.Assert.assertTrue("composed", frames.isNotEmpty())
+        org.junit.Assert.assertTrue("no frame live after the gate: $frames", frames.none { it })
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /**
+     * System Back on a critical use's result over request A is the NavHost's own pop, and A is live at once (the chosen
+     * behaviour: only the screen's own close and its in-place primary reveal settling). Pinned so a change is deliberate.
+     */
+    @Test
+    fun systemBackOnACriticalResultRevealsTheRequestUnderItLive() {
+        rule.mainClock.autoAdvance = false
+        lateinit var nav: androidx.navigation.NavHostController
+        lateinit var back: androidx.activity.OnBackPressedDispatcher
+        val frames = mutableListOf<Boolean>()
+        val use = Approval.CriticalUse("u1", "c1", "Key", "Seed", "sign", "", "00", null, now, null)
+        rule.setContent {
+            back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            nav = androidx.navigation.compose.rememberNavController()
+            androidx.navigation.compose.NavHost(nav, startDestination = "a") {
+                composable("a") {
+                    val settled by rememberDecisionSettled(swapped = false)
+                    frames += settled
+                    Text(if (settled) "settled" else "settling")
+                }
+                composable("result") { CriticalResult("ok", use, onFinish = {}, modifier = androidx.compose.ui.Modifier) }
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        rule.runOnIdle { nav.navigate("result") }
+        rule.mainClock.advanceTimeBy(DECISION_SETTLE_MS * 2)
+        frames.clear()
+        rule.runOnIdle { back.onBackPressed() }
+        rule.mainClock.advanceTimeBy(64) // the pop's first frames, well inside its fade
+        org.junit.Assert.assertEquals(listOf("a"), nav.currentBackStack.value.mapNotNull { it.destination.route })
+        org.junit.Assert.assertTrue("A is composed again", frames.isNotEmpty())
+        org.junit.Assert.assertEquals("A's first frame after the pop", true, frames.first())
+    }
+
+    /**
+     * A request already composed and live when a call's screen comes up is armed in that same pass (not only after its
+     * SideEffect), so no frame under the call counts as settled.
+     */
+    @Test
+    fun aRequestIsArmedInThePassACallScreenComesUp() {
+        rule.mainClock.autoAdvance = false
+        var call by androidx.compose.runtime.mutableStateOf(false)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCallScreenShown provides call) {
+                val settled by rememberDecisionSettled(swapped = false)
+                frames += settled
+                Text(if (settled) "settled" else "settling")
+            }
+        }
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals(true, frames.last())
+        frames.clear()
+        call = true
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeBy(16)
+        org.junit.Assert.assertEquals("the pass the call comes up", false, frames.first())
+    }
 }

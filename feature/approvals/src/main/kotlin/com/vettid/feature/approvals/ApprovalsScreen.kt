@@ -1596,7 +1596,8 @@ internal fun rememberDecisionSettled(swapped: Boolean = true): androidx.compose.
         androidx.compose.runtime.mutableStateOf(ApprovalsDeciding.coverChanging)
     }
     androidx.compose.runtime.SideEffect { if (coverNow) coveredSince = true }
-    val armed = swapped || epoch != epochAtOpen || coveredSince
+    // coverNow too: in the pass a call's screen comes up, coveredSince is set only after it (a SideEffect).
+    val armed = swapped || epoch != epochAtOpen || coveredSince || coverNow
     val inFront = !overlay && state.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
         !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
         !com.vettid.core.ui.components.LocalCallScreenShown.current
