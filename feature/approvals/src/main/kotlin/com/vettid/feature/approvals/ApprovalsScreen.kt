@@ -228,7 +228,7 @@ fun CoverChangeEffect(up: Boolean) {
 /**
  * The shell's two covers, [gated] (the release gate) and [call] (a call's screen), each a [CoverChangeEffect], composed before
  * [content], which holds the shell and its NavHost: so a request screen composed for the first time in the pass a cover goes
- * starts armed (`DecisionRevealTest`). [content] fills the screen.
+ * starts armed (`DecisionRevealTest.theShellsCoversArmARequestComposedInThePassEitherGoes`). [content] fills the screen.
  */
 @Composable
 fun ShellCovers(gated: Boolean, call: Boolean, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
