@@ -771,6 +771,16 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     /** When set, [transferInWaiting] throws it (the screen cannot read the transfer back). */
     var waitingFailure: VaultFailure? = null
 
+    /** (#491 pair) The transfer device stopped after a drop it could not save ([MoveRepository.transferDeviceStopped]). */
+    override var transferDeviceStopped = false
+
+    override suspend fun endStoppedTransferSession() {
+        call("endStoppedTransferSession")
+    }
+
+    /** When set, [transferInWaiting] throws it: another failure than the vault's (no session, the fallback read). */
+    var waitingThrows: Exception? = null
+
     /** Gates for the next [transferInWaiting] reads, one each in order: the read waits for it, then reads. */
     val waitingGates = ArrayDeque<kotlinx.coroutines.CompletableDeferred<Unit>>()
 
@@ -778,6 +788,7 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     override suspend fun transferInWaiting(): com.vettid.core.data.vault.TransferInWaiting? {
         waitingGates.removeFirstOrNull()?.await()
         waitingFailure?.let { throw it }
+        waitingThrows?.let { throw it }
         return waitingTransfer
     }
 

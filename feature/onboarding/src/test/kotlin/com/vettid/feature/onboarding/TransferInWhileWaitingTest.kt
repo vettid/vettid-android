@@ -124,12 +124,14 @@ class TransferInWhileWaitingTest : TransferInWaitingFixture() {
         val vm = waitingFor(120)
         pasteBeforeTheReadBack(vm, other)
         // As in the device: memory no longer holds the transfer when the drop's save fails and it throws.
-        vault.abandonFailure = IllegalStateException("the drop's save failed")
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved") // as the guard hands on the device's
         vault.abandonFailureDrops = true
         vm.confirmCancel()
         advanceTimeBy(100)
         assertFalse("transferIn" in vault.calls)
-        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        // (#491 pair, M2) Never read as cancelled: the file still holds the transfer, so whether the cancel took is not known.
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue(vm.uiState.value.cancelUnknown)
     }
 
     @Test

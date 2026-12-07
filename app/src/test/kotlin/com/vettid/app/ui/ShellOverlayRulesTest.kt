@@ -10,7 +10,8 @@ import java.io.File
  *    deliberate addition to the list, with its condition in a tested UI-state property;
  *  - no screen opens a window of its own (a dialog, sheet, menu, popup) except through the wrappers in `:core:ui`
  *    `ShellOverlays.kt`, which are not composed while the check covers the shell. The root dialogs of `VettIdApp.kt` (the app
- *    lock and the vault's start, outside the shell) are the one exception.
+ *    lock and the vault's start, outside the shell) are the one exception; (#19922) the root's "Finish the move" dialog is
+ *    not one: it goes through `GuardedRootDialog`, which follows the shell's guard (`ShellCover.kt`).
  * (detekt's `ForbiddenImport` refuses the imports; this also refuses fully qualified uses, which no detekt rule without type
  * resolution can.)
  */
@@ -39,6 +40,9 @@ class ShellOverlayRulesTest {
             "feature/connections/src/main/kotlin/com/vettid/feature/connections/ShareLocation.kt",
             "feature/connections/src/main/kotlin/com/vettid/feature/connections/LocationViews.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/ItemEditScreen.kt",
+            // (#19922) The Finish-the-move dialog, drawn at the root, takes the shell's guard into its window (`ShellCover.kt`);
+            // its condition is `FinishMoveUiState.holdsInput`.
+            "feature/onboarding/src/main/kotlin/com/vettid/feature/onboarding/FinishMove.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/RuleEditScreen.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/SharingScreens.kt",
             "feature/items/src/main/kotlin/com/vettid/feature/items/SnackImportScreen.kt",
