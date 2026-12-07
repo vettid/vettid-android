@@ -30,7 +30,7 @@ internal class CameraOps(
         } catch (_: RejectedExecutionException) {
             return exec.awaitTermination(ms, TimeUnit.MILLISECONDS)
         }
-        // Anything but the mark run in time (a timeout, an interrupt) is "still busy" (review L3).
+        // Anything but the mark run in time (a timeout, an interrupt) is "still busy".
         return runCatching { mark.get(ms, TimeUnit.MILLISECONDS) }.isSuccess
     }
 

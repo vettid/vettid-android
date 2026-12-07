@@ -122,8 +122,9 @@ internal object SharedStack {
  * receiver each carry a frame cryptor, enabled before any SDP is applied, keyed per direction
  * (docs/calls/CALL-MEDIA.md §4, §7).
  *
- * Everything of the stack is touched on one worker thread. The engine never sees an address it does not pass on
- * and keeps no key: [setKeys] hands the keys to the stack's key provider and wipes them.
+ * Everything of the stack is touched on one worker thread, except the camera capturer's own calls, which run in order
+ * on a camera thread of their own ([CameraOps]) so that a stuck camera never holds the worker. The engine never sees an
+ * address it does not pass on and keeps no key: [setKeys] hands the keys to the stack's key provider and wipes them.
  *
  * NOT exercised by unit tests (it needs the native library): the two-phone tests of C1 are its test, and
  * `FrameFormatDeviceTest` (androidTest) runs two engines against each other on one phone and reads every frame they
@@ -164,7 +165,7 @@ class WebRtcMediaEngine private constructor(
 
     // (C4) Video, on the worker. The video transceiver is found by its sender's id, as the audio one is.
     private val camera = CallCamera(
-        factory, appContext, egl,
+        WebRtcCameraStack(factory, appContext, egl),
         post = { onWorker(it) },
         onFacing = { channel.trySend(MediaEvent.Camera(it)) },
         onFailed = { channel.trySend(MediaEvent.CameraStopped) },
@@ -702,7 +703,7 @@ class WebRtcMediaEngine private constructor(
     /** A video sender of this device's own: a new transceiver, its codecs, its bitrate and its cryptors, then the SDP. */
     private fun addVideoSender(pc: PeerConnection, camera: Boolean) {
         val t = pc.addTransceiver(
-            this.camera.track(camera),
+            this.camera.track(camera).video,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf(STREAM_ID)),
         )
         prepareVideo(t)
@@ -714,7 +715,7 @@ class WebRtcMediaEngine private constructor(
      * has no camera and the section is rejected before the answer.
      */
     private fun addVideoReceiver(pc: PeerConnection, camera: Boolean) {
-        pc.addTrack(this.camera.track(camera), listOf(STREAM_ID))
+        pc.addTrack(this.camera.track(camera).video, listOf(STREAM_ID))
         val t = pc.transceivers.last { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.isStopped }
         prepareVideo(t)
     }
