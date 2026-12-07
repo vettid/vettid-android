@@ -36,7 +36,7 @@ tasks.withType<Test>().configureEach {
     inputs.files(
         rootProject.fileTree(rootProject.projectDir) {
             include("**/*.gradle.kts", "**/src/**/*.kt", "**/src/**/*.java")
-            exclude("**/build/**", "**/.gradle/**")
+            exclude("**/build/**", "**/.gradle/**", "**/.claude/**", "**/local/**")
         },
     ).withPropertyName("buildFiles").withPathSensitivity(PathSensitivity.RELATIVE)
 }
