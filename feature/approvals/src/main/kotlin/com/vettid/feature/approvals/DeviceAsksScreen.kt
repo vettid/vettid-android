@@ -16,6 +16,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.currentStateAsState
 import com.vettid.core.data.account.AccountNames
 import com.vettid.core.data.social.Approval
 import com.vettid.core.data.social.DataView
@@ -380,6 +382,7 @@ private fun HeldFacts(held: HeldShow?, who: String) {
 @Suppress("CyclomaticComplexMethod")
 private fun DeviceOutcomeScreen(a: Approval.DeviceRequest, o: DeviceOutcome, actions: DecisionActions, modifier: Modifier) {
     FinishWhenLeft(actions.onFinish)
+    LeaveAfterConfirmation(o.leavesByItself, actions.onFinish)
     val who = deviceSentenceInline(a)
     val text = when (o) {
         is DeviceOutcome.Allowed ->
@@ -415,6 +418,34 @@ private fun DeviceOutcomeScreen(a: Approval.DeviceRequest, o: DeviceOutcome, act
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.testTag("device_pin_recorded"),
             )
+        }
+    }
+}
+
+/**
+ * A plain success is shown for [CONFIRMATION_MS], then the screen leaves ([onLeave]: the member's prior screen). The second runs
+ * only while the screen is in front (resumed, no overlay or call screen, not under the daily check), so a result that lands
+ * unseen waits to be seen. The delay is the accessibility timeout when the system sets one; with touch exploration (no timeout)
+ * the screen does not leave by itself and OK stays. The title is announced by the screen's pane title. The button stays: a tap
+ * leaves at once.
+ */
+@Composable
+internal fun LeaveAfterConfirmation(leaves: Boolean, onLeave: () -> Unit) {
+    val leave by androidx.compose.runtime.rememberUpdatedState(onLeave)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateAsState()
+    val overlay by ApprovalsDeciding.overlayCovers.collectAsState()
+    val inFront = !overlay && state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+        !com.vettid.core.ui.components.LocalCheckCovered.current && !com.vettid.core.ui.components.LocalCheckComing.current &&
+        !com.vettid.core.ui.components.LocalCallScreenShown.current
+    val accessibility = androidx.compose.ui.platform.LocalAccessibilityManager.current
+    val delayMs = accessibility?.calculateRecommendedTimeoutMillis(
+        CONFIRMATION_MS, containsIcons = false, containsText = true, containsControls = true,
+    ) ?: CONFIRMATION_MS
+    LaunchedEffect(leaves, inFront, delayMs) {
+        if (leaves && inFront && delayMs != Long.MAX_VALUE) {
+            kotlinx.coroutines.delay(delayMs)
+            leave()
         }
     }
 }

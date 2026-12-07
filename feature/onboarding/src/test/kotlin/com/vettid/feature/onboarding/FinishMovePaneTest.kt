@@ -3,6 +3,8 @@ package com.vettid.feature.onboarding
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextInput
@@ -60,5 +62,47 @@ class FinishMovePaneTest {
         rule.setContent { FinishMovePane(FinishMoveUiState(failure = FailureKind.NOT_SUPPORTED), vm, onDone = {}) }
         rule.onNodeWithTag("finish_move_no_user_guid").assertDoesNotExist()
         rule.onNodeWithText("does not support this yet", substring = true).assertExists()
+    }
+
+    /**
+     * (#19922, VAULT-MESSAGING §3.6.5) Under the shell's guard (which the root hands the dialog's window), a typed PIN is input
+     * the daily check waits for, and the check covering wipes it.
+     */
+    @Test
+    fun aTypedPinIsHeldAndWipedWhenTheCheckCovers() {
+        val vm = FinishMoveViewModel(FakeVault(AppPhase.Unlocked))
+        val guard = com.vettid.core.ui.components.InputGuard()
+        rule.setContent {
+            val state by vm.uiState.collectAsState()
+            androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalInputGuard provides guard) {
+                FinishMovePane(state, vm, onDone = {})
+            }
+        }
+        rule.waitForIdle()
+        org.junit.Assert.assertFalse("nothing typed: nothing held", guard.active)
+        rule.onNodeWithTag("finish_move_pin").performTextInput("975310")
+        rule.waitForIdle()
+        org.junit.Assert.assertTrue("a typed PIN is held", guard.active)
+        rule.runOnIdle { guard.cover() }
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals("", vm.uiState.value.pin)
+        org.junit.Assert.assertFalse(guard.active)
+    }
+
+    /** (#19922) The check's wipe blanks the PIN only: a failure's reason is still there when the check has passed. */
+    @Test
+    fun theWipeKeepsTheFailure() {
+        val vm = FinishMoveViewModel(FakeVault(AppPhase.Unlocked))
+        vm.setPin("975310")
+        val field = FinishMoveViewModel::class.java.getDeclaredField("state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val flow = field.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<FinishMoveUiState>
+        flow.value = flow.value.copy(failure = FailureKind.NETWORK)
+        vm.wipePin()
+        org.junit.Assert.assertEquals("", vm.uiState.value.pin)
+        org.junit.Assert.assertEquals(FailureKind.NETWORK, vm.uiState.value.failure)
+        org.junit.Assert.assertTrue(FinishMoveUiState(pin = "1").holdsInput)
+        org.junit.Assert.assertTrue("a finish running holds the check", FinishMoveUiState(busy = true).holdsInput)
+        org.junit.Assert.assertFalse(FinishMoveUiState().holdsInput)
     }
 }

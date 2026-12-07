@@ -17,7 +17,8 @@ class AppShellCheckWiringTest {
 
     @Test
     fun theShellProvidesTheGuardAndTheCoverOfItsOwnCheck() {
-        assertTrue(code.contains("val inputGuard = remember { InputGuard() }"))
+        // (#19922) The guard is the root's (`ShellCover`), so its "Finish the move" dialog follows it too.
+        assertTrue(code.contains("val inputGuard = shellCover.guard"))
         assertEquals(1, code.count { it.startsWith("val cover = rememberOwnerCheckMode(gate, onList, inputGuard,") })
         assertTrue(code.contains("LocalInputGuard provides inputGuard,"))
         assertTrue(code.contains("LocalCheckCovered provides cover.covered,"))

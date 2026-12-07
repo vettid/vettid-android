@@ -6,6 +6,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,7 +51,6 @@ import com.vettid.core.data.wallet.TransactionsRoute
 import com.vettid.core.notify.NotificationOpenInbox
 import com.vettid.core.notify.Visible
 import com.vettid.core.ui.components.InfoBanner
-import com.vettid.core.ui.components.InputGuard
 import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.LocalCheckCovered
@@ -91,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import com.vettid.feature.approvals.approvalsDestination
+import com.vettid.feature.approvals.isFrontEntry
 import com.vettid.feature.connections.connectionsDestination
 import com.vettid.feature.credential.credentialDestination
 import com.vettid.feature.devices.DeviceRoute
@@ -170,6 +171,8 @@ fun AppShell(
     alarm: CredentialAlarm?,
     onLockVault: () -> Unit,
     onEnableAppLock: (com.vettid.core.data.prefs.AppLockMethod) -> Unit,
+    /** (#19922) The root's: the "Finish the move" dialog, drawn outside the shell, follows this guard too. */
+    shellCover: ShellCover = remember { ShellCover() },
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -212,7 +215,11 @@ fun AppShell(
     // (#19721 step 4) "Your vault isn't answering", never during a call.
     val silentVm: VaultSilentViewModel = hiltViewModel()
     val silentShown by silentVm.shown.collectAsStateWithLifecycle()
-    val inputGuard = remember { InputGuard() }
+    val inputGuard = shellCover.guard
+    DisposableEffect(shellCover) {
+        shellCover.shellIn()
+        onDispose { shellCover.shellOut() }
+    }
     // (Owner b, GC #20067) The ways out that would drop a typed, unsigned payment ask first; a draft that goes (a lock, the
     // payment signed) drops the question.
     val sendDraft by shell.sendDraft.collectAsStateWithLifecycle()
@@ -247,6 +254,8 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
+    // (#472 recheck 6, as the iPhone's #372) The release gate replaces the shell, and lifts: a request screen across it settles.
+    com.vettid.feature.approvals.CoverChangeEffect(gated)
     // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
     // taken up again when it lifts).
     LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }
@@ -279,6 +288,9 @@ fun AppShell(
     val open by shell.openApprovals.collectAsStateWithLifecycle()
     // Not under a call's screen either, which covers the shell. Remembered: the top bars recompose only when it changes.
     val callShown = LocalCallScreenShown.current
+    // (owner a, GC #21755, 1) A call's screen comes up over the shell, or closes: a request screen under it settles before its
+    // decisions go live, and one opened under it too.
+    com.vettid.feature.approvals.CoverChangeEffect(callShown)
     // Always the list, never the single request, even at 1 (6).
     val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }
     val indicator = remember(open, gate.gated, current, callShown) {
@@ -298,7 +310,7 @@ fun AppShell(
     val onList = current?.let { d -> TopLevelDestination.entries.any { t -> d.hierarchy.any { it.hasRoute(t.routeClass) } } } ?: true
     // (ANDROID-PLAN 0.1.124) The check's "Check passed" tick is held: the check stays in front for it.
     var tickShowing by remember { mutableStateOf(false) }
-    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing })
+    val cover = rememberOwnerCheckMode(gate, onList, inputGuard, asked, holds = { tickShowing }, heldOff = shellCover.finishing)
     SideEffect { checkComing.value = cover.coming }
     val checkMode = cover.mode
     // Release R: the owner check sent right after an unlock that cancelled a recovery did not pass; the check screen
@@ -475,6 +487,7 @@ fun AppShell(
                                 navigate = navigate,
                                 onBack = back,
                                 onLeaveDetail = navController::leaveApprovalDetail,
+                                isFront = navController::isFrontEntry,
                                 onOpenPairing = { navigate(PairRoute(held = true)) },
                                 onShareLocation = { id, request ->
                                     navController.navigate(ConnectionDetailRoute(id, request)) { launchSingleTop = true }
@@ -623,6 +636,7 @@ fun AppShell(
         runTapEffect(
             tap, gated, tapWait,
             resolve = { id -> shell.openItem(id)?.let { shell.tapTarget(it) } },
+            hasItem = shell::hasItem,
             consume = { shell.tapTaken(it) },
         ) { t, target, waited ->
             when (t) {
@@ -787,13 +801,13 @@ internal class ApprovalOpener(
     fun resume() {
         val key = pending.value ?: return
         val front = nav.approvalEntryInFront()
-        // A waiting tap that replaces another request's screen: its hold may have ended during the recreation (holds are memory),
-        // so it is a swap under the member's finger all the same, gated or not (GC #20745).
-        val swaps = front != null && front.key != key
         when {
             // The screen in front still holds an answer on its way (or the shell is gated): wait as a tap does, and decide then.
-            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = swaps)
-            stillOpen(key) -> open(key, swapped = swaps)
+            // The same request in front: kept as it is (its typed password and choices stay), settling or not.
+            front != null && front.key == key && !gated() -> pending.value = null
+            // (#472 recheck 3) A pending request has waited by definition (a held screen, the gate, the lock): it settles.
+            front != null && front.key != key && ApprovalsDeciding.isHeld(front.key) || gated() -> open(key, swapped = true)
+            stillOpen(key) -> open(key, swapped = true)
             else -> openList()
         }
     }

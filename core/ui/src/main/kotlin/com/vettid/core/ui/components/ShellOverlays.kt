@@ -127,3 +127,27 @@ fun DropdownMenu(
         content = content,
     )
 }
+
+/**
+ * (#19922) A dialog the app's root draws outside the shell (the "Finish the move" dialog) that still follows the shell's daily
+ * check (VAULT-MESSAGING §3.6.5): its window takes the shell's [guard] (its fields report their input and register their
+ * wipe), reports while it opens as the shell's own windows do, and is not composed while the guard covers. [guard] is made by
+ * the root and handed to the shell, so it is there from the first frame of both; with no shell composed it never covers.
+ */
+@Composable
+fun GuardedRootDialog(
+    guard: InputGuard,
+    onDismissRequest: () -> Unit,
+    properties: DialogProperties = DialogProperties(),
+    content: @Composable () -> Unit,
+) {
+    if (guard.covering) return
+    androidx.compose.runtime.CompositionLocalProvider(LocalInputGuard provides guard) {
+        val report = rememberWindowReport()
+        androidx.compose.ui.window.Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+            content()
+            // After the content: its fields have reported their input and registered their wipe when the window says it is shown.
+            WindowShown(report)
+        }
+    }
+}
