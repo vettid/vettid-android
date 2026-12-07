@@ -40,7 +40,8 @@ class InputGuardHooksTest {
 
     /** The repository's own folders only: no build output, and nothing untracked a developer's machine may hold. */
     private fun ours(root: File, dir: File): Boolean =
-        dir == root || (dir.name !in NOT_OURS && !File(dir, ".git").exists())
+        dir == root ||
+            (dir.name !in NOT_OURS && !(dir.name == "local" && dir.parentFile == root) && !File(dir, ".git").exists())
 
     /** Every source file of a source set that can build an app. */
     private fun appSources(root: File): List<File> = root.walk()
@@ -63,13 +64,18 @@ class InputGuardHooksTest {
         val root = tmp.newFolder("repo")
         fun put(path: String, text: String) = File(root, path).apply { parentFile.mkdirs(); writeText(text) }
         put("app/src/main/kotlin/A.kt", "class A")
+        // A package folder named local is the repository's: read.
+        put("app/src/main/kotlin/x/local/C.kt", "class C")
         put("app/build.gradle.kts", "dependencies { }")
         for (dir in listOf(".claude/worktrees/w1", "local/scratch", "nested")) {
             put("$dir/app/src/main/kotlin/B.kt", "fun x() = openWindowThatNeverShows()")
             put("$dir/app/build.gradle.kts", "implementation(testFixtures(project(\":core:ui\")))")
         }
         File(root, "nested/.git").writeText("gitdir: elsewhere")
-        assertEquals(listOf("app/src/main/kotlin/A.kt"), appSources(root).map { it.relativeTo(root).invariantSeparatorsPath })
+        assertEquals(
+            listOf("app/src/main/kotlin/A.kt", "app/src/main/kotlin/x/local/C.kt"),
+            appSources(root).map { it.relativeTo(root).invariantSeparatorsPath }.sorted(),
+        )
         assertEquals(listOf("app/build.gradle.kts"), buildFiles(root).map { it.relativeTo(root).invariantSeparatorsPath })
     }
 
@@ -157,7 +163,8 @@ class InputGuardHooksTest {
         }.toList()
 
     private companion object {
-        val NOT_OURS = setOf("build", ".gradle", ".git", ".claude", "local")
+        /** Skipped at any depth; `local` (a developer's own folder) only at the repository's root. */
+        val NOT_OURS = setOf("build", ".gradle", ".git", ".claude")
         val SRC_DIR = Regex("""\b(?:srcDirs?|setSrcDirs)\s*\(""")
         val TEST_FOLDER = Regex("""(?:^|[/"'])(?:testFixtures|androidTest(?:[A-Z]\w*)?|test(?:[A-Z]\w*)?)(?:[/"']|$)""")
         val TEST_SET = Regex("""["'](?:test|androidTest)\w*["']""")
