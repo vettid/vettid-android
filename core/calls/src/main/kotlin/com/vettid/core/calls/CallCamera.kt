@@ -279,6 +279,8 @@ internal class CallCamera<T : CameraTrack>(
     private fun start(cam: CameraCapturer) {
         captureGen++
         val gen = captureGen
+        // Opened here on the worker, never in the op below: there it would come after the op's own generation check, and
+        // a Camera off decided in between would shut the gate before it opened, letting the camera's frames through.
         cam.frames(true)
         ops.run {
             if (gen != captureGen) return@run
