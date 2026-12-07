@@ -202,7 +202,7 @@ object ApprovalsDeciding {
  * [ApprovalsDeciding.coverUp] on each change, never on the first composition (a rotation changes nothing). The value seen
  * last is saved, so a cover that came up or went while the activity was recreated still counts as a change.
  *
- * The shell composes it before its NavHost (`ApprovalOpenTest` holds the order): in the pass where [up] changes it marks the
+ * The shell composes it before its NavHost, through [ShellCovers]: in the pass where [up] changes it marks the
  * change at once ([ApprovalsDeciding.coverChanging]), so a request screen composed for the first time in that same pass starts
  * armed; the epoch's bump comes a frame later. That is the case for every request screen when the release gate lifts: the
  * NavHost is not composed under the gate, so each one is composed afresh in the pass the gate goes. "This phone can't use
@@ -223,6 +223,18 @@ fun CoverChangeEffect(up: Boolean) {
         }
     }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { ApprovalsDeciding.coverChangeSeen() } }
+}
+
+/**
+ * The shell's two covers, [gated] (the release gate) and [call] (a call's screen), each a [CoverChangeEffect], composed before
+ * [content], which holds the shell and its NavHost: so a request screen composed for the first time in the pass a cover goes
+ * starts armed (`DecisionRevealTest`). [content] fills the screen.
+ */
+@Composable
+fun ShellCovers(gated: Boolean, call: Boolean, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    CoverChangeEffect(gated)
+    CoverChangeEffect(call)
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), content = content)
 }
 
 /**
