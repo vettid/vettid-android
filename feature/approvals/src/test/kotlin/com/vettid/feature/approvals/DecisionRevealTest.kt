@@ -361,6 +361,69 @@ class DecisionRevealTest {
     }
 
     /**
+     * The shell's own covers ([ShellCovers], as AppShell composes them around its NavHost): each change of either bumps the
+     * epoch, and a request screen composed for the first time in the pass the gate lifts or a call's screen goes starts armed.
+     * Wrapping an effect in `key(…)` (a new effect each change, which then sees no change) or composing it after the host fails.
+     */
+    @Test
+    fun theShellsCoversArmARequestComposedInThePassEitherGoes() {
+        rule.mainClock.autoAdvance = false
+        var gated by androidx.compose.runtime.mutableStateOf(true)
+        var call by androidx.compose.runtime.mutableStateOf(false)
+        var shown by androidx.compose.runtime.mutableStateOf(true)
+        val frames = mutableListOf<Boolean>()
+        rule.setContent {
+            ShellCovers(gated = gated, call = call) {
+                androidx.compose.runtime.CompositionLocalProvider(com.vettid.core.ui.components.LocalCallScreenShown provides call) {
+                    if (!gated && shown) {
+                        val nav = androidx.navigation.compose.rememberNavController()
+                        androidx.navigation.compose.NavHost(nav, startDestination = "request") {
+                            composable("request") {
+                                val settled by rememberDecisionSettled(swapped = false)
+                                frames += settled
+                                Text(if (settled) "settled" else "settling")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun pass(ms: Long) {
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            rule.mainClock.advanceTimeBy(ms)
+        }
+        pass(DECISION_SETTLE_MS * 2)
+        org.junit.Assert.assertTrue("nothing under the gate", frames.isEmpty())
+
+        // The gate lifts: the NavHost and its request are composed afresh in that pass.
+        var epoch = ApprovalsDeciding.coverEpoch.value
+        gated = false
+        pass(48)
+        org.junit.Assert.assertNotEquals("the gate's change bumps", epoch, ApprovalsDeciding.coverEpoch.value)
+        org.junit.Assert.assertTrue("composed", frames.isNotEmpty())
+        org.junit.Assert.assertTrue("no frame live after the gate: $frames", frames.none { it })
+        pass(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+
+        // A call's screen comes up and the request goes; the call ends in the pass the request is composed again.
+        epoch = ApprovalsDeciding.coverEpoch.value
+        call = true
+        shown = false
+        pass(DECISION_SETTLE_MS * 2)
+        org.junit.Assert.assertNotEquals("the call's coming bumps", epoch, ApprovalsDeciding.coverEpoch.value)
+        epoch = ApprovalsDeciding.coverEpoch.value
+        frames.clear()
+        call = false
+        shown = true
+        pass(16)
+        org.junit.Assert.assertEquals("its first frame as the call goes", false, frames.first())
+        pass(32)
+        org.junit.Assert.assertNotEquals("the call's going bumps", epoch, ApprovalsDeciding.coverEpoch.value)
+        pass(DECISION_SETTLE_MS + 100)
+        rule.onNodeWithText("settled").assertExists()
+    }
+
+    /**
      * System Back on a critical use's result over request A is the NavHost's own pop, and A is live at once (the chosen
      * behaviour: only the screen's own close and its in-place primary reveal settling). Pinned so a change is deliberate.
      */

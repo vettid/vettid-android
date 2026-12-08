@@ -254,8 +254,6 @@ fun AppShell(
     val gated = openScreen != OpenAppScreen.SHELL
     // (§4 "The approvals indicator" 9) Every way to a request's screen: replaced for another request, kept for the same one.
     val gatedNow by rememberUpdatedState(gated)
-    // (#472 recheck 6, as the iPhone's #372) The release gate replaces the shell, and lifts: a request screen across it settles.
-    com.vettid.feature.approvals.CoverChangeEffect(gated)
     // A way out waiting on the question ends with the draft, and while the release gate replaces the shell (the tap is not
     // taken up again when it lifts).
     LaunchedEffect(sendDraft, gated, leaveGate.pending) { if (!sendDraft || gated) leaveGate.cancel() }
@@ -288,9 +286,6 @@ fun AppShell(
     val open by shell.openApprovals.collectAsStateWithLifecycle()
     // Not under a call's screen either, which covers the shell. Remembered: the top bars recompose only when it changes.
     val callShown = LocalCallScreenShown.current
-    // (owner a, GC #21755, 1) A call's screen comes up over the shell, or closes: a request screen under it settles before its
-    // decisions go live, and one opened under it too.
-    com.vettid.feature.approvals.CoverChangeEffect(callShown)
     // Always the list, never the single request, even at 1 (6).
     val openApprovalsList = remember(navController) { { leaveGate.leave { navController.navigateTopLevel(ApprovalsRoute) } } }
     val indicator = remember(open, gate.gated, current, callShown) {
@@ -342,7 +337,10 @@ fun AppShell(
         // A frame while it is not known whether the check waits (a new composition): nothing of the vault is drawn,
         // read out or touched.
         .then(if (cover.undecided) Modifier.alpha(0f).consumeAllPointers() else Modifier)
-    Box(Modifier.fillMaxSize()) {
+    // The covers the shell sees, then everything under them, the NavHost included (ShellCovers): the release gate replaces the
+    // shell and lifts (#472 recheck 6, as the iPhone's #372), a call's screen comes up over it or closes (owner a, GC #21755, 1);
+    // a request screen across either settles before its decisions go live, and one composed in the pass a cover goes too.
+    com.vettid.feature.approvals.ShellCovers(gated = gated, call = callShown) {
         if (gated) {
             ReleaseRequiredGate(
                 screen = openScreen,
