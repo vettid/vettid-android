@@ -317,6 +317,25 @@ class CallCameraTest {
     }
 
     /**
+     * Camera on then off while its start waits behind the camera's thread: the gate opened by Camera on is shut again by
+     * Camera off on the worker, and the start that then never runs cannot open it. Opening the gate inside the queued
+     * start instead would race its generation check.
+     */
+    @Test
+    fun aStartOvertakenWhileItWaitsLeavesTheGateShut() {
+        capturing()
+        val cam = stack.capturers[0]
+        onWorker { camera.setWanted(false, active = true) }
+        val hold = holdTheCameraThread()
+        onWorker { camera.setWanted(true, active = true) }
+        onWorker { camera.setWanted(false, active = true) }
+        hold.countDown()
+        settle()
+        cam.frame()
+        assertEquals("no camera frame reached the source: $frames", emptyList<String>(), frames.filter { it.startsWith("c") })
+    }
+
+    /**
      * A switch error that restarts the camera (Camera off and on while it ran) and finds no camera to open: the start
      * Camera on queued, still waiting behind the camera's thread, never runs on the camera let go.
      */

@@ -83,7 +83,7 @@ internal class WebRtcCameraStack(
     }
 
     /** The source's observer as the camera writes into it: its frames only while [passing]; the rest always. */
-    private class Gated(private val observer: CapturerObserver, private val passing: AtomicBoolean) : CapturerObserver {
+    internal class Gated(private val observer: CapturerObserver, private val passing: AtomicBoolean) : CapturerObserver {
         override fun onCapturerStarted(success: Boolean) = observer.onCapturerStarted(success)
 
         override fun onCapturerStopped() = observer.onCapturerStopped()
