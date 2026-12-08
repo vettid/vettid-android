@@ -173,6 +173,7 @@ internal class CallCamera<T : CameraTrack>(
      * on it. One that cannot be opened is the camera failing ([reopen]): black frames, off, and told.
      */
     private fun restart() {
+        capturer?.frames(false)
         captureGen++
         if (capturing) capturer?.let { c -> ops.run { c.stopCapture() } }
         capturing = false
@@ -186,6 +187,7 @@ internal class CallCamera<T : CameraTrack>(
      * nothing can start it again until a new camera track is made.
      */
     fun stop() {
+        capturer?.frames(false) // its frames stop now, whatever the camera's thread is doing
         stopBlack()
         captureGen++ // an event of the capture stopped here is stale, and a start still queued does not run
         if (capturing) capturer?.let { c -> ops.run { c.stopCapture() } }
@@ -243,6 +245,7 @@ internal class CallCamera<T : CameraTrack>(
 
     /** The camera stopped on its own: off (black frames, still encrypted) until the member turns it on again. */
     private fun failed(letGo: Boolean = false) {
+        capturer?.frames(false)
         captureGen++
         if (capturing) capturer?.let { c -> ops.run { c.stopCapture() } }
         capturing = false
@@ -258,6 +261,9 @@ internal class CallCamera<T : CameraTrack>(
         if (wanted) {
             if (!capturing) start(cam)
         } else {
+            // Its frames stop now: a start that already ran on the camera's thread may still open the camera before the
+            // stop queued behind it runs.
+            cam.frames(false)
             captureGen++ // an event of the capture stopped on purpose is stale, and a start still queued does not run
             if (capturing) ops.run { cam.stopCapture() }
             capturing = false
@@ -273,6 +279,9 @@ internal class CallCamera<T : CameraTrack>(
     private fun start(cam: CameraCapturer) {
         captureGen++
         val gen = captureGen
+        // Opened here on the worker, never in the op below: there it would come after the op's own generation check, and
+        // a Camera off decided in between would shut the gate before it opened, letting the camera's frames through.
+        cam.frames(true)
         ops.run {
             if (gen != captureGen) return@run
             val ok = runCatching { cam.startCapture(WIDTH, HEIGHT, FPS) }.isSuccess

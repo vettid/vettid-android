@@ -2,6 +2,7 @@ package com.vettid.core.calls
 
 import android.content.Context
 import org.webrtc.Camera2Enumerator
+import org.webrtc.CapturerObserver
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.EglBase
 import org.webrtc.JavaI420Buffer
@@ -11,6 +12,7 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** [CameraStack] on libwebrtc: [factory]'s sources and tracks, and the phone's cameras ([context], [egl]; null: no video). */
 internal class WebRtcCameraStack(
@@ -58,7 +60,11 @@ internal class WebRtcCameraStack(
         private val context: Context,
         private val source: VideoSource,
     ) : CameraCapturer {
-        override fun initialize() = capturer.initialize(helper, context, source.capturerObserver)
+        private val passing = AtomicBoolean(false)
+
+        override fun initialize() = capturer.initialize(helper, context, Gated(source.capturerObserver, passing))
+
+        override fun frames(open: Boolean) = passing.set(open)
 
         override fun startCapture(width: Int, height: Int, fps: Int) = capturer.startCapture(width, height, fps)
 
@@ -73,6 +79,17 @@ internal class WebRtcCameraStack(
                 override fun onCameraSwitchError(errorDescription: String?) = error(errorDescription)
             }
             capturer.switchCamera(handler, name)
+        }
+    }
+
+    /** The source's observer as the camera writes into it: its frames only while [passing]; the rest always. */
+    internal class Gated(private val observer: CapturerObserver, private val passing: AtomicBoolean) : CapturerObserver {
+        override fun onCapturerStarted(success: Boolean) = observer.onCapturerStarted(success)
+
+        override fun onCapturerStopped() = observer.onCapturerStopped()
+
+        override fun onFrameCaptured(frame: VideoFrame) {
+            if (passing.get()) observer.onFrameCaptured(frame)
         }
     }
 
