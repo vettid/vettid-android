@@ -317,6 +317,23 @@ class CallCameraTest {
     }
 
     /**
+     * The gate opens on the worker the moment Camera on is decided, not when its start runs on the camera's thread: a
+     * gate opened inside the queued start, after its generation check, could be opened just after a Camera off shut it.
+     */
+    @Test
+    fun cameraOnOpensTheGateBeforeItsStartRuns() {
+        capturing()
+        val cam = stack.capturers[0]
+        onWorker { camera.setWanted(false, active = true) }
+        val hold = holdTheCameraThread()
+        onWorker { camera.setWanted(true, active = true) }
+        cam.frame()
+        hold.countDown()
+        settle()
+        assertEquals(listOf("c1"), frames.filter { it.startsWith("c") })
+    }
+
+    /**
      * Camera on then off while its start waits behind the camera's thread: the gate opened by Camera on is shut again by
      * Camera off on the worker, and the start that then never runs cannot open it. Opening the gate inside the queued
      * start instead would race its generation check.
