@@ -265,7 +265,7 @@ internal class CallRoutes(private val now: () -> Long) {
      * A refresh's decision ([AndroidCallAudio.decide]) on the platform's [current] route and the call [devices] listed,
      * after [added] when it follows a device callback's add: the marks it uses are used, and the Speaker tap it holds kept.
      */
-    fun decide(reroute: Boolean, added: Added?, current: AudioRoute?, devices: List<RouteDevice>, currentId: Int? = null): RouteDecision {
+    fun decide(reroute: Boolean, added: Added?, current: AudioRoute?, currentId: Int?, devices: List<RouteDevice>): RouteDecision {
         val facts = RouteFacts(
             reroute = reroute,
             current = current,
@@ -395,7 +395,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
         calls.request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
         val devices = available.mapNotNull { d -> routeOf(d)?.let { RouteDevice(d.id, it) } }
         val inUse = manager.communicationDevice
-        val decision = calls.decide(reroute, added, inUse?.let(::routeOf), devices, inUse?.id)
+        val decision = calls.decide(reroute, added, inUse?.let(::routeOf), inUse?.id, devices)
         decision.set?.let { to -> available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) } }
         decision.ask?.let(::apply)
         flow.value = AudioState(calls.request.shown(manager.communicationDevice?.let(::routeOf)), routes)
@@ -441,11 +441,13 @@ class AndroidCallAudio(context: Context) : CallAudio {
          * route the platform shows is the start, so a tap for one headset is not lost to another of its type being added.
          *
          * The device a reroute of ours sets is placed: for [RouteRequest.HOLD_MS], while it is listed and no request of the
-         * member's is kept, it is the start of the reroutes that follow, and only a headset just added moves the call from
-         * it. So a second callback of the same add (the headset's microphone, a device going), before or just after the
-         * platform applies it, does not send the call to the preferred headset instead. When a reroute is due and the
-         * platform does not report it (not applied yet, refused, or the platform fell back after the route in use went),
-         * it is set again, once per placing.
+         * member's is kept, it is the start of the reroutes that follow. A placed headset is moved from only by a headset
+         * just added; a placed earpiece by any headset ([yields], GC #23770 item 1). So a second callback of the same add
+         * (the headset's microphone, a device going), before or just after the platform applies it, does not send the call
+         * to the preferred headset instead. Known limit: should the platform still list a headset that is going when a
+         * placed earpiece's next callback comes, the earpiece yields to it; the set fails or the headset leaves the list,
+         * and the placing ends. When a reroute is due and the platform does not report the placed device ([reported], by
+         * device id), it is set again, once per placing.
          */
         internal fun decide(f: RouteFacts): RouteDecision {
             val tap = heldTap(f)
@@ -453,7 +455,7 @@ class AndroidCallAudio(context: Context) : CallAudio {
             val due = !f.pending && rerouteDue(f.reroute, f.marked, f.devices)
             val used = if (due) f.marked.intersect(f.devices.map { it.id }.toSet()) else emptySet()
             val start = tap?.route ?: placed?.device?.route ?: f.current
-            val pick = if (due) rerouteTo(start, f.devices, f.marked)?.takeIf { placed == null || it.id in f.marked || yields(placed, it) } else null
+            val pick = if (due) rerouteTo(start, f.devices, f.marked)?.takeIf { movesFrom(placed, it, f.marked) } else null
             val set = pick?.let { Placed(it, f.now + RouteRequest.HOLD_MS) }
                 ?: placed?.takeIf { due && !it.resent && !reported(f, it) }?.copy(resent = true)
             if (set != null) return RouteDecision(used = used, set = set.device, placed = set)
@@ -467,6 +469,10 @@ class AndroidCallAudio(context: Context) : CallAudio {
          */
         private fun yields(placed: Placed, pick: RouteDevice): Boolean =
             placed.device.route !in HEADSETS && pick.route in HEADSETS
+
+        /** Whether [pick] may take the call from the device [placed], if any: one just added, or one [placed] yields to. */
+        private fun movesFrom(placed: Placed?, pick: RouteDevice, marked: Set<Int>): Boolean =
+            placed == null || pick.id in marked || yields(placed, pick)
 
         /**
          * (GC #23770 item 2) Whether the platform reports the placed device: by device id when the platform's device is

@@ -277,25 +277,25 @@ class RouteRequestTest {
         val withBuds = listOf(budsA, earpiece, speaker)
         c.request.ask(sp)
         assertEquals("the tap's own refresh asks for it", sp, c.request.again(ep, listOf(ep, sp, AudioRoute.BLUETOOTH)))
-        assertEquals("kept: nothing of ours", RouteDecision(), c.decide(false, null, ep, withBuds))
+        assertEquals("kept: nothing of ours", RouteDecision(), c.decide(false, null, ep, earpiece.id, withBuds))
         t = 500
         val add = c.added(listOf(3 to AudioRoute.WIRED))
         assertEquals(CallRoutes.Added(Tap(sp, 5_000, 1), fresh = true), add)
         assertFalse("cleared by the add", c.request.pending)
-        assertEquals(RouteDecision(ask = sp, held = Tap(sp, 5_000, 2)), c.decide(true, add, ep, withBuds))
+        assertEquals(RouteDecision(ask = sp, held = Tap(sp, 5_000, 2)), c.decide(true, add, ep, earpiece.id, withBuds))
         // W's microphone, its own add (an input: no route), then a device going: Speaker again, not the earbuds.
         val mic = c.added(listOf(13 to null))
         assertEquals(CallRoutes.Added(null, fresh = false), mic)
-        assertEquals(RouteDecision(ask = sp, held = Tap(sp, 5_000, 3)), c.decide(true, mic, ep, withBuds))
+        assertEquals(RouteDecision(ask = sp, held = Tap(sp, 5_000, 3)), c.decide(true, mic, ep, earpiece.id, withBuds))
         c.removed(listOf(13))
-        assertEquals(sp, c.decide(true, null, ep, withBuds).ask)
+        assertEquals(sp, c.decide(true, null, ep, earpiece.id, withBuds).ask)
         assertFalse("nothing owed: no request kept", c.takeOwed())
-        assertEquals(setTo(wired, used = setOf(3), now = 500), c.decide(false, null, ep, withBuds + wired))
+        assertEquals(setTo(wired, used = setOf(3), now = 500), c.decide(false, null, ep, earpiece.id, withBuds + wired))
         assertTrue("the mark used", c.marked.isEmpty())
         assertEquals(
             "on W, the tap's hold ended: it stays",
             RouteDecision(placed = Placed(wired, 5_500)),
-            c.decide(false, null, AudioRoute.WIRED, withBuds + wired),
+            c.decide(false, null, AudioRoute.WIRED, wired.id, withBuds + wired),
         )
     }
 
@@ -308,7 +308,7 @@ class RouteRequestTest {
         val add = c.added(listOf(4 to AudioRoute.BLUETOOTH))
         assertEquals(CallRoutes.Added(Tap(sp, 5_000, 0), fresh = false), add)
         assertEquals(sp, c.request.again(ep, listOf(ep, sp, AudioRoute.BLUETOOTH)))
-        assertEquals("no second ask", RouteDecision(), c.decide(true, add, ep, listOf(budsA, earpiece, speaker)))
+        assertEquals("no second ask", RouteDecision(), c.decide(true, add, ep, earpiece.id, listOf(budsA, earpiece, speaker)))
         assertTrue(c.takeOwed())
         assertFalse("taken", c.takeOwed())
         c.removed(listOf(4))
@@ -322,20 +322,20 @@ class RouteRequestTest {
         c.seed(listOf(1, 2))
         c.request.ask(sp)
         val add = c.added(listOf(3 to AudioRoute.WIRED))
-        assertEquals(sp, c.decide(true, add, ep, phone).ask)
+        assertEquals(sp, c.decide(true, add, ep, earpiece.id, phone).ask)
         c.request.ask(sp)
         c.removed(listOf(9))
         c.reset()
         assertFalse(c.request.pending)
         assertTrue(c.marked.isEmpty())
         assertFalse(c.takeOwed())
-        assertEquals("no hold", RouteDecision(), c.decide(false, null, ep, phone))
+        assertEquals("no hold", RouteDecision(), c.decide(false, null, ep, earpiece.id, phone))
         val placing = CallRoutes { 0L }
         placing.seed(listOf(1, 2, 4))
         val withWired = listOf(budsA, earpiece, speaker, wired)
-        assertEquals(wired, placing.decide(true, placing.added(listOf(3 to AudioRoute.WIRED)), ep, withWired).set)
+        assertEquals(wired, placing.decide(true, placing.added(listOf(3 to AudioRoute.WIRED)), ep, earpiece.id, withWired).set)
         placing.reset()
-        assertEquals("not placed: the rule as before", budsA, placing.decide(true, null, ep, withWired).set)
+        assertEquals("not placed: the rule as before", budsA, placing.decide(true, null, ep, earpiece.id, withWired).set)
         c.added(listOf(5 to AudioRoute.WIRED))
         c.memberChose()
         assertTrue("the member's choice: no mark", c.marked.isEmpty())
@@ -351,11 +351,11 @@ class RouteRequestTest {
         c.seed(listOf(1, 2, 4))
         val all = listOf(budsA, earpiece, speaker, wired)
         val out = c.added(listOf(3 to AudioRoute.WIRED))
-        assertEquals(wired, c.decide(true, out, ep, all).set)
+        assertEquals(wired, c.decide(true, out, ep, earpiece.id, all).set)
         val mic = c.added(listOf(13 to null))
-        assertEquals("the platform still on the earpiece: W set once more, not A", wired, c.decide(true, mic, ep, all).set)
-        assertEquals("not again", null, c.decide(true, c.added(listOf(14 to null)), ep, all).set)
-        assertEquals("on W", null, c.decide(true, c.added(listOf(15 to null)), AudioRoute.WIRED, all).set)
+        assertEquals("the platform still on the earpiece: W set once more, not A", wired, c.decide(true, mic, ep, earpiece.id, all).set)
+        assertEquals("not again", null, c.decide(true, c.added(listOf(14 to null)), ep, earpiece.id, all).set)
+        assertEquals("on W", null, c.decide(true, c.added(listOf(15 to null)), AudioRoute.WIRED, wired.id, all).set)
     }
 
     /** The same from a held Speaker tap: W listed and set, then W's microphone before the platform applies W. */
@@ -367,13 +367,13 @@ class RouteRequestTest {
         c.request.ask(sp)
         c.request.again(ep, listOf(ep, sp, AudioRoute.BLUETOOTH))
         val out = c.added(listOf(3 to AudioRoute.WIRED))
-        assertEquals(sp, c.decide(true, out, ep, withBuds).ask)
-        assertEquals(wired, c.decide(false, null, ep, withBuds + wired).set)
+        assertEquals(sp, c.decide(true, out, ep, earpiece.id, withBuds).ask)
+        assertEquals(wired, c.decide(false, null, ep, earpiece.id, withBuds + wired).set)
         val mic = c.added(listOf(13 to null))
         assertEquals(
             "second refresh: W set once more, not A",
             RouteDecision(set = wired, placed = Placed(wired, 6_000, resent = true)),
-            c.decide(true, mic, ep, withBuds + wired),
+            c.decide(true, mic, ep, earpiece.id, withBuds + wired),
         )
     }
 
@@ -451,6 +451,15 @@ class RouteRequestTest {
             d(facts(ep, listOf(earpiece, speaker), placed = Placed(earpiece, 6_000))))
         assertEquals("placed wired headset, known earbuds: it stays", RouteDecision(placed = Placed(wired, 6_000)),
             d(facts(AudioRoute.WIRED, listOf(budsA, earpiece, speaker, wired), placed = Placed(wired, 6_000))))
+        // No ping-pong: the yield places the earbuds, and the next due refresh, the earbuds reported, sets nothing.
+        val first = d(facts(ep, withBuds, placed = Placed(earpiece, 6_000), currentId = earpiece.id))
+        assertEquals(setTo(budsA), first)
+        val second = d(facts(AudioRoute.BLUETOOTH, withBuds, placed = first.placed, now = 1_500, currentId = budsA.id))
+        assertEquals("the next refresh: nothing more", RouteDecision(placed = first.placed), second)
+        val refused = d(facts(ep, withBuds, placed = first.placed, now = 1_500, currentId = earpiece.id))
+        assertEquals("refused: set once more", RouteDecision(set = budsA, placed = first.placed!!.copy(resent = true)), refused)
+        assertEquals("then it stays", RouteDecision(placed = refused.placed),
+            d(facts(ep, withBuds, placed = refused.placed, now = 2_000, currentId = earpiece.id)))
     }
 
     /**
@@ -471,6 +480,8 @@ class RouteRequestTest {
             d(facts(AudioRoute.BLUETOOTH, all, placed = resent, currentId = budsA.id)))
         assertEquals("no device id: by route, as before", RouteDecision(placed = placed),
             d(facts(AudioRoute.BLUETOOTH, all, placed = placed)))
+        assertEquals("a device of no route of ours in use: B set once more", RouteDecision(set = budsB, placed = resent),
+            d(facts(null, all, placed = placed, currentId = 9)))
     }
 
     /** The member's choice of route: the held tap and the device of ours go with the marks, so nothing asks for Speaker. */
@@ -481,14 +492,14 @@ class RouteRequestTest {
         val withBuds = listOf(budsA, earpiece, speaker)
         c.request.ask(sp)
         val add = c.added(listOf(3 to AudioRoute.WIRED))
-        assertEquals(sp, c.decide(true, add, ep, withBuds).ask)
+        assertEquals(sp, c.decide(true, add, ep, earpiece.id, withBuds).ask)
         c.memberChose()
-        assertEquals("a refresh before the member's route is asked for", RouteDecision(), c.decide(false, null, ep, withBuds))
+        assertEquals("a refresh before the member's route is asked for", RouteDecision(), c.decide(false, null, ep, earpiece.id, withBuds))
         val c2 = CallRoutes { 1_000L }
         c2.seed(listOf(1, 2, 4))
-        assertEquals(wired, c2.decide(true, c2.added(listOf(3 to AudioRoute.WIRED)), ep, withBuds + wired).set)
+        assertEquals(wired, c2.decide(true, c2.added(listOf(3 to AudioRoute.WIRED)), ep, earpiece.id, withBuds + wired).set)
         c2.memberChose()
-        assertEquals("no longer placed: the rule as before", budsA, c2.decide(true, null, ep, withBuds + wired).set)
+        assertEquals("no longer placed: the rule as before", budsA, c2.decide(true, null, ep, earpiece.id, withBuds + wired).set)
     }
 
     /** (GC #22027 item 1) A headset listed late as a call device: its mark is kept until it shows, and then reroutes. */
