@@ -132,6 +132,8 @@ internal data class RouteFacts(
     val held: Tap? = null,
     val placed: Placed? = null,
     val now: Long = 0L,
+    /** The id of the platform's communication device, [current]'s device: the placed device is compared by it. */
+    val currentId: Int? = null,
 )
 
 /**
@@ -263,7 +265,7 @@ internal class CallRoutes(private val now: () -> Long) {
      * A refresh's decision ([AndroidCallAudio.decide]) on the platform's [current] route and the call [devices] listed,
      * after [added] when it follows a device callback's add: the marks it uses are used, and the Speaker tap it holds kept.
      */
-    fun decide(reroute: Boolean, added: Added?, current: AudioRoute?, devices: List<RouteDevice>): RouteDecision {
+    fun decide(reroute: Boolean, added: Added?, current: AudioRoute?, devices: List<RouteDevice>, currentId: Int? = null): RouteDecision {
         val facts = RouteFacts(
             reroute = reroute,
             current = current,
@@ -275,6 +277,7 @@ internal class CallRoutes(private val now: () -> Long) {
             held = held,
             placed = placed,
             now = now(),
+            currentId = currentId,
         )
         return AndroidCallAudio.decide(facts).also {
             headsets.shown(it.used)
@@ -391,7 +394,8 @@ class AndroidCallAudio(context: Context) : CallAudio {
         // The member's own request wins while it is kept: asked for again, and no reroute of ours over it.
         calls.request.again(manager.communicationDevice?.let(::routeOf), routes)?.let(::apply)
         val devices = available.mapNotNull { d -> routeOf(d)?.let { RouteDevice(d.id, it) } }
-        val decision = calls.decide(reroute, added, manager.communicationDevice?.let(::routeOf), devices)
+        val inUse = manager.communicationDevice
+        val decision = calls.decide(reroute, added, inUse?.let(::routeOf), devices, inUse?.id)
         decision.set?.let { to -> available.firstOrNull { it.id == to.id }?.let { manager.setCommunicationDevice(it) } }
         decision.ask?.let(::apply)
         flow.value = AudioState(calls.request.shown(manager.communicationDevice?.let(::routeOf)), routes)
@@ -449,13 +453,30 @@ class AndroidCallAudio(context: Context) : CallAudio {
             val due = !f.pending && rerouteDue(f.reroute, f.marked, f.devices)
             val used = if (due) f.marked.intersect(f.devices.map { it.id }.toSet()) else emptySet()
             val start = tap?.route ?: placed?.device?.route ?: f.current
-            val pick = if (due) rerouteTo(start, f.devices, f.marked)?.takeIf { placed == null || it.id in f.marked } else null
+            val pick = if (due) rerouteTo(start, f.devices, f.marked)?.takeIf { placed == null || it.id in f.marked || yields(placed, it) } else null
             val set = pick?.let { Placed(it, f.now + RouteRequest.HOLD_MS) }
-                ?: placed?.takeIf { due && !it.resent && it.device.route != f.current }?.copy(resent = true)
+                ?: placed?.takeIf { due && !it.resent && !reported(f, it) }?.copy(resent = true)
             if (set != null) return RouteDecision(used = used, set = set.device, placed = set)
             val again = tap?.takeIf { t -> f.devices.any { it.route == t.route } && t.asks <= RouteRequest.MAX_AGAIN }
             return RouteDecision(used = used, ask = again?.route, held = again?.copy(asks = again.asks + 1) ?: tap, placed = placed)
         }
+
+        /**
+         * (GC #23770 item 1) A placed earpiece or speaker yields to any headset the reroute picks, one already known
+         * included; only a placed headset holds the call against all but a headset just added.
+         */
+        private fun yields(placed: Placed, pick: RouteDevice): Boolean =
+            placed.device.route !in HEADSETS && pick.route in HEADSETS
+
+        /**
+         * (GC #23770 item 2) Whether the platform reports the placed device: by device id when the platform's device is
+         * known, so a second headset of the same type is not taken for it; else by route.
+         */
+        private fun reported(f: RouteFacts, placed: Placed): Boolean =
+            f.currentId?.let { it == placed.device.id } ?: (placed.device.route == f.current)
+
+        /** The routes that are headsets. */
+        private val HEADSETS = setOf(AudioRoute.BLUETOOTH, AudioRoute.WIRED)
 
         /**
          * The device placed at this refresh, while it stands. A held tap and a placed device never stand together (a pick

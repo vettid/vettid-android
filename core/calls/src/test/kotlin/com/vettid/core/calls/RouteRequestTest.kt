@@ -153,7 +153,8 @@ class RouteRequestTest {
         held: Tap? = null,
         now: Long = 1_000,
         placed: Placed? = null,
-    ) = RouteFacts(reroute, current, devices, marked, asked, fresh, pending, held, placed, now)
+        currentId: Int? = null,
+    ) = RouteFacts(reroute, current, devices, marked, asked, fresh, pending, held, placed, now, currentId)
 
     /** A reroute of ours to [device] at [now]: it is placed for the hold. */
     private fun setTo(device: RouteDevice, used: Set<Int> = emptySet(), now: Long = 1_000) =
@@ -426,6 +427,50 @@ class RouteRequestTest {
         assertEquals(placed.copy(resent = true), d.placed)
         val after = AndroidCallAudio.decide(RouteFacts(true, AudioRoute.EARPIECE, gone, placed = d.placed, now = 2_000))
         assertEquals("refused again: not retried", RouteDecision(placed = d.placed), after)
+    }
+
+    /**
+     * We set the earpiece; within the hold, a headset already known (seeded, not just added) is listed
+     * and a reroute is due: the call goes to the headset, not left on the built-in device. A placed headset still holds
+     * against a known headset.
+     */
+    @Test
+    fun aPlacedBuiltInYieldsToAKnownHeadset() {
+        val d = { f: RouteFacts -> AndroidCallAudio.decide(f) }
+        val withBuds = listOf(budsA, earpiece, speaker)
+        assertEquals("placed earpiece: to the known earbuds", setTo(budsA), d(facts(ep, withBuds, placed = Placed(earpiece, 6_000))))
+        assertEquals(
+            "placed earpiece, the platform still on the earbuds: set them",
+            setTo(budsA),
+            d(facts(AudioRoute.BLUETOOTH, withBuds, placed = Placed(earpiece, 6_000))),
+        )
+        // (A reroute of ours never sets the speaker, so a placed speaker does not arise.)
+        assertEquals("placed earpiece: to the known wired headset", setTo(wired),
+            d(facts(ep, listOf(earpiece, speaker, wired), placed = Placed(earpiece, 6_000))))
+        assertEquals("placed earpiece, no headset: it stays", RouteDecision(placed = Placed(earpiece, 6_000)),
+            d(facts(ep, listOf(earpiece, speaker), placed = Placed(earpiece, 6_000))))
+        assertEquals("placed wired headset, known earbuds: it stays", RouteDecision(placed = Placed(wired, 6_000)),
+            d(facts(AudioRoute.WIRED, listOf(budsA, earpiece, speaker, wired), placed = Placed(wired, 6_000))))
+    }
+
+    /**
+     * We set earbuds B while the platform still reports earbuds A: both are Bluetooth, but B is not what the platform
+     * uses, so B is set once more; with B reported (by id) it stays.
+     */
+    @Test
+    fun aPlacedHeadsetIsComparedByDevice() {
+        val d = { f: RouteFacts -> AndroidCallAudio.decide(f) }
+        val all = listOf(budsA, budsB, earpiece, speaker)
+        val placed = Placed(budsB, 6_000)
+        val resent = placed.copy(resent = true)
+        assertEquals("A reported: B set once more", RouteDecision(set = budsB, placed = resent),
+            d(facts(AudioRoute.BLUETOOTH, all, placed = placed, currentId = budsA.id)))
+        assertEquals("B reported: it stays", RouteDecision(placed = placed),
+            d(facts(AudioRoute.BLUETOOTH, all, placed = placed, currentId = budsB.id)))
+        assertEquals("set once more already: it stays", RouteDecision(placed = resent),
+            d(facts(AudioRoute.BLUETOOTH, all, placed = resent, currentId = budsA.id)))
+        assertEquals("no device id: by route, as before", RouteDecision(placed = placed),
+            d(facts(AudioRoute.BLUETOOTH, all, placed = placed)))
     }
 
     /** The member's choice of route: the held tap and the device of ours go with the marks, so nothing asks for Speaker. */
