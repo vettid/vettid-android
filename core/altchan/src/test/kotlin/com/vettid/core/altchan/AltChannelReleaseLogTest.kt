@@ -268,6 +268,16 @@ class AltChannelReleaseLogTest {
         AltChannelFlow.requireLogged(v.logged(v.verifySignature(s), s), checksLog = true)
     }
 
+    /** Installing a canary checks its release log entry last, after the serial rules. */
+    @Test
+    fun aCanaryIsInstalledOnlyWithItsEntry() {
+        val v = ManifestVerifier(listOf(TestSupport.manifestKey), log.pins())
+        assertNotNull(CanaryManifests.check(v, served(8), seen = 7, published = 7).loggedEntry)
+        assertEquals(ReleaseLogReason.TLOG_MISSING, refused { CanaryManifests.check(v, served(8, tlog = false), seen = 7, published = 7) })
+        // The serial rules come first.
+        assertThrows(CanaryManifestException::class.java) { CanaryManifests.check(v, served(6, tlog = false), seen = 7, published = null) }
+    }
+
     @Test
     fun withoutPinsTlogIsIgnoredAndNoEntryIsKept() = runBlocking<Unit> {
         assertNull(AltTrust.production().releaseLog)
