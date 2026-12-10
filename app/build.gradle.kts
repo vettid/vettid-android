@@ -345,9 +345,12 @@ abstract class ReleaseLogSyntheticCheck : DefaultTask() {
 }
 
 /**
- * Fails while production does not carry its release log pins (`ReleaseLogPinned.PRODUCTION_PINNED` in :core:attestation):
- * every release path runs it before signing (README "Release", docs/fdroid), so no production build ships without the
- * check. CI runs it and expects it to fail until the production TrustedRoot is pinned.
+ * Fails while production does not carry its release log pins (`ReleaseLogPinned.PRODUCTION_PINNED` in :core:attestation),
+ * naming the value that is missing. Every production release build (`fullRelease`, `fossRelease`: their `pre…Build`, so
+ * assemble, bundle and their unit tests) depends on it, so a local or F-Droid build of an unpinned production fails on its
+ * own; only CI drops the dependency, with `-PvettidAllowUnpinnedProduction=true` (never in gradle.properties, the README or
+ * the F-Droid recipe). CI also runs this task alone and requires that it fails with this message until production is
+ * pinned (README "Release log pins").
  */
 abstract class ReleaseLogPinnedCheck : DefaultTask() {
     @get:InputFile
@@ -358,7 +361,9 @@ abstract class ReleaseLogPinnedCheck : DefaultTask() {
         val m = Regex("""const val PRODUCTION_PINNED: Boolean = (true|false)""").findAll(source.get().asFile.readText()).toList()
         check(m.size == 1) { "${source.get().asFile}: PRODUCTION_PINNED not found once" }
         check(m.single().groupValues[1] == "true") {
-            "production is not pinned for the release log check (ReleaseLogPinned.PRODUCTION_PINNED is false): no production build may ship"
+            "production is not pinned for the release log check: ReleaseLogPinned.PRODUCTION is not set (production's " +
+                "TrustedRoot from vettid.org vault/release-log/production/, with its host and cutover serial) and " +
+                "PRODUCTION_PINNED is false. No production build may ship."
         }
         logger.lifecycle("production carries its release log pins")
     }
@@ -1179,6 +1184,11 @@ androidComponents {
                 manifest.set(v.artifacts.get(SingleArtifact.MERGED_MANIFEST))
                 acknowledged.set(providers.gradleProperty("vettidCallsTestChecked").orNull == "true")
             }
+        }
+        // Every production release build waits for the release log gate (above); CI alone builds one unpinned.
+        if (v.buildType == "release" && providers.gradleProperty("vettidAllowUnpinnedProduction").orNull != "true") {
+            val pre = "pre${v.name.cap()}Build"
+            tasks.matching { it.name == pre }.configureEach { dependsOn("checkReleaseLogPinned") }
         }
         if (v.buildType == "release" || v.buildType == "staging") {
             tasks.register<ReleaseLogSyntheticCheck>("check${name}ReleaseLogSynthetic") {

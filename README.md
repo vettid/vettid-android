@@ -445,13 +445,18 @@ channel's Rekor host, its TrustedRoot and its cutover serial. Production is not
 pinned yet, so no build runs the check, and:
 
 - `./gradlew :app:checkReleaseLogPinned` fails while
-  `ReleaseLogPinned.PRODUCTION_PINNED` is false. **Every production release
-  runs it before signing** (the `full` release for Google Play and VettID's own
-  APK, and the `foss` APK that F-Droid publishes, which VettID signs: see the
-  F-Droid steps above). While it fails, no production build is signed or
+  `ReleaseLogPinned.PRODUCTION_PINNED` is false, naming the missing value.
+- **Every production release build depends on it** (`fullRelease` and
+  `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
+  release build of an unpinned production fails, here, on a release machine
+  and on F-Droid's build server alike.
+- Run it again before signing (the `full` release for Google Play and VettID's
+  own APK, and the `foss` APK that F-Droid publishes, which VettID signs: see
+  the F-Droid steps above). While it fails, no production build is signed or
   shipped.
-- CI runs it and expects it to fail with that message; once production is
-  pinned, the CI step is changed to expect it to pass.
+- CI builds the release variants without it and runs it alone, requiring that
+  it fails with that message; once production is pinned, the same change
+  makes CI require it to pass.
 - `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` fail an APK
   that carries any of the check's TEST-ONLY values (the synthetic TrustedRoot
   and public keys of `core/attestation/src/test/resources/release-log/synthetic`,

@@ -41,7 +41,7 @@ jobs:
       - name: the call gate under the release variant
         # Calls are in every build, release included (owner decision 2026-11-14): what members see is gated at run time
         # by the vault's answer to the call.list probe. These tests pin that gate, built as a release is.
-        run: ./gradlew :app:testFullReleaseUnitTest
+        run: ./gradlew :app:testFullReleaseUnitTest -PvettidAllowUnpinnedProduction=true
       - name: instrumented test sources compile (no device)
         # The instrumented tests run on a phone, not here, so nothing else builds their sources (#326). The libraries'
         # run against debug; the app's only against devStack (its tests use :core:testing's DevStack, devstack/README.md).
@@ -51,18 +51,20 @@ jobs:
       - name: build (debug, devStack, release of both distributions, staging)
         # The staging APK is built unsigned here (its signing file is outside the repo). assembleRelease builds the
         # `full` release and the `foss` release (F-Droid, README "F-Droid build"); `foss` has no other build type.
-        run: ./gradlew :app:assembleDebug :app:assembleDevStack :app:assembleRelease :app:assembleStaging
+        run: ./gradlew :app:assembleDebug :app:assembleDevStack :app:assembleRelease :app:assembleStaging -PvettidAllowUnpinnedProduction=true
       - name: APK contents (release has no staging or dev code, staging no production pins or dev code)
-        run: ./gradlew :app:checkReleaseApk :app:checkStagingApk
+        run: ./gradlew :app:checkReleaseApk :app:checkStagingApk -PvettidAllowUnpinnedProduction=true
       - name: F-Droid APK (the foss release carries no Google proprietary code)
-        run: ./gradlew :app:checkFossReleaseApk
+        run: ./gradlew :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true
       # The wallet (:core:chain, bitcoin-kmp, W1) is not in production builds yet, so nothing above builds the F-Droid
       # distribution with it. This step does (no Google code, the library's native code as pinned, WalletApkCheck); it
       # replaces the fossRelease APK built above. (Calls are in every build since 2026-11-14: the steps above check them.)
       - name: F-Droid APK with the wallet (bitcoin-kmp in the foss release, as it will be when the wallet is promoted)
-        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApk -PvettidWalletInRelease=true
-      # Production carries no release log pins yet (README "Release log pins"): the gate that every release runs
-      # before signing must fail, and for that reason only. When production is pinned, this step expects success.
+        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApk -PvettidWalletInRelease=true -PvettidAllowUnpinnedProduction=true
+      # The release log gate (README "Release log pins"). Every production release build depends on
+      # :app:checkReleaseLogPinned; the steps above alone skip it, with -PvettidAllowUnpinnedProduction=true. Production
+      # carries no pins yet, so the task must run and fail, naming the missing value: a success, a missing task or any
+      # other failure fails CI. When production is pinned, the same change makes this step require success.
       - name: release log gate (fails while production is unpinned)
         run: |
           set +e
@@ -71,9 +73,16 @@ jobs:
           set -e
           cat gate.log
           if [ "$status" -eq 0 ]; then
-            echo "checkReleaseLogPinned passed: production is pinned, so make this step expect success"; exit 1
+            echo "checkReleaseLogPinned passed: production is pinned, so make this step require success"; exit 1
           fi
-          grep -q "production is not pinned for the release log check" gate.log
+          grep -qF "Execution failed for task ':app:checkReleaseLogPinned'" gate.log
+          grep -qF "ReleaseLogPinned.PRODUCTION is not set" gate.log
+      - name: release builds depend on the release log gate
+        run: |
+          for t in :app:assembleRelease :app:assembleFullRelease :app:assembleFossRelease :app:bundleFullRelease :app:testFullReleaseUnitTest; do
+            ./gradlew --dry-run "$t" > plan.txt
+            grep -qx ":app:checkReleaseLogPinned SKIPPED" plan.txt || { echo "$t does not run :app:checkReleaseLogPinned"; exit 1; }
+          done
       - name: reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
