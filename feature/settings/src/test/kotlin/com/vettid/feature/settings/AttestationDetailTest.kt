@@ -14,6 +14,7 @@ import com.vettid.core.attestation.EnclaveRecord
 import com.vettid.core.attestation.EnclaveRefusal
 import com.vettid.core.attestation.manifest.ReleaseStatus
 import com.vettid.core.attestation.nitro.NitroRoot
+import com.vettid.core.attestation.releaselog.LoggedEntry
 import com.vettid.core.data.vault.AttestationInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +45,7 @@ class AttestationDetailTest {
     private val passed = EnclaveRecord(
         at, EnclaveRecord.results(10, failed = false), "0123456789abcdef", 7, "ab".repeat(48), "11".repeat(48), "22".repeat(48),
         at.minusSeconds(60), at.plusSeconds(86_000), 4, ReleaseStatus.ACTIVE, null,
+        loggedEntry = LoggedEntry("rekor.sigstore.dev", ByteArray(32) { 0x5a }, 41_870_215, at.minusSeconds(86_400)),
     )
     private val copied = mutableListOf<Pair<String, String>>()
 
@@ -98,6 +100,23 @@ class AttestationDetailTest {
         rule.onNodeWithText(
             "Every check passed, but this phone refused the release: it's older than a release this phone has already used.",
         ).assertExists()
+    }
+
+    /** Line 2 reads "Passed" only with the log entry it passed on; without one it was not checked, and nothing all passed. */
+    @Test
+    fun theLogLineNeedsItsEntry() {
+        show(passed)
+        line(EnclaveCheck.LOG, "Passed").performScrollTo().assertExists()
+        rule.onNodeWithTag("attestation_log_index", useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("attestation_logged_at", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun aPassWithoutTheLogEntryIsNotAllChecked() {
+        show(passed.copy(loggedEntry = null, refusal = EnclaveRefusal.NOT_ACTIVE))
+        line(EnclaveCheck.LOG, "Not checked").performScrollTo().assertExists()
+        rule.onNodeWithText("Every check passed", substring = true).assertDoesNotExist()
+        rule.onNodeWithTag("attestation_log_index", useUnmergedTree = true).assertDoesNotExist()
     }
 
     /** Each refusal's reason, word for word (owner-approved, GC #8641 a). */
@@ -167,6 +186,8 @@ class AttestationDetailTest {
         assertTrue(NitroRoot.SHA256_HEX in text)
         assertTrue("ab".repeat(48) in text)
         assertTrue("2026-11-11T11:59:00Z" in text)
+        assertTrue("  Log index: rekor.sigstore.dev · 41870215\n" in text)
+        assertTrue("  Logged at: 2026-11-10T12:00:00Z\n" in text)
         assertTrue("${AttestationDetail.REPOSITORY}/releases/tag/release/prod/4" in text)
         // Nothing of the phone, the check's time, the account.
         val ofThePhone = listOf(
@@ -189,6 +210,7 @@ class AttestationDetailTest {
     private companion object {
         val CHECKS = mapOf(
             EnclaveCheck.MANIFEST to "Release list signed by VettID",
+            EnclaveCheck.LOG to "Logged publicly",
             EnclaveCheck.CHAIN to "Certificate chain to the AWS Nitro root",
             EnclaveCheck.SIGNATURE to "Signed by AWS Nitro hardware",
             EnclaveCheck.KEY to "Covers the key this phone encrypts to",
