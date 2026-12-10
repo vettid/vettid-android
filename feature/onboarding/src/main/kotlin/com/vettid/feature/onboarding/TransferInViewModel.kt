@@ -412,7 +412,7 @@ class TransferInViewModel @Inject constructor(
             val waiting = read?.getOrNull()
             // Its own code with nothing read waiting: the move may be landing behind the text, as for a valid code.
             val stillLanding = read != null && stillLanding(read)
-            // (#499's pair) A confirmation decided meanwhile (an abandon on its way) owns the screen: nothing written.
+            // A confirmation decided meanwhile (an abandon on its way) owns the screen: nothing written.
             if (overtaken(turn)) return@launch
             state.update { it.copy(busy = false) }
             val step = state.value.step
@@ -448,7 +448,7 @@ class TransferInViewModel @Inject constructor(
             val waiting = read.getOrNull()
             val own = waiting != null && isOwnCode(text)
             val stillLanding = stillLanding(read)
-            if (overtaken(turn)) return@launch // (#499's pair) a confirmation decided meanwhile owns the screen
+            if (overtaken(turn)) return@launch // a confirmation decided meanwhile owns the screen
             state.update { it.copy(busy = false) }
             if (waiting != null) supersedeStoppedMove() // a live transfer: no stopped move
             val step = state.value.step
@@ -531,7 +531,7 @@ class TransferInViewModel @Inject constructor(
      */
     private fun waitBehind(w: TransferInWaiting?) {
         if (w == null || waiter?.isActive == true) return
-        // (#499's pair) Nor during a confirmed abandon: its end decides the screen (the unknown state included).
+        // Nor during a confirmed abandon: its end decides the screen (the unknown state included).
         if (state.value.confirmCancel || state.value.abandoning || !onAFirstStep()) return
         readBackSkipped = true
         val deadline = w.startedAt.plus(WINDOW)
@@ -565,7 +565,7 @@ class TransferInViewModel @Inject constructor(
         if (!readBackSkipped || state.value.confirmCancel || shownWait) return
         readBackSkipped = false
         val read = readWaitingResult()
-        // (#499's pair) A read that failed while the wait behind the text runs keeps Back's way to the transfer.
+        // A read that failed while the wait behind the text runs keeps Back's way to the transfer.
         if (read.isFailure && waiter?.isActive == true) {
             if (waiter === behind) readBackSkipped = true
             return
