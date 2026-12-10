@@ -112,23 +112,6 @@ class TransferInSkippedReadBackTest : TransferInWaitingFixture() {
         assertEquals(1, vault.calls.count { it == "awaitTransferIn" })
     }
 
-    /** (#18128 2) Without a skipped read-back (the transfer on screen, then left for a code), no wait behind the text. */
-    @Test
-    fun noWaitBehindARefusalWithoutASkippedReadBack() = runTest {
-        vault.waitingFailure = FakeVault.failure(FailureKind.OTHER, "x")
-        val vm = waitingFor(630)
-        advanceTimeBy(100)
-        vault.waitingFailure = null
-        vm.paste()
-        vm.setInput(other)
-        vm.submitInput()
-        advanceTimeBy(100)
-        assertEquals(FailureKind.BUSY, vm.uiState.value.error)
-        assertFalse("awaitTransferIn" in vault.calls)
-        assertTrue(vm.back())
-        assertEquals("Back goes to the first step", TransferInStep.INTRO, vm.uiState.value.step)
-    }
-
     /**
      * (#18128 3) A stopped move read while a code is being checked: not shown over the check, and told once the check
      * starts nothing (an expired code), read once.
