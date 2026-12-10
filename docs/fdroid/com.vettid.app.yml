@@ -14,6 +14,8 @@
 #   (`apksigner verify --print-certs`);
 # - the signed foss APK published at the `Binaries` URL for that tag, signed with `apksigner sign --alignment-preserved
 #   --v1-signing-enabled false` and checked with `apksigcopier compare` first (README "F-Droid build");
+# - `./gradlew :app:checkReleaseLogPinned` passes on that commit (README "Release log pins"): VettID signs the
+#   foss APK only then, so F-Droid never publishes a production build without the release log check;
 # - store listing text and images in this repository (fastlane/metadata/android/en-US/), or Summary/Description here.
 
 Categories:

@@ -403,6 +403,9 @@ a recovery, not an update (owner decision 2026-10-11). For that:
   GitHub release asset, `vettid-<versionName>-foss.apk`). It is signed outside
   this repository, like every release, with a certificate the production vault
   release pins.
+- **Before signing, the release log gate:** `./gradlew :app:checkReleaseLogPinned`
+  must pass on the release's commit (see "Release log pins" below). While it
+  fails, the release is not signed.
 - **Sign it so that only a signature is added.** F-Droid checks the APK by
   copying the signature from VettID's APK onto its own unsigned build
   (`apksigcopier`) and verifying the result. That works only if signing added
@@ -432,6 +435,27 @@ a recovery, not an update (owner decision 2026-10-11). For that:
   signed with `apksigner`'s defaults it did not.
 - The draft F-Droid metadata is [docs/fdroid/com.vettid.app.yml](docs/fdroid/com.vettid.app.yml)
   (`Binaries`, `AllowedAPKSigningKeys`); it has not been submitted.
+
+### Release log pins
+
+The app checks each signed release manifest against the public release log
+(VAULT-MESSAGING §11.10.1, ANDROID-PLAN §4 "The release log check") with the
+values each channel pins in `ReleaseLogPinned` (`:core:attestation`): the
+channel's Rekor host, its TrustedRoot and its cutover serial. Production is not
+pinned yet, so no build runs the check, and:
+
+- `./gradlew :app:checkReleaseLogPinned` fails while
+  `ReleaseLogPinned.PRODUCTION_PINNED` is false. **Every production release
+  runs it before signing** (the `full` release for Google Play and VettID's own
+  APK, and the `foss` APK that F-Droid publishes, which VettID signs: see the
+  F-Droid steps above). While it fails, no production build is signed or
+  shipped.
+- CI runs it and expects it to fail with that message; once production is
+  pinned, the CI step is changed to expect it to pass.
+- `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` fail an APK
+  that carries any of the check's TEST-ONLY values (the synthetic TrustedRoot
+  and public keys of `core/attestation/src/test/resources/release-log/synthetic`,
+  in raw, base64, base64url and hex forms).
 
 The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at
