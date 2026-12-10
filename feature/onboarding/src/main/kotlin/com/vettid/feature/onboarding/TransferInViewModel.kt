@@ -226,6 +226,12 @@ class TransferInViewModel @Inject constructor(
     /** The step a different code waiting behind "Cancel the move?" came from (scan or paste), to start from there. */
     private var pendingFrom = TransferInStep.SCAN
 
+    /**
+     * Bumped whenever "Cancel the move?" opens, is confirmed or is dismissed: a code check, or the read after Keep waiting,
+     * that began before it writes nothing over what that confirmation decides.
+     */
+    private var confirmations = 0
+
     init {
         // (GC #20806) The cancel's notice belongs to the comparison screen: it goes when the transfer ends (the step leaves it).
         viewModelScope.launch {
@@ -395,27 +401,38 @@ class TransferInViewModel @Inject constructor(
         // Busy while asked: a repeated camera frame or a quick second scan does not start another (review of #334).
         if (state.value.busy) return
         state.update { it.copy(busy = true) }
+        val turn = confirmations
         viewModelScope.launch {
             val own = try {
                 move.isOpenTransferCode(text)
             } catch (_: VaultFailure) {
                 false
             }
-            val waiting = if (own) readWaiting() else null
+            val read = if (own) readWaitingResult() else null
+            val waiting = read?.getOrNull()
+            // Its own code with nothing read waiting: the move may be landing behind the text, as for a valid code.
+            val stillLanding = read != null && waiting == null && !letTheWaitBehindEnd(join = read.isSuccess)
+            // (#499's pair) A confirmation decided meanwhile (an abandon on its way) owns the screen: nothing written.
+            if (overtaken(turn)) return@launch
             state.update { it.copy(busy = false) }
             val step = state.value.step
             when {
                 !own -> {
                     state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) } // shown; Back goes to the transfer
                     val w = readWaiting()
+                    if (overtaken(turn)) return@launch
                     if (w == null) madeUpStoppedMove() else supersedeStoppedMove() // a live transfer: no stopped move
                     waitBehind(w)
                 }
                 step != TransferInStep.SCAN && step != TransferInStep.PASTE -> {
                     madeUpReadBack() // left meanwhile
                     if (waiting == null) madeUpStoppedMove() else supersedeStoppedMove()
+                    waitBehind(waiting) // Back took it to the first step: the transfer is waited for, nothing started
                 }
                 waiting != null -> resumeWaiting(waiting) // its own move, still waiting: no new connection
+                stillLanding -> state.update {
+                    it.copy(error = FailureKind.BUSY, errorCode = MoveRepository.CODE_TRANSFER_SETTLING, errorShown = null)
+                }
                 else -> begin(text)
             }
         }
@@ -431,18 +448,21 @@ class TransferInViewModel @Inject constructor(
     private fun beginUnlessAnotherWaits(text: String) {
         if (state.value.busy) return
         state.update { it.copy(busy = true) }
+        val turn = confirmations
         viewModelScope.launch {
             val read = readWaitingResult()
             val waiting = read.getOrNull()
             val own = waiting != null && isOwnCode(text)
             // Nothing read waiting: the move may be landing behind the text (a failed read may hide that too).
             val stillLanding = waiting == null && !letTheWaitBehindEnd(join = read.isSuccess)
+            if (overtaken(turn)) return@launch // (#499's pair) a confirmation decided meanwhile owns the screen
             state.update { it.copy(busy = false) }
             if (waiting != null) supersedeStoppedMove() // a live transfer: no stopped move
             val step = state.value.step
             if (step != TransferInStep.SCAN && step != TransferInStep.PASTE) {
                 madeUpReadBack() // left meanwhile
                 if (waiting == null) madeUpStoppedMove()
+                waitBehind(waiting) // Back took it to the first step: the transfer is waited for, nothing started
                 return@launch
             }
             val tenMinutes = waiting?.startedAt?.plus(WINDOW)
@@ -467,6 +487,17 @@ class TransferInViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /**
+     * Whether a confirmation was opened, confirmed or dismissed since a code check took [turn]: then that check writes
+     * nothing. Its busy mark goes only where no abandon runs and the screen is still on a first step (the confirmation's
+     * own way on sets busy as it needs).
+     */
+    private fun overtaken(turn: Int): Boolean {
+        if (turn == confirmations) return false
+        if (!state.value.abandoning && onAFirstStep()) state.update { it.copy(busy = false) }
+        return true
     }
 
     /** The waiting transfer, none, or the read's failure (none and a failure are told apart). */
@@ -497,7 +528,8 @@ class TransferInViewModel @Inject constructor(
      */
     private fun waitBehind(w: TransferInWaiting?) {
         if (w == null || waiter?.isActive == true) return
-        if (state.value.confirmCancel || !onAFirstStep()) return
+        // (#499's pair) Nor during a confirmed abandon: its end decides the screen (the unknown state included).
+        if (state.value.confirmCancel || state.value.abandoning || !onAFirstStep()) return
         readBackSkipped = true
         val deadline = w.startedAt.plus(WINDOW)
         state.update { it.copy(deadline = deadline) }
@@ -530,7 +562,13 @@ class TransferInViewModel @Inject constructor(
         val shownWait = waiter?.isActive == true && waiter !== behind
         if (state.value.confirmCancel || shownWait) return
         readBackSkipped = false
-        val w = readWaiting()
+        val read = readWaitingResult()
+        // (#499's pair) A read that failed while the wait behind the text runs keeps Back's way to the transfer.
+        if (read.isFailure && waiter?.isActive == true) {
+            if (waiter === behind) readBackSkipped = true
+            return
+        }
+        val w = read.getOrNull()
         val step = state.value.step
         val first = step == TransferInStep.INTRO || step == TransferInStep.SCAN || step == TransferInStep.PASTE
         when {
@@ -546,10 +584,11 @@ class TransferInViewModel @Inject constructor(
         readBackSkipped = false // the confirmation leads back to the waiting transfer or abandons it
         supersedeStoppedMove()
         state.update { it.copy(confirmCancel = true, pendingCode = text, error = null) }
+        val turn = ++confirmations
         pendingCloser?.cancel()
         pendingCloser = viewModelScope.launch {
             delay(Duration.between(Instant.now(clock), tenMinutes).toMillis().coerceAtLeast(0))
-            if (state.value.pendingCode != null) backToTheWaitingTransfer()
+            if (state.value.pendingCode != null) backToTheWaitingTransfer(turn)
         }
     }
 
@@ -724,6 +763,7 @@ class TransferInViewModel @Inject constructor(
         if (!s.confirmCancel || settlingNow()) return
         val next = s.pendingCode
         pendingCloser?.cancel()
+        confirmations++
         state.update { it.copy(confirmCancel = false, pendingCode = null) }
         // (#18128) A connection's confirmation (a transfer may wait, not read back) goes through the abandon as COMPARE's
         // does: refused from minute 10, it goes back to the waiting or checking screen, not the first step.
@@ -738,8 +778,9 @@ class TransferInViewModel @Inject constructor(
     override fun dismissCancel() {
         pendingCloser?.cancel()
         val waited = state.value.pendingCode != null
+        val turn = ++confirmations
         state.update { it.copy(confirmCancel = false, pendingCode = null) }
-        if (waited) viewModelScope.launch { backToTheWaitingTransfer() }
+        if (waited) viewModelScope.launch { backToTheWaitingTransfer(turn) }
     }
 
     /**
@@ -902,13 +943,18 @@ class TransferInViewModel @Inject constructor(
         return p is AppPhase.Setup && p.stage == SetupStage.FINISHING
     }
 
-    /** The waiting transfer again (its code and countdown, or the checking text from minute 10); the first step if none. */
-    private suspend fun backToTheWaitingTransfer() {
+    /**
+     * The waiting transfer again (its code and countdown, or the checking text from minute 10); the first step if none. Only
+     * while the confirmation of [turn] is still the last one, and never over the move's end ([ended]): an approval that
+     * landed during the read has already ended it.
+     */
+    private suspend fun backToTheWaitingTransfer(turn: Int) {
         val w = try {
             move.transferInWaiting()
         } catch (_: VaultFailure) {
             null
         }
+        if (turn != confirmations || state.value.step.ended()) return
         state.update { it.copy(busy = false, confirmCancel = false, pendingCode = null) }
         if (w != null) resumeWaiting(w) else state.update { it.copy(step = TransferInStep.INTRO, sas = null, deadline = null) }
     }
@@ -943,6 +989,10 @@ class TransferInViewModel @Inject constructor(
     override fun finish() {
         viewModelScope.launch { vault.finishSetup() }
     }
+
+    /** A step the move does not leave by itself: its end, or a failure with its own way on. */
+    private fun TransferInStep.ended() = this != TransferInStep.INTRO && this != TransferInStep.SCAN &&
+        this != TransferInStep.PASTE && this != TransferInStep.CONNECTING && this != TransferInStep.COMPARE
 
     internal companion object {
         /**
