@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -329,6 +330,24 @@ class TransferInWaitBehindRaceTest : TransferInWaitingFixture() {
         held.complete(Unit) // the old read still sees the transfer
         advanceTimeBy(100)
         assertEquals("the new start stays", TransferInStep.SCAN, vm.uiState.value.step)
+    }
+
+    /** An expired code checked when the steps start again writes no "expired" onto the new screen. */
+    @Test
+    fun anExpiredCodeCheckedAcrossAgainLeavesTheNewScreen() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        val held = CompletableDeferred<Unit>()
+        vault.openCodeGate = held
+        vm.submitInput() // the expired code's check, held at its own-code question
+        advanceTimeBy(100)
+        vm.again()
+        vm.paste()
+        assertEquals(TransferInStep.PASTE, vm.uiState.value.step)
+        vault.openCodeGate = null
+        held.complete(Unit)
+        advanceTimeBy(100)
+        assertNull("nothing of the old check", vm.uiState.value.inputProblem)
+        assertFalse(vm.uiState.value.busy)
     }
 
     private companion object {
