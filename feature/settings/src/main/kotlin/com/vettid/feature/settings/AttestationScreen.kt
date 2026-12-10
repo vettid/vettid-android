@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -59,7 +60,6 @@ import com.vettid.core.ui.components.SettingsSectionHeader
 import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.theme.Spacing
 import com.vettid.core.ui.theme.VettIdTheme
-import java.util.Locale
 
 /**
  * Settings → Security → Advanced security → **Attestation** (ANDROID-PLAN 0.1.124 §4 "Attestation in detail"): this phone's
@@ -121,6 +121,7 @@ fun AttestationContent(
 
 @Composable
 private fun RecordNotice(r: EnclaveRecord) {
+    val locale = LocalConfiguration.current.locales[0]
     val body = when (val n = AttestationDetail.notice(r)) {
         null -> return
         AttestationDetail.Notice.Failed -> stringResource(R.string.settings_attestation_failed_body)
@@ -129,7 +130,7 @@ private fun RecordNotice(r: EnclaveRecord) {
         // A refusal while line 2 reads "Not checked" (a build that does not check the release log) says its reason alone,
         // as a sentence, without "Every check passed, but…" (as the iPhone app; not in the spec).
         is AttestationDetail.Notice.RefusedNotAllChecked ->
-            stringResource(refusalText(n.why)).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+            stringResource(refusalText(n.why)).replaceFirstChar { it.titlecase(locale) }
     }
     NoticeCard(
         NoticeKind.URGENT,
@@ -263,9 +264,9 @@ private fun ChecksSection(r: EnclaveRecord, root: String) {
                 )
             }
             if (c == EnclaveCheck.LOG) {
-                AttestationDetail.logShown(r)?.let { e ->
+                r.logShown?.let { e ->
                     SubLine(
-                        stringResource(R.string.settings_attestation_log_index) + "\n" + AttestationDetail.logIndexValue(e),
+                        stringResource(R.string.settings_attestation_log_index) + "\n" + e.indexShown,
                         "attestation_log_index",
                     )
                     SubLine(

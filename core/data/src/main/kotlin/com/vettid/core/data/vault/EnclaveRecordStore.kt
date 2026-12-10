@@ -133,19 +133,20 @@ class EnclaveRecordStore(private val file: DeviceStateStore) : EnclaveRecords {
                 releaseStatus = releaseStatus?.let { s -> ReleaseStatus.entries.firstOrNull { it.name == s } ?: return null },
                 releaseEndsAt = releaseEndsAtMs?.let(Instant::ofEpochMilli),
                 refusal = refusal?.let { s -> EnclaveRefusal.entries.firstOrNull { it.name == s } ?: return null },
-                loggedEntry = if (logHost == null && logId == null && logIndex == null && loggedAtMs == null) {
-                    null
-                } else {
-                    loggedEntry() ?: return null
-                },
+                loggedEntry = if (noLoggedEntry()) null else loggedEntry() ?: return null,
             )
         }
 
+        private fun noLoggedEntry() = listOf(logHost, logId, logIndex, loggedAtMs).all { it == null }
+
         /** The stored entry: all four parts, an ID of 32 bytes in lower-case hex; else null. */
         private fun loggedEntry(): LoggedEntry? {
-            val id = logId?.takeIf { HEX_ID.matches(it) } ?: return null
-            if (logHost.isNullOrEmpty() || logIndex == null || logIndex < 0 || loggedAtMs == null) return null
-            return LoggedEntry(logHost, Bytes.unhex(id), logIndex, Instant.ofEpochMilli(loggedAtMs))
+            val host = logHost?.takeIf { it.isNotEmpty() }
+            val at = loggedAtMs
+            if (host == null || at == null) return null
+            val id = logId?.takeIf { HEX_ID.matches(it) }
+            val index = logIndex?.takeIf { it >= 0 }
+            return if (id == null || index == null) null else LoggedEntry(host, Bytes.unhex(id), index, Instant.ofEpochMilli(at))
         }
 
         override fun toString(): String = "EnclaveRecordStore.Stored"

@@ -41,8 +41,8 @@ class EnclaveVerifier(private val nitro: NitroVerifier = NitroVerifier()) {
      * [verifyEnclave] with its record (ANDROID-PLAN 0.1.124 §4 "Attestation in detail"): the same checks, in the order of
      * [EnclaveCheck] ([manifest] has passed line 1, and line 2 with its verified release log entry when this build pins
      * a log: [EnclaveRecord.result] reads line 2 "Not checked" without one), each recorded as it passes; the first that
-     * fails is recorded failed and every later one not run. A release that passed every check and is not `active` for an enrollment is refused
-     * after them ([EnclaveRefusal.NOT_ACTIVE]).
+     * fails is recorded failed and every later one not run. A release that passed every check and is not `active` for an
+     * enrollment is refused after them ([EnclaveRefusal.NOT_ACTIVE]).
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod") // one step per check, in order
     fun verify(

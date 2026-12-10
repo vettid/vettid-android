@@ -100,13 +100,7 @@ class CanaryManifestStore(
         return try {
             CanaryManifests.check(v, served, seen(), publishedSerial)
         } catch (e: AttestationException.ReleaseLog) {
-            // (VAULT-MESSAGING §11.10.1) The log refusal with its own message.
-            val update = e.reason.message == ReleaseLogMessage.UPDATE_APP
-            throw VaultFailure(
-                if (update) FailureKind.RELEASE_LOG_UPDATE_APP else FailureKind.RELEASE_LOG_FAILED,
-                if (update) CanaryManifestRepository.CODE_RELEASE_LOG_UPDATE_APP else CanaryManifestRepository.CODE_RELEASE_LOG,
-                cause = e,
-            )
+            throw releaseLogFailure(e)
         } catch (e: AttestationException) {
             val code = when (e.kind) {
                 AttestationException.Kind.MANIFEST_KEY, AttestationException.Kind.SIGNATURE -> CanaryManifestRepository.CODE_SIGNATURE
@@ -120,6 +114,16 @@ class CanaryManifestStore(
             }
             throw VaultFailure(FailureKind.MANIFEST, code, cause = e)
         }
+    }
+
+    /** (VAULT-MESSAGING §11.10.1) The log refusal with its own message. */
+    private fun releaseLogFailure(e: AttestationException.ReleaseLog): VaultFailure {
+        val update = e.reason.message == ReleaseLogMessage.UPDATE_APP
+        return VaultFailure(
+            if (update) FailureKind.RELEASE_LOG_UPDATE_APP else FailureKind.RELEASE_LOG_FAILED,
+            if (update) CanaryManifestRepository.CODE_RELEASE_LOG_UPDATE_APP else CanaryManifestRepository.CODE_RELEASE_LOG,
+            cause = e,
+        )
     }
 
     /** [m] verified from [served]. */

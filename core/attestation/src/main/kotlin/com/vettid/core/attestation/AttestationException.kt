@@ -13,7 +13,9 @@ sealed class AttestationException(
     /** The failure is the release manifest's (its document, signature, key, serial or hash), not an enclave's. */
     val manifest: Boolean = false,
 ) : Exception(message) {
-    enum class Kind { FORMAT, SIGNATURE, CHAIN, PCR, DEBUG, STALE, USER_DATA, NONCE, MANIFEST_KEY, MANIFEST_SERIAL, RELEASE, HASH, RELEASE_LOG }
+    enum class Kind {
+        FORMAT, SIGNATURE, CHAIN, PCR, DEBUG, STALE, USER_DATA, NONCE, MANIFEST_KEY, MANIFEST_SERIAL, RELEASE, HASH, RELEASE_LOG,
+    }
 
     class Format(what: String) :
         AttestationException(Kind.FORMAT, "malformed: $what", manifest = what.startsWith("manifest") || what.startsWith("served manifest"))

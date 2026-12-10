@@ -247,8 +247,11 @@ class AltChannelFlow(
      */
     private fun canaryManifest(served: ByteArray, logFailure: (AttestationException.ReleaseLog) -> Unit): ReleaseManifest? = try {
         manifests.verify(served)
-    } catch (e: AttestationException) {
-        if (e is AttestationException.ReleaseLog) logFailure(e)
+    } catch (e: AttestationException.ReleaseLog) {
+        logFailure(e)
+        canary?.retire(served)
+        null
+    } catch (_: AttestationException) {
         canary?.retire(served)
         null
     }

@@ -129,17 +129,30 @@ class ReleaseLogCheck(private val pins: ReleaseLogPins, private val manifestKeys
          * kind `dsse` is the entry's kind; a missing part of `spec` is that part's own failure.
          */
         private fun checkBody(e: LogBundle.Entry, manifest: ByteArray, key: ManifestKey, envelopeSignature: ByteArray) {
+            val spec = checkKind(e)
+            checkPayloadHash(spec, manifest)
+            checkBodySignature(spec, key, envelopeSignature)
+        }
+
+        /** The body's kind and version, and the bundle's own; the body's `spec` (null when it is not an object). */
+        private fun checkKind(e: LogBundle.Entry): JsonObject? {
             val body = attempt { StrictJson.parseObject(e.body) }
             if (body == null || attempt { body.string("kind") } != DSSE) fail(ReleaseLogReason.ENTRY_KIND)
             if (attempt { body.string("apiVersion") } != API_VERSION) fail(ReleaseLogReason.ENTRY_API_VERSION)
             // The bundle's own `kindVersion` names the body's kind and version (a strict v0.3 bundle, step 2).
             if (e.kind != DSSE || e.version != API_VERSION) fail(ReleaseLogReason.BUNDLE_MALFORMED)
+            return attempt { body.obj("spec") }
+        }
 
-            val spec = attempt { body.obj("spec") }
+        private fun checkPayloadHash(spec: JsonObject?, manifest: ByteArray) {
             val ph = spec?.let { attempt { it.obj("payloadHash") } }
             val hashOk = ph != null && attempt { ph.string("algorithm") } == "sha256" &&
                 attempt { ph.string("value") } == Bytes.hex(Bytes.sha256(manifest))
             if (!hashOk) fail(ReleaseLogReason.PAYLOAD_HASH)
+        }
+
+        /** The body's one signature: by the manifest key, and the envelope's signature byte for byte. */
+        private fun checkBodySignature(spec: JsonObject?, key: ManifestKey, envelopeSignature: ByteArray) {
             val sigs = spec?.let { attempt { it.array("signatures") } }
             if (sigs == null || sigs.size != 1) fail(ReleaseLogReason.BODY_SIGNATURE_COUNT)
 

@@ -11,7 +11,6 @@ import com.vettid.core.attestation.EnclaveRefusal
 import com.vettid.core.attestation.manifest.ReleaseStatus
 import com.vettid.core.attestation.nitro.NitroRoot
 import com.vettid.core.attestation.releaselog.LoggedEntry
-import java.time.Instant
 import java.time.format.DateTimeFormatter
 
 /**
@@ -34,15 +33,6 @@ object AttestationDetail {
 
     /** "Release" (in the Enclave section) and the Release section: only once "Measurements match a signed release" passed. */
     fun releaseShown(r: EnclaveRecord): Boolean = r.verified(MATCH) && r.releaseNumber != null
-
-    /**
-     * The release log entry under line 2 (its log's host and index, and when it was logged): only once it passed, which it
-     * does only with the entry (a build that does not check the log shows "Not checked" and no entry).
-     */
-    fun logShown(r: EnclaveRecord): LoggedEntry? = if (r.verified(EnclaveCheck.LOG)) r.loggedEntry else null
-
-    /** "Log index": the log's host and the entry's index. */
-    fun logIndexValue(e: LoggedEntry): String = "${e.host} · ${e.logIndex}"
 
     /** The manifest's key id and serial under line 1: only once it passed. */
     fun manifestShown(r: EnclaveRecord): Boolean = r.verified(EnclaveCheck.MANIFEST) && r.manifestKeyId != null && r.manifestSerial != null
@@ -67,11 +57,14 @@ object AttestationDetail {
     }
 
     fun notice(r: EnclaveRecord): Notice? {
-        if (r.failed != null) return Notice.Failed
-        val why = r.refusal ?: return null
-        if (!r.completed) return null
-        // "Every check passed, but…" only when every line reads "Passed": never while line 2 reads "Not checked".
-        return if (r.allPassed) Notice.Refused(why) else Notice.RefusedNotAllChecked(why)
+        val why = r.refusal
+        return when {
+            r.failed != null -> Notice.Failed
+            why == null || !r.completed -> null
+            // "Every check passed, but…" only when every line reads "Passed": never while line 2 reads "Not checked".
+            r.allPassed -> Notice.Refused(why)
+            else -> Notice.RefusedNotAllChecked(why)
+        }
     }
 
     /** The enum's English capitalized name, as the screen shows it. */
@@ -101,7 +94,7 @@ object AttestationDetail {
         CheckResult.NOT_RUN -> "Not checked"
     }
 
-    private fun iso(t: Instant): String = DateTimeFormatter.ISO_INSTANT.format(t)
+    private val ISO: DateTimeFormatter = DateTimeFormatter.ISO_INSTANT
 
     /**
      * "Copy all": the Enclave, Checks and Release sections as plain text, as shown, in English, values in full, times in
@@ -115,24 +108,24 @@ object AttestationDetail {
         line("Enclave")
         line("Environment: $environment")
         if (releaseShown(r)) {
-            val ends = r.releaseEndsAt?.let { ", ends ${iso(it)}" }.orEmpty()
+            val ends = r.releaseEndsAt?.let { ", ends ${ISO.format(it)}" }.orEmpty()
             line("Release: Release ${r.releaseNumber} · ${r.releaseStatus?.let(::statusEnglish).orEmpty()}$ends")
         }
         val doc = if (documentVerified(r)) "" else notVerified
         r.pcr0?.let { line("PCR0: $it$doc") }
         r.pcr1?.let { line("PCR1: $it$doc") }
         r.pcr2?.let { line("PCR2: $it$doc") }
-        r.attestedAt?.let { line("Attested at: ${iso(it)}$doc") }
-        r.notAfter?.let { line("Valid until: ${iso(it)}${if (notAfterVerified(r)) "" else notVerified}") }
+        r.attestedAt?.let { line("Attested at: ${ISO.format(it)}$doc") }
+        r.notAfter?.let { line("Valid until: ${ISO.format(it)}${if (notAfterVerified(r)) "" else notVerified}") }
         line("")
         line("Checks")
         for (c in EnclaveCheck.entries) {
             line("${CHECK_ENGLISH.getValue(c)}: ${resultEnglish(r.result(c))}")
             if (c == EnclaveCheck.MANIFEST && manifestShown(r)) line("  Key ${r.manifestKeyId} · serial ${r.manifestSerial}")
             if (c == EnclaveCheck.LOG) {
-                logShown(r)?.let {
-                    line("  Log index: ${logIndexValue(it)}")
-                    line("  Logged at: ${iso(it.integratedTime)}")
+                r.logShown?.let {
+                    line("  Log index: ${it.indexShown}")
+                    line("  Logged at: ${ISO.format(it.integratedTime)}")
                 }
             }
             if (c == CHAIN) line("  Root fingerprint (SHA-256): $root")
@@ -146,3 +139,12 @@ object AttestationDetail {
         }
     }.trimEnd('\n')
 }
+
+/** "Log index": the log's host and the entry's index. */
+internal val LoggedEntry.indexShown: String get() = "$host · $logIndex"
+
+/**
+ * The release log entry under line 2 (its log's host and index, and when it was logged): only once it passed, which it
+ * does only with the entry (a build that does not check the log shows "Not checked" and no entry).
+ */
+internal val EnclaveRecord.logShown: LoggedEntry? get() = if (verified(EnclaveCheck.LOG)) loggedEntry else null
