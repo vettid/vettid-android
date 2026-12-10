@@ -312,6 +312,25 @@ class TransferInWaitBehindRaceTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
     }
 
+    /** Back's read from before Try again leaves the new start alone. */
+    @Test
+    fun backsReadFromBeforeTryAgainLeavesTheNewStart() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        vm.submitInput() // the wait behind the text starts
+        advanceTimeBy(100)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        assertTrue(vm.back()) // Back's read, held
+        advanceTimeBy(100)
+        vault.transferApproval.completeExceptionally(FakeVault.failure(FailureKind.REJECTED, "rejected"))
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.REJECTED, vm.uiState.value.step)
+        vm.again()
+        held.complete(Unit) // the old read still sees the transfer
+        advanceTimeBy(100)
+        assertEquals("the new start stays", TransferInStep.SCAN, vm.uiState.value.step)
+    }
+
     private companion object {
         const val BEHIND_ENDING = TransferInViewModel.BEHIND_ENDING_MS
     }
