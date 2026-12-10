@@ -200,12 +200,13 @@ class TransferInViewModel @Inject constructor(
 
     /**
      * The first read-back found a waiting transfer while a code of the member's was being checked, and left the screen to
-     * that check. A check that then starts nothing goes back to the waiting transfer ([madeUpReadBack]).
+     * that check. A check that then starts nothing goes back to the waiting transfer ([madeUpReadBack]). Also set by a check
+     * that sees a waiting transfer behind its text ([waitBehind]).
      */
     private var readBackSkipped = false
 
     /**
-     * The wait for a skipped read-back's transfer, started while a code check's text stays on screen ([waitBehind]): an
+     * The wait for a waiting transfer a code check saw, started while a code check's text stays on screen ([waitBehind]): an
      * approval that lands meanwhile still ends the move, and Back still goes to the transfer ([madeUpReadBack]).
      */
     private var behind: Job? = null
@@ -488,12 +489,14 @@ class TransferInViewModel @Inject constructor(
     }
 
     /**
-     * (#18128) A skipped read-back's transfer [w], left behind a code check's text: its approval is waited for meanwhile,
-     * the text kept. Only while nothing else waits for it.
+     * (#18128) A waiting transfer [w] a code check saw, left behind that check's text: its approval is waited for
+     * meanwhile, the text kept. Only while nothing else waits for it. Not only a skipped read-back's: the screen's own
+     * read-back may have failed, or the transfer may have landed while another code connected. Either way Back then goes
+     * to it, as after a skipped read-back ([backFromAFirstStep]).
      */
     private fun waitBehind(w: TransferInWaiting?) {
-        if (w == null || !readBackSkipped) return
-        if (waiter?.isActive == true || !onAFirstStep()) return
+        if (w == null || waiter?.isActive == true || !onAFirstStep()) return
+        readBackSkipped = true
         val deadline = w.startedAt.plus(WINDOW)
         state.update { it.copy(deadline = deadline) }
         // No countdown: nothing of it is on screen, and its end would close a confirmation the closer owns.
@@ -564,11 +567,10 @@ class TransferInViewModel @Inject constructor(
                 move.transferIn(text)
             } catch (e: VaultFailure) {
                 connectFailed(from, e)
-                // (#18128) Refused while a skipped read-back's transfer still waits: its approval is waited for again.
-                if (readBackSkipped) {
-                    if (waiter === coroutineContext[Job]) waiter = null // this connection's own job, ending
-                    waitBehind(readWaiting())
-                }
+                // (#18128) Refused while a transfer to this phone waits (a skipped read-back's, or one that landed while
+                // this code connected): its approval is waited for behind the text.
+                if (waiter === coroutineContext[Job]) waiter = null // this connection's own job, ending
+                if (onAFirstStep()) waitBehind(readWaiting())
                 return@launch
             }
             // The countdown from the stored start (what the repository judges by), not from before the claim.
@@ -929,6 +931,10 @@ class TransferInViewModel @Inject constructor(
         // A new start of the steps, not a restart: nothing is being read back ([TransferInUiState.reading] is the screen's
         // first read only), so Back works at once.
         readBackSkipped = false
+        stoppedMoveOwed = false
+        // A wait behind the text that still runs stays known: a new code must not start over a move that may be landing
+        // ([letTheWaitBehindEnd]). One that ended is forgotten.
+        if (behind?.isActive != true) behind = null
         pendingFrom = TransferInStep.SCAN
         state.update { TransferInUiState(step = TransferInStep.SCAN, reading = false) }
     }
