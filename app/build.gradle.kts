@@ -334,7 +334,8 @@ abstract class ReleaseLogSyntheticCheck : DefaultTask() {
             "self-test: the test manifest key is not found in config.json"
         }
         val logPem = latin1(File(synthetic.get().asFile, "keys/test-log.pub.pem").readBytes())
-        check(p.filterKeys { it.startsWith("test-log.pub.pem PEM") }.values.all { logPem.contains(it) }) {
+        val pemPatterns = p.filterKeys { it.startsWith("test-log.pub.pem PEM") }.values
+        check(pemPatterns.size >= 3 && pemPatterns.all { logPem.contains(it) }) {
             "self-test: the test log key's PEM text is not found in its file"
         }
         val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
@@ -372,12 +373,13 @@ object ReleaseLogGate {
             if (m.size != 1) out += "ReleaseLogPinned.$name is not declared exactly once"
             return m.singleOrNull()?.groupValues?.get(1)
         }
-        val pins = one("PRODUCTION", """\bval PRODUCTION: ReleaseLogPins\? =\s*(\S+)""")
-        if (pins == "null") {
+        // Pinned is a `ReleaseLogPins(…)` value written out, nothing else (not another channel's, not a lazy or a choice).
+        val pins = one("PRODUCTION", """\bval PRODUCTION: ReleaseLogPins\?? =\s*(\S+)""")
+        if (pins != null && !pins.startsWith("ReleaseLogPins(")) {
             out += "ReleaseLogPinned.PRODUCTION is not set (production's TrustedRoot from vettid.org " +
-                "vault/release-log/production/, with its host and cutover serial)"
+                "vault/release-log/production/, with its host and cutover serial, as a ReleaseLogPins(…) value)"
         }
-        val serial = one("PRODUCTION_FROM_SERIAL", """\bconst val PRODUCTION_FROM_SERIAL: Long = (\d+)\b""")
+        val serial = one("PRODUCTION_FROM_SERIAL", """\bconst val PRODUCTION_FROM_SERIAL: Long = (\d+)L?\b""")
         if (serial != null && serial != "1") out += "ReleaseLogPinned.PRODUCTION_FROM_SERIAL is $serial, not 1"
         if (one("PRODUCTION_PINNED", """\bconst val PRODUCTION_PINNED: Boolean = (true|false)\b""") == "false") {
             out += "PRODUCTION_PINNED is false"
@@ -428,31 +430,35 @@ abstract class ReleaseLogPinnedCheck : DefaultTask() {
 
 /**
  * The gate's self-test: [ReleaseLogGate] passes a pinned fixture (the flag, the pins, serial 1 and Sigstore's public
- * TrustedRoot) and refuses, each with its own reason, the repository's unpinned file, a cutover serial other than 1, another
- * channel's root (vettid.org's staging root), no root, a flag set without the pins, and a flag set only in a comment.
+ * TrustedRoot; its serial also as `1L`, and the pins non-null) and refuses, each with its own reason, an unpinned file (a copy of
+ * today's), another channel's pins, a cutover serial other than 1, another channel's root (vettid.org's staging root), no root,
+ * a root that is not JSON, a flag set without the pins, and a flag set only in a comment.
  * Fixtures: `tools/release-log/fixtures/`.
  */
 abstract class ReleaseLogGateSelfTest : DefaultTask() {
     @get:InputDirectory
     abstract val fixtures: DirectoryProperty
 
-    @get:InputFile
-    abstract val source: RegularFileProperty
-
     @TaskAction
     fun check() {
         val dir = fixtures.get().asFile
         val pinned = File(dir, "ReleaseLogPinned.pinned.kt.txt").readText()
+        // Fixtures, never the repository's own file: pinning production must not change what the self-test sees.
+        val unpinned = File(dir, "ReleaseLogPinned.unpinned.kt.txt").readText()
         val production = File(dir, "production-trusted_root.json").readBytes()
         val staging = File(dir, "staging-trusted_root.json").readBytes()
-        val unpinned = source.get().asFile.readText()
         check(ReleaseLogGate.missing(pinned, production).isEmpty()) { "self-test: the pinned fixture fails: ${ReleaseLogGate.missing(pinned, production)}" }
         fun refused(case: String, src: String, root: ByteArray?, reason: String) {
             val m = ReleaseLogGate.missing(src, root)
             check(m.any { it.contains(reason) }) { "self-test: $case is not refused for \"$reason\": $m" }
         }
-        refused("the repository's unpinned file", unpinned, null, "ReleaseLogPinned.PRODUCTION is not set")
-        refused("the repository's unpinned file", unpinned, null, "PRODUCTION_PINNED is false")
+        val serialL = pinned.replace("PRODUCTION_FROM_SERIAL: Long = 1", "PRODUCTION_FROM_SERIAL: Long = 1L")
+        check(ReleaseLogGate.missing(serialL, production).isEmpty()) { "self-test: a serial written 1L fails" }
+        val nonNull = pinned.replace("val PRODUCTION: ReleaseLogPins? =", "val PRODUCTION: ReleaseLogPins =")
+        check(ReleaseLogGate.missing(nonNull, production).isEmpty()) { "self-test: a non-null PRODUCTION fails" }
+        refused("the unpinned file", unpinned, null, "ReleaseLogPinned.PRODUCTION is not set")
+        refused("the unpinned file", unpinned, null, "PRODUCTION_PINNED is false")
+        refused("another channel's pins", pinned.replace(Regex("""(val PRODUCTION: ReleaseLogPins\? =) .*"""), "$1 STAGING"), production, "PRODUCTION is not set")
         refused("a cutover serial of 2", pinned.replace("PRODUCTION_FROM_SERIAL: Long = 1", "PRODUCTION_FROM_SERIAL: Long = 2"), production, "not 1")
         refused("the staging root", pinned, staging, "does not list ${ReleaseLogGate.PRODUCTION_LOG}")
         refused("no root", pinned, null, "is not packaged")
@@ -464,7 +470,7 @@ abstract class ReleaseLogGateSelfTest : DefaultTask() {
             production,
             "PRODUCTION_PINNED is false",
         )
-        logger.lifecycle("the release log gate passes its pinned fixture and refuses 8 unpinned ones")
+        logger.lifecycle("the release log gate passes its pinned fixtures and refuses the unpinned ones")
     }
 }
 
@@ -1234,7 +1240,6 @@ val releaseLogPinnedSource = rootProject.layout.projectDirectory.file(
 
 val releaseLogGateSelfTest = tasks.register<ReleaseLogGateSelfTest>("checkReleaseLogGateSelfTest") {
     fixtures.set(rootProject.layout.projectDirectory.dir("tools/release-log/fixtures"))
-    source.set(releaseLogPinnedSource)
 }
 
 tasks.register<ReleaseLogPinnedCheck>("checkReleaseLogPinned") {

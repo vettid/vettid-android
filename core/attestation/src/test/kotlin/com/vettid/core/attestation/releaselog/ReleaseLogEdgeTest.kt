@@ -52,9 +52,9 @@ class ReleaseLogEdgeTest {
         return s.replace(from, to)
     }
 
-    /** The bundle with [from] replaced by [to], as a served `tlog`. */
     private fun lastByteOff(b: ByteArray) = b.also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
 
+    /** The bundle with [from] replaced by [to], as a served `tlog`. */
     private fun bundleEdit(from: String, to: String) = Base64s.encodeStd(once(bundle, from, to).toByteArray())
 
     /** The bundle with its entry's body edited ([from] replaced by [to] in the decoded body). */
@@ -151,7 +151,7 @@ class ReleaseLogEdgeTest {
         assertEquals("a host that only starts it", ReleaseLogReason.LOG_NOT_ACCEPTED, at(root, "rekor.vectors"))
         val edText = String(bytes("synthetic/trusted_root.json")).replace("PKIX_ECDSA_P256_SHA_256", "PKIX_ED25519")
         val ed = ReleaseLogRoot.parse(edText.toByteArray())
-        assertEquals("a key that is not P-256", ReleaseLogReason.LOG_KEY_UNSUPPORTED, at(ed, "rekor.vectors.test"))
+        assertEquals("a key not declared P-256", ReleaseLogReason.LOG_KEY_UNSUPPORTED, at(ed, "rekor.vectors.test"))
     }
 
     @Test

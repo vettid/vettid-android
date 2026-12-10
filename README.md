@@ -454,9 +454,13 @@ pinned yet, so no build runs the check, and:
   (`tools/release-log/fixtures/`).
 - **Each packaged root is vettid.org's, byte for byte.** CI runs
   `tools/release-log/check-roots.sh` against vettid.org `master`: every
-  `release-log/<channel>/trusted_root.json` must be a file of vettid.org
-  `vault/release-log/<channel>/` (another channel's root, or one byte off,
-  fails; `check-roots-selftest.sh` shows both).
+  TrustedRoot the repository tracks outside test sources must be a
+  `release-log/<channel>/trusted_root.json` and a file of vettid.org
+  `vault/release-log/<channel>/` (another channel's root, one byte off, or a
+  root anywhere else fails; `check-roots-selftest.sh` shows each).
+- **The pinning change** also adds a unit test that `ReleaseLogPinned.PRODUCTION`'s
+  root is the packaged file, byte for byte; the gate checks the source and the
+  file, not the value built from them.
 - **Every production release build depends on it** (`fullRelease` and
   `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
   release build of an unpinned production fails, here, on a release machine

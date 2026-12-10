@@ -78,7 +78,7 @@ jobs:
         run: |
           sh tools/release-log/check-roots-selftest.sh
           git clone --quiet --depth 1 --branch master https://github.com/vettid/vettid.org.git "$RUNNER_TEMP/vettid.org"
-          sh tools/release-log/check-roots.sh "$RUNNER_TEMP/vettid.org" core/attestation/src/main/resources/release-log
+          sh tools/release-log/check-roots.sh "$RUNNER_TEMP/vettid.org" .
       - name: release log gate (fails while production is unpinned)
         run: |
           set +e
