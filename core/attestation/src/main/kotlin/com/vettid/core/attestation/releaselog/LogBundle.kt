@@ -94,14 +94,18 @@ internal class LogBundle private constructor(val payloadType: String, val signat
             )
         }
 
-        /** A protobuf int64 in JSON: a decimal string (how Sigstore writes it) or a number, no sign or leading zero. */
+        /**
+         * A protobuf int64 in JSON: a decimal string (how Sigstore writes it) or a number, no sign or leading zero, at most
+         * 2^53 - 1 either way (a time or an index past it is no real log's, and the signed entry timestamp's canonical JSON
+         * and a time read from it stay exact).
+         */
         private fun int64(o: JsonObject, name: String): Long = when (val v = o[name]) {
             is JsonString -> {
                 val s = v.value
                 if (s.isEmpty() || s.length > MAX_DECIMAL || s.any { it !in '0'..'9' } || (s.length > 1 && s[0] == '0')) {
                     throw CryptoException.Format("json: $name")
                 }
-                s.toLongOrNull() ?: throw CryptoException.Format("json: $name")
+                s.toLongOrNull()?.takeIf { it <= StrictJson.MAX_SAFE_INTEGER } ?: throw CryptoException.Format("json: $name")
             }
             is JsonNumber -> o.uint(name, 0, StrictJson.MAX_SAFE_INTEGER)
             else -> throw CryptoException.Format("json: $name")

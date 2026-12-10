@@ -41,8 +41,11 @@ class AltTrust(
     val nitroRoots: List<X509Certificate>,
     val manifestKeys: List<ManifestKey>,
     private val timeScaleOk: (Long) -> Boolean = PRODUCTION_SCALES,
-    /** The channel's release log pins (VAULT-MESSAGING §11.10.1, 0.99.0); null: no release log check in this build. */
-    val releaseLog: ReleaseLogPins? = null,
+    /**
+     * The channel's release log pins (VAULT-MESSAGING §11.10.1, 0.99.0); null: no release log check in this build. No
+     * default: every trust says which (as `ManifestVerifier`'s).
+     */
+    val releaseLog: ReleaseLogPins?,
 ) {
     /** Whether this build may talk to a release with [scale]. */
     fun acceptsTimeScale(scale: Long): Boolean = timeScaleOk(scale)
@@ -65,7 +68,7 @@ class AltTrust(
         fun production() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.PRODUCTION, releaseLog = ReleaseLogPinned.PRODUCTION)
 
         /** The `staging` build type's: the real AWS Nitro root and the staging manifest key; scales 1 and 24. */
-        fun staging() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.STAGING, STAGING_SCALES, ReleaseLogPinned.STAGING)
+        fun staging() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.STAGING, STAGING_SCALES, releaseLog = ReleaseLogPinned.STAGING)
     }
 }
 

@@ -324,7 +324,7 @@ abstract class ReleaseLogSyntheticCheck : DefaultTask() {
     fun check() {
         val p = patterns()
         // The self-test: the committed root and config (which holds the test manifest key's SPKI in base64) are found.
-        val own = listOf("trusted_root.json", "config.json").joinToString(" ") { latin1(File(synthetic.get().asFile, it).readBytes()) }
+        val own = listOf("trusted_root.json", "config.json").joinToString("\u0000") { latin1(File(synthetic.get().asFile, it).readBytes()) }
         check(own.contains(p.getValue("the synthetic TrustedRoot"))) { "self-test: the root is not found in itself" }
         check(p.filterKeys { it.startsWith("test-manifest.pub.pem SPKI") }.values.any { own.contains(it) }) {
             "self-test: the test manifest key is not found in config.json"
@@ -358,12 +358,24 @@ abstract class ReleaseLogPinnedCheck : DefaultTask() {
 
     @TaskAction
     fun check() {
-        val m = Regex("""const val PRODUCTION_PINNED: Boolean = (true|false)""").findAll(source.get().asFile.readText()).toList()
-        check(m.size == 1) { "${source.get().asFile}: PRODUCTION_PINNED not found once" }
-        check(m.single().groupValues[1] == "true") {
-            "production is not pinned for the release log check: ReleaseLogPinned.PRODUCTION is not set (production's " +
-                "TrustedRoot from vettid.org vault/release-log/production/, with its host and cutover serial) and " +
-                "PRODUCTION_PINNED is false. No production build may ship."
+        // The code alone: a commented-out line pins nothing.
+        val code = source.get().asFile.readText()
+            .replace(Regex("""/\*[\s\S]*?\*/"""), "")
+            .replace(Regex("""//[^\n]*"""), "")
+        fun one(pattern: String): MatchResult {
+            val m = Regex(pattern).findAll(code).toList()
+            check(m.size == 1) { "${source.get().asFile}: ${m.size} matches of $pattern, expected exactly one" }
+            return m.single()
+        }
+        val flag = one("""const val PRODUCTION_PINNED: Boolean = (true|false)\b""").groupValues[1] == "true"
+        val pins = one("""val PRODUCTION: ReleaseLogPins\? =\s*(\S+)""").groupValues[1] != "null"
+        val missing = listOfNotNull(
+            "ReleaseLogPinned.PRODUCTION is not set (production's TrustedRoot from vettid.org " +
+                "vault/release-log/production/, with its host and cutover serial)".takeUnless { pins },
+            "PRODUCTION_PINNED is false".takeUnless { flag },
+        )
+        check(missing.isEmpty()) {
+            "production is not pinned for the release log check: ${missing.joinToString(" and ")}. No production build may ship."
         }
         logger.lifecycle("production carries its release log pins")
     }

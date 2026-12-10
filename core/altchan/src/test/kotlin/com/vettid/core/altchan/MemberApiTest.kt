@@ -307,7 +307,7 @@ class MemberApiTest {
         timeScales: (Long) -> Boolean = AltTrust.PRODUCTION_SCALES,
     ) = AltChannelFlow(
         api,
-        AltTrust(emptyList(), listOf(TestSupport.manifestKey), timeScales),
+        AltTrust(emptyList(), listOf(TestSupport.manifestKey), timeScales, releaseLog = null),
         verifyEnclave = { d, _, m, enroll, now ->
             val e = enclaves.first()
             assertTrue(d.contentEquals(e.descriptor))
@@ -740,7 +740,7 @@ class MemberApiTest {
         assertTrue(AltTrust.staging().acceptsTimeScale(24))
         assertFalse(AltTrust.staging().acceptsTimeScale(12))
         assertFalse(AltTrust.staging().acceptsTimeScale(3_600))
-        assertTrue(AltTrust(emptyList(), emptyList(), AltTrust.DEV_STACK_SCALES).acceptsTimeScale(3_600))
+        assertTrue(AltTrust(emptyList(), emptyList(), AltTrust.DEV_STACK_SCALES, releaseLog = null).acceptsTimeScale(3_600))
     }
 
     @Test
@@ -1066,7 +1066,7 @@ class MemberApiTest {
             { AttestationException.Pcr("manifest") },
         )
         for (refusal in refusals) {
-            val unverified = AltChannelFlow(api(), AltTrust(emptyList(), listOf(TestSupport.manifestKey)), verifyEnclave = { _, _, _, _, _ -> throw refusal() })
+            val unverified = AltChannelFlow(api(), AltTrust(emptyList(), listOf(TestSupport.manifestKey), releaseLog = null), verifyEnclave = { _, _, _, _, _ -> throw refusal() })
             p.pending = null
             val before = synchronized(log) { log.size }
             val atPreflight = assertThrows(AttestationException::class.java) { runBlocking { unverified.preflight(p.state) } }

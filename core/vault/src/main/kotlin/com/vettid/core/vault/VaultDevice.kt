@@ -1437,7 +1437,7 @@ class VaultDevice private constructor(
             }
             if (b.kind != InviteKind.APP) throw NotATransferCodeException()
             val traits = b.traits
-            (cfg.trust ?: AltTrust(emptyList(), emptyList())).checkTimeScale(traits.timeScale)
+            (cfg.trust ?: AltTrust(emptyList(), emptyList(), releaseLog = null)).checkTimeScale(traits.timeScale)
             // A pending transfer this scan replaces is dropped as any other (the app forgets the whole device before a new
             // scan anyway: this keeps the device's own rule). Then what any dropped transfer left is deleted, BEFORE this
             // scan's key is made: a record still there afterwards (its delete failed) is let go here, never kept past this

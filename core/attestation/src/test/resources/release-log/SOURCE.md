@@ -37,3 +37,10 @@ Everything is copied except the TEST-ONLY private keys (`synthetic/keys/*.key.pe
 | `synthetic/keys/test-manifest.pub.pem` | mutation-only | its public key, SPKI | - | `110fbfd666ad945d269f59fb48854a182a3df7f94451be86e5f651b51a5e93da` |
 | `synthetic/keys/unpinned-log.pub.pem` | mutation-only | its public key, SPKI | - | `82fa0618df999eaef9548b2bef30e10565263d694d26c5a11de6eaba8486769a` |
 | `synthetic/trusted_root.json` | mutation-only | the synthetic TrustedRoot (TEST-ONLY) | - | `7fa39791539744226eb1207c73fdac75500cf909f7703462b510ad489816385c` |
+
+## `real/`: not vectors
+
+Public data from Sigstore, the same bytes as vettid-ios's `releaselog/` test resources. `ReleaseLogRealEntryTest` checks the log half of the release log check against them (the leaf hash, the inclusion proof, the checkpoint, the signed entry timestamp, the TrustedRoot's parsing) and their sha256s below.
+
+- `real/rekor-entry-4287527259.json`: one entry of Sigstore's public Rekor v1 log (`rekor.sigstore.dev`), a `dsse` 0.0.1 entry by another publisher (its verifier is a certificate), fetched 2026-12-07 with `GET https://rekor.sigstore.dev/api/v1/log/entries?logIndex=4287527259`, unchanged. sha256 `d289d00b1ebda9183dfcdebd7490fc921cb01234fd1ce52a24a2d451ba03258f`.
+- `real/sigstore-trusted-root.json`: Sigstore's public TrustedRoot, `targets/trusted_root.json` of `sigstore/root-signing` on `main`, fetched 2026-12-07, unchanged. sha256 `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66`.

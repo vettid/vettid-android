@@ -25,8 +25,11 @@ says so (attestation, crypto helpers, WebRTC, QR scanner), with its tests.
   builds with `--max-workers=2`, check `free -g` first (wait if < 8 GB
   available), and `./gradlew --stop` when done. No emulator.
 - `./gradlew :app:assembleDebug :app:assembleDevStack testDebugUnitTest :core:crypto:test :core:relay:test detekt :app:lintDebug :app:assembleRelease :app:assembleStaging :app:checkReleaseApk :app:checkStagingApk :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true`
-  is what CI runs (plus the release log gate's own steps: see "The release log check" below); run it locally as CI's
-  job does, with `GITHUB_ACTIONS=true GITHUB_JOB=android` in its environment, or the build refuses the property (`:app:assembleRelease` builds both distributions' release APKs), plus the instrumented test sources, compiled only (#326):
+  is what CI runs (`:app:assembleRelease` builds both distributions' release APKs; plus the release log gate's own steps:
+  see "The release log check" below). While production is unpinned only CI's job builds the production release
+  variants; locally, leave out `:app:testFullReleaseUnitTest`, `:app:assembleRelease`, `:app:checkReleaseApk`,
+  `:app:checkFossReleaseApk` and the property (the build refuses it outside that job) and let the pull request's CI run
+  them. CI also compiles the instrumented test sources (#326):
   `./gradlew compileDebugAndroidTestKotlin :app:compileFullDevStackAndroidTestKotlin -PvettidTestBuildType=devStack` (the app's
   tests build only against `devStack`) (`.github/workflows/ci.yml`, plus gitleaks over full history, with
   `.gitleaks.toml` allowlisting the public §16 test-vector values).

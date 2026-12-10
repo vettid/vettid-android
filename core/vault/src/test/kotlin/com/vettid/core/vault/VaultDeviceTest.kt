@@ -3917,14 +3917,14 @@ class VaultDeviceTest {
     @Test
     fun aTransferBundlesTimeScaleIsCheckedBeforeAnythingIsSent() = runBlocking<Unit> {
         val v = FakeVault()
-        val prod = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = com.vettid.core.altchan.AltTrust(emptyList(), emptyList())), DeviceSecrets.generate())
+        val prod = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), releaseLog = null)), DeviceSecrets.generate())
         val e = assertThrows(com.vettid.core.altchan.AltRefusedException::class.java) {
             runBlocking { prod.startTransfer(transferLink(v, Ulid.new(), timeScale = 24), RecordingAttester()) { error("asked") } }
         }
         assertEquals(com.vettid.core.altchan.AltRefusedException.Reason.TIME_SCALE, e.reason)
         assertNull(deposits.poll(200, TimeUnit.MILLISECONDS))
         assertTrue(!prod.hasVault)
-        val staging = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), com.vettid.core.altchan.AltTrust.STAGING_SCALES)
+        val staging = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), com.vettid.core.altchan.AltTrust.STAGING_SCALES, releaseLog = null)
         val d = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = staging), DeviceSecrets.generate())
         var seen: Long? = null
         d.startTransfer(transferLink(v, Ulid.new(), timeScale = 24), RecordingAttester()) { t ->

@@ -28,7 +28,7 @@ import java.security.spec.ECGenParameterSpec
  */
 class CanaryManifestTest {
     private val verifier = ManifestVerifier(listOf(TestSupport.manifestKey), null)
-    private val trust = AltTrust(emptyList(), listOf(TestSupport.manifestKey))
+    private val trust = AltTrust(emptyList(), listOf(TestSupport.manifestKey), releaseLog = null)
     private lateinit var server: MockWebServer
 
     /** The published serial; null: nothing is published yet (404). */
