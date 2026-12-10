@@ -432,7 +432,7 @@ abstract class ReleaseLogPinnedCheck : DefaultTask() {
  * The gate's self-test: [ReleaseLogGate] passes a pinned fixture (the flag, the pins, serial 1 and Sigstore's public
  * TrustedRoot; its serial also as `1L`, and the pins non-null) and refuses, each with its own reason, an unpinned file (a copy of
  * today's), another channel's pins, a cutover serial other than 1, another channel's root (vettid.org's staging root), no root,
- * a root that is not JSON, a flag set without the pins, and a flag set only in a comment.
+ * a root that is not JSON, a second PRODUCTION declaration, a flag set without the pins, and a flag set only in a comment.
  * Fixtures: `tools/release-log/fixtures/`.
  */
 abstract class ReleaseLogGateSelfTest : DefaultTask() {
@@ -463,6 +463,12 @@ abstract class ReleaseLogGateSelfTest : DefaultTask() {
         refused("the staging root", pinned, staging, "does not list ${ReleaseLogGate.PRODUCTION_LOG}")
         refused("no root", pinned, null, "is not packaged")
         refused("a root that is not JSON", pinned, "{".toByteArray(), "does not list")
+        refused(
+            "a second PRODUCTION declaration (a decoy string)",
+            pinned.replace("object ReleaseLogPinned {", "object ReleaseLogPinned {\n    private const val DECOY = \"val PRODUCTION: ReleaseLogPins? = null\""),
+            production,
+            "PRODUCTION is not declared exactly once",
+        )
         refused("the flag without the pins", unpinned.replace("PRODUCTION_PINNED: Boolean = false", "PRODUCTION_PINNED: Boolean = true"), production, "PRODUCTION is not set")
         refused(
             "the flag set in a comment",

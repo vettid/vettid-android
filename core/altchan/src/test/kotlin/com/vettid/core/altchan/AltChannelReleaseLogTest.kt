@@ -178,6 +178,17 @@ class AltChannelReleaseLogTest {
         assertEquals(TestSupport.manifestKey.keyId, r.manifestKeyId)
     }
 
+    /** The same canary below the serial floor: the serial rule comes first, so line 1 failed, not line 2. */
+    @Test
+    fun aRefusedOlderCanaryWithNothingPublishedFailsLineOne() {
+        statuses = List(10) { 404 }
+        val canary = Canary(served(8, tlog = false))
+        val e = assertThrows(AltRefusedException::class.java) { runBlocking { flow(canary = canary).manifest(9, record = true) } }
+        assertEquals(AltRefusedException.Reason.MANIFEST_OLDER, e.reason)
+        assertEquals(EnclaveCheck.MANIFEST, records.last().failed)
+        assertEquals(1, canary.retired)
+    }
+
     @Test
     fun aLoggedCanaryNeverMasksAPublishedManifestThatFailsTheLog() = runBlocking<Unit> {
         val canary = Canary(served(8))

@@ -454,13 +454,19 @@ pinned yet, so no build runs the check, and:
   (`tools/release-log/fixtures/`).
 - **Each packaged root is vettid.org's, byte for byte.** CI runs
   `tools/release-log/check-roots.sh` against vettid.org `master`: every
-  TrustedRoot the repository tracks outside test sources must be a
-  `release-log/<channel>/trusted_root.json` and a file of vettid.org
-  `vault/release-log/<channel>/` (another channel's root, one byte off, or a
-  root anywhere else fails; `check-roots-selftest.sh` shows each).
-- **The pinning change** also adds a unit test that `ReleaseLogPinned.PRODUCTION`'s
-  root is the packaged file, byte for byte; the gate checks the source and the
-  file, not the value built from them.
+  tracked file that holds a TrustedRoot (whatever its name or extension),
+  outside test sources, must be a `release-log/<channel>/trusted_root.json`
+  and a file of vettid.org `vault/release-log/<channel>/` (another channel's
+  root, one byte off, a root anywhere else, or a tracked file that is missing
+  fails; `check-roots-selftest.sh` shows each).
+- **The pinning change** also adds, as required:
+  - a unit test that `ReleaseLogPinned.PRODUCTION`'s root is the packaged
+    file, byte for byte (the gate checks the source and the file, not the value
+    built from them);
+  - an APK check: each variant's packaged root resource, read from the built
+    APK, is compared byte for byte with its channel's approved root, tested
+    against a good APK fixture and one carrying the other channel's root (the
+    source check above does not show what an APK carries).
 - **Every production release build depends on it** (`fullRelease` and
   `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
   release build of an unpinned production fails, here, on a release machine

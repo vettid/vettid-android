@@ -225,8 +225,13 @@ class AltChannelFlow(
             // Nothing published: a canary refused by the log check says so, rather than that there is no manifest.
             val refusedCanary = canaryLogFailure
             if (c == null && notFound && refusedCanary != null) {
-                // The canary was the manifest this request would have used: its line 1 passed, its line 2 failed.
+                // The canary was the manifest this request would have used, judged in the usual order: the serial
+                // rule first (one below the floor fails line 1), then line 2.
                 val rm = refusedCanaryManifest
+                if (rm != null && rm.serial < seen) {
+                    sink?.record(EnclaveRecord.manifestFailed(Instant.now(clock)))
+                    throw AltRefusedException(AltRefusedException.Reason.MANIFEST_OLDER)
+                }
                 sink?.record(EnclaveRecord.logFailed(Instant.now(clock), refusedCanary, rm?.keyId, rm?.serial))
                 throw refusedCanary
             }
