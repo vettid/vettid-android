@@ -33,7 +33,7 @@ object NitroRoot {
 
     /**
      * SHA-256 of the pinned root certificate's DER, lower-case hex, as AWS publishes it (ANDROID-PLAN 0.1.124: shown
-     * under the attestation's line 2). Built into the app, never from the network.
+     * under the attestation's line 3). Built into the app, never from the network.
      */
     val fingerprint: String get() = fingerprintOf(certificate)
 

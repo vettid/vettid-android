@@ -59,6 +59,7 @@ import com.vettid.core.ui.components.SettingsSectionHeader
 import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.theme.Spacing
 import com.vettid.core.ui.theme.VettIdTheme
+import java.util.Locale
 
 /**
  * Settings → Security → Advanced security → **Attestation** (ANDROID-PLAN 0.1.124 §4 "Attestation in detail"): this phone's
@@ -125,6 +126,10 @@ private fun RecordNotice(r: EnclaveRecord) {
         AttestationDetail.Notice.Failed -> stringResource(R.string.settings_attestation_failed_body)
         is AttestationDetail.Notice.Refused ->
             stringResource(R.string.settings_attestation_refused_body, stringResource(refusalText(n.why)))
+        // A refusal while line 2 reads "Not checked" (a build that does not check the release log) says its reason alone,
+        // as a sentence, without "Every check passed, but…" (as the iPhone app; not in the spec).
+        is AttestationDetail.Notice.RefusedNotAllChecked ->
+            stringResource(refusalText(n.why)).replaceFirstChar { it.titlecase(Locale.getDefault()) }
     }
     NoticeCard(
         NoticeKind.URGENT,
@@ -229,6 +234,7 @@ private fun PcrRow(label: String, hex: String, verified: Boolean, put: (String, 
 private fun checkLabel(c: EnclaveCheck): String = stringResource(
     when (c) {
         EnclaveCheck.MANIFEST -> R.string.settings_attestation_check_manifest
+        EnclaveCheck.LOG -> R.string.settings_attestation_check_log
         EnclaveCheck.CHAIN -> R.string.settings_attestation_check_chain
         EnclaveCheck.SIGNATURE -> R.string.settings_attestation_check_signature
         EnclaveCheck.KEY -> R.string.settings_attestation_check_key
@@ -255,6 +261,18 @@ private fun ChecksSection(r: EnclaveRecord, root: String) {
                     stringResource(R.string.settings_attestation_manifest_key, r.manifestKeyId!!, r.manifestSerial!!.toInt()),
                     "attestation_manifest_key",
                 )
+            }
+            if (c == EnclaveCheck.LOG) {
+                AttestationDetail.logShown(r)?.let { e ->
+                    SubLine(
+                        stringResource(R.string.settings_attestation_log_index) + "\n" + AttestationDetail.logIndexValue(e),
+                        "attestation_log_index",
+                    )
+                    SubLine(
+                        stringResource(R.string.settings_attestation_logged_at) + "\n" + Times.full(e.integratedTime),
+                        "attestation_logged_at",
+                    )
+                }
             }
             if (c == EnclaveCheck.CHAIN) {
                 SubLine(

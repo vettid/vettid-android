@@ -1,5 +1,7 @@
 package com.vettid.core.attestation
 
+import com.vettid.core.attestation.releaselog.ReleaseLogReason
+
 /**
  * Every attestation and manifest failure. Messages name the kind of failure
  * and never carry input bytes; [Kind] lets callers (and the UI) tell them
@@ -11,7 +13,7 @@ sealed class AttestationException(
     /** The failure is the release manifest's (its document, signature, key, serial or hash), not an enclave's. */
     val manifest: Boolean = false,
 ) : Exception(message) {
-    enum class Kind { FORMAT, SIGNATURE, CHAIN, PCR, DEBUG, STALE, USER_DATA, NONCE, MANIFEST_KEY, MANIFEST_SERIAL, RELEASE, HASH }
+    enum class Kind { FORMAT, SIGNATURE, CHAIN, PCR, DEBUG, STALE, USER_DATA, NONCE, MANIFEST_KEY, MANIFEST_SERIAL, RELEASE, HASH, RELEASE_LOG }
 
     class Format(what: String) :
         AttestationException(Kind.FORMAT, "malformed: $what", manifest = what.startsWith("manifest") || what.startsWith("served manifest"))
@@ -39,6 +41,13 @@ sealed class AttestationException(
      * own document verified, but its PCR0 is in no entry of the manifest the app trusts ("not listed").
      */
     class Release(what: String, val unknown: Boolean = false) : AttestationException(Kind.RELEASE, "release: $what")
+
+    /**
+     * The release log check refused the manifest ([reason], VAULT-MESSAGING §11.10.1): a manifest failure like a bad
+     * signature, told with the message [ReleaseLogReason.message] names.
+     */
+    class ReleaseLog(val reason: ReleaseLogReason) :
+        AttestationException(Kind.RELEASE_LOG, "release log: ${reason.name.lowercase()}", manifest = true)
 
     /** The manifest is not the one a request names (hash or serial). */
     class Hash : AttestationException(Kind.HASH, "manifest does not match the request", manifest = true)

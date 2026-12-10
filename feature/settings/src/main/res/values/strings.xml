@@ -227,6 +227,12 @@
     <string name="settings_attestation_check_failed">Failed</string>
     <string name="settings_attestation_check_not_run">Not checked</string>
     <string name="settings_attestation_check_manifest">Release list signed by VettID</string>
+    <!-- DRAFT: ANDROID-PLAN 0.1.151 (the plan's) -->
+    <string name="settings_attestation_check_log">Logged publicly</string>
+    <!-- DRAFT: ANDROID-PLAN 0.1.151 (the plan's) -->
+    <string name="settings_attestation_log_index">Log index</string>
+    <!-- DRAFT: ANDROID-PLAN 0.1.151 (the plan's) -->
+    <string name="settings_attestation_logged_at">Logged at</string>
     <string name="settings_attestation_check_chain">Certificate chain to the AWS Nitro root</string>
     <string name="settings_attestation_check_signature">Signed by AWS Nitro hardware</string>
     <string name="settings_attestation_check_key">Covers the key this phone encrypts to</string>

@@ -5,6 +5,7 @@ import com.vettid.core.altchan.AltRefusedException
 import com.vettid.core.altchan.AltResultException
 import com.vettid.core.altchan.MemberApiException
 import com.vettid.core.attestation.AttestationException
+import com.vettid.core.attestation.releaselog.ReleaseLogMessage
 import com.vettid.core.crypto.CryptoException
 import com.vettid.core.keystore.KeystoreException
 import com.vettid.core.relay.RelayException
@@ -54,6 +55,9 @@ suspend fun <T> vaultGuard(resend: Boolean = false, block: suspend () -> T): T =
         else -> FailureKind.MANIFEST
     }
     throw VaultFailure(kind, e.reason.name.lowercase(), cause = e)
+} catch (e: AttestationException.ReleaseLog) {
+    // (VAULT-MESSAGING §11.10.1) The release list not checked against the public log: nothing was sent.
+    throw releaseLogFailure(e)
 } catch (e: AttestationException) {
     throw VaultFailure(enclaveFailure(e), "enclave", cause = e)
 } catch (e: AltResultException) {
@@ -84,6 +88,16 @@ suspend fun <T> vaultGuard(resend: Boolean = false, block: suspend () -> T): T =
 } catch (e: CryptoException) {
     throw VaultFailure(FailureKind.OTHER, "crypto", cause = e)
 }
+
+/** The code of every release log refusal outside the canary's installation. */
+internal const val CODE_RELEASE_LOG = "release_log"
+
+/** A release log refusal [e]: "Update the app" for a log or entry version this build lacks, else "could not be checked". */
+internal fun releaseLogFailure(e: AttestationException.ReleaseLog): VaultFailure = VaultFailure(
+    if (e.reason.message == ReleaseLogMessage.UPDATE_APP) FailureKind.RELEASE_LOG_UPDATE_APP else FailureKind.RELEASE_LOG_FAILED,
+    CODE_RELEASE_LOG,
+    cause = e,
+)
 
 /**
  * What a failed check of the vault's software means for the member (VAULT-MESSAGING §11.2, §11.10.1). None of these

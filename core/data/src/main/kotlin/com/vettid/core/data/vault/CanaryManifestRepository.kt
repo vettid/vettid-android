@@ -44,6 +44,12 @@ interface CanaryManifestRepository {
         /** Signed with a key this build does not pin, or the signature does not verify. */
         const val CODE_SIGNATURE = "canary_signature"
 
+        /** (VAULT-MESSAGING 0.99.0) The release log check refused it: "could not be checked against the public log". */
+        const val CODE_RELEASE_LOG = "canary_release_log"
+
+        /** (VAULT-MESSAGING 0.99.0) The release log check refused it with "Update the app" (a log this build lacks). */
+        const val CODE_RELEASE_LOG_UPDATE_APP = "canary_release_log_update_app"
+
         /** Its serial is lower than one this phone has already used. */
         const val CODE_OLDER = "canary_older"
 

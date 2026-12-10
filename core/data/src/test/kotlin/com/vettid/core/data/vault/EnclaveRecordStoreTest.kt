@@ -18,7 +18,7 @@ import java.time.Instant
 class EnclaveRecordStoreTest {
     private val at = Instant.parse("2026-11-11T12:00:00Z")
     private val full = EnclaveRecord(
-        at, EnclaveRecord.results(9, failed = false), "0123456789abcdef", 7, "ab".repeat(48), "11".repeat(48), "22".repeat(48),
+        at, EnclaveRecord.results(10, failed = false), "0123456789abcdef", 7, "ab".repeat(48), "11".repeat(48), "22".repeat(48),
         at.minusSeconds(60), at.plusSeconds(86_000), 4, ReleaseStatus.DEPRECATED, Instant.parse("2026-12-01T00:00:00Z"),
         EnclaveRefusal.OLDER_RELEASE,
     )
@@ -33,7 +33,7 @@ class EnclaveRecordStoreTest {
         assertNull(s.record.value)
         s.record(full)
         assertEquals(full, opened(file).record.value)
-        val failed = EnclaveRecord(at, EnclaveRecord.results(3, failed = true), "0123456789abcdef", 7, pcr0 = "ab".repeat(48))
+        val failed = EnclaveRecord(at, EnclaveRecord.results(4, failed = true), "0123456789abcdef", 7, pcr0 = "ab".repeat(48))
         s.record(failed)
         assertEquals(failed, opened(file).record.value)
         s.forget()

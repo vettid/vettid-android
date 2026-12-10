@@ -316,7 +316,7 @@ class MemberApiTest {
             if (at == null) {
                 val v = e.verified(m)
                 val rec = com.vettid.core.attestation.EnclaveRecord(
-                    now, com.vettid.core.attestation.EnclaveRecord.results(9, failed = false), m.keyId, m.serial,
+                    now, com.vettid.core.attestation.EnclaveRecord.results(10, failed = false), m.keyId, m.serial,
                     releaseNumber = v.release.number,
                 )
                 com.vettid.core.attestation.EnclaveVerification(v, null, rec)
@@ -408,13 +408,13 @@ class MemberApiTest {
         val p = Party()
         val f = flow()
         val out = f.enroll(p, "0123456789abcdef0123456789abcdef", "guid-1", "246802", TestSupport.SoftAttester())
-        assertTrue(records.single().allPassed)
+        assertTrue(records.single().completed)
         assertEquals(TestSupport.manifestKey.keyId, records.single().manifestKeyId)
         p.vaultId = out.vaultId
         p.state = AltRequests.applyEnrolled(p.state, 1)
         val pre = f.preflight(p.state)
         assertFalse(pre.rollback)
-        assertTrue(records.last().allPassed && records.last().refusal == null)
+        assertTrue(records.last().completed && records.last().refusal == null)
         // A failure: recorded at the check that failed, and nothing is posted.
         failAt = com.vettid.core.attestation.EnclaveCheck.SIGNATURE
         val posted = log.count { it == "POST /api/vault/unlock" }
@@ -427,7 +427,7 @@ class MemberApiTest {
         // An older release than this phone has unlocked into: every check passed, then refused.
         val older = p.state.copy(releaseNumber = 99)
         assertTrue(f.preflight(older).rollback)
-        assertTrue(records.last().allPassed)
+        assertTrue(records.last().completed)
         assertEquals(com.vettid.core.attestation.EnclaveRefusal.OLDER_RELEASE, records.last().refusal)
         p.state = older
         assertThrows(AltRefusedException::class.java) { runBlocking { f.unlock(p, "guid-1", "246802", TestSupport.SoftAttester()) } }
@@ -435,7 +435,7 @@ class MemberApiTest {
         // A verified descriptor that names another instance than the route: refused, and recorded so.
         routedInstance = "inst-z"
         assertThrows(AltChannelException::class.java) { runBlocking { f.preflight(p.state.copy(releaseNumber = 0)) } }
-        assertTrue(records.last().allPassed)
+        assertTrue(records.last().completed)
         assertEquals(com.vettid.core.attestation.EnclaveRefusal.OTHER_INSTANCE, records.last().refusal)
         routedInstance = null
         // A list older than one this phone has used, found only as the request is built (after the pass was recorded):
@@ -445,7 +445,7 @@ class MemberApiTest {
         val e = assertThrows(AltRefusedException::class.java) { runBlocking { f.unlock(p, "guid-1", "246802", TestSupport.SoftAttester()) } }
         assertEquals(AltRefusedException.Reason.MANIFEST_OLDER, e.reason)
         assertEquals(com.vettid.core.attestation.EnclaveCheck.entries.first(), records.last().failed)
-        assertTrue(records[records.size - 2].allPassed)
+        assertTrue(records[records.size - 2].completed)
     }
 
     private suspend fun register(): RecoveryResult {
@@ -620,7 +620,7 @@ class MemberApiTest {
         assertThrows(AltRefusedException::class.java) { runBlocking { flow().preflight(p.state) } }
         // (ANDROID-PLAN 0.1.124) Each refusal is recorded after every check passed, so no earlier pass stays on the screen.
         assertEquals(3, records.size)
-        assertTrue(records.all { it.allPassed && it.refusal == com.vettid.core.attestation.EnclaveRefusal.TIME_SCALE })
+        assertTrue(records.all { it.completed && it.refusal == com.vettid.core.attestation.EnclaveRefusal.TIME_SCALE })
     }
 
     /**

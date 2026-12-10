@@ -11,6 +11,7 @@ import com.vettid.core.attestation.nitro.NitroVerifier
 import com.vettid.core.crypto.Base64s
 import com.vettid.core.crypto.json.JsonBuilder
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -28,7 +29,7 @@ import java.time.Instant
 class ManifestTest {
     private val signer: KeyPair = ecKeyPair("secp256r1")
     private val key = ManifestKey(signer.public.encoded)
-    private val verifier = ManifestVerifier(listOf(key))
+    private val verifier = ManifestVerifier(listOf(key), null)
     private val now = Instant.parse("2026-10-04T12:00:00Z")
 
     private fun entry(n: Int, pcr0: String, status: String, endsAt: String? = null): String {
@@ -74,7 +75,7 @@ class ManifestTest {
         val tampered = String(serve(m)).replace(Base64s.encodeStd(m), Base64s.encodeStd(manifest(8, r3, r4))).toByteArray()
         assertThrows(AttestationException.Signature::class.java) { verifier.verify(tampered) }
         // A manifest signed by any other key fails closed under the production keys.
-        assertThrows(AttestationException.ManifestKey::class.java) { ManifestVerifier(ManifestKeys.PRODUCTION).verify(serve(m)) }
+        assertThrows(AttestationException.ManifestKey::class.java) { ManifestVerifier(ManifestKeys.PRODUCTION, null).verify(serve(m)) }
     }
 
     @Test
@@ -245,7 +246,8 @@ class ManifestTest {
                 it.ordinal == passed -> CheckResult.FAILED
                 else -> CheckResult.NOT_RUN
             }
-            assertEquals("${it.name} of a run stopped at line ${passed + 1}", want, r.result(it))
+            // As recorded: line 2 passed with no entry (no log pinned here) reads "Not checked" ([EnclaveRecord.result]).
+            assertEquals("${it.name} of a run stopped at line ${passed + 1}", want, r.results[it] ?: CheckResult.NOT_RUN)
         }
     }
 
@@ -258,7 +260,11 @@ class ManifestTest {
         val d = desc()
         val v = ev.verify(d, nsm.attest(t0, userData = ud(d)), m7, enroll = false, now = t0.plusSeconds(60))
         val r = v.record
-        assertTrue(r.allPassed)
+        // No log pinned: every check ran and passed, and line 2 reads "Not checked" with no entry.
+        assertTrue(r.completed)
+        assertFalse(r.allPassed)
+        assertEquals(CheckResult.NOT_RUN, r.result(EnclaveCheck.LOG))
+        assertNull(r.loggedEntry)
         assertEquals(4L, v.enclave().release.number)
         assertEquals(key.keyId, r.manifestKeyId)
         assertEquals(7L, r.manifestSerial)
@@ -281,43 +287,43 @@ class ManifestTest {
         val good = nsm.attest(t0, userData = ud(d))
         fun run(desc: ByteArray, att: ByteArray, now: Instant = t0, m: ReleaseManifest = m7) = ev.verify(desc, att, m, false, now).record
 
-        // Line 2: the document's format (not a COSE_Sign1), a non-ES384 algorithm, a chain to another root.
-        assertStopsAt(run(d, byteArrayOf(1, 2, 3)), 1)
-        assertStopsAt(run(d, nsm.attest(t0, userData = ud(d), alg = -7)), 1)
+        // Line 3: the document's format (not a COSE_Sign1), a non-ES384 algorithm, a chain to another root.
+        assertStopsAt(run(d, byteArrayOf(1, 2, 3)), 2)
+        assertStopsAt(run(d, nsm.attest(t0, userData = ud(d), alg = -7)), 2)
         val other = FakeNsm(pcr0 = "cd".repeat(48))
-        assertStopsAt(run(d, other.attest(t0, userData = ud(d))), 1)
-        // Line 3: signed by another key than the chain's leaf.
+        assertStopsAt(run(d, other.attest(t0, userData = ud(d))), 2)
+        // Line 4: signed by another key than the chain's leaf.
         val forged = nsm.attest(t0, userData = ud(d), signer = ecKeyPair())
         val r3 = run(d, forged)
-        assertStopsAt(r3, 2)
+        assertStopsAt(r3, 3)
         assertNull("no values from a document that did not verify", r3.pcr0)
-        // Line 4: a descriptor that does not parse, and user_data over other bytes.
-        assertStopsAt(run(byteArrayOf(9, 9), good), 3)
+        // Line 5: a descriptor that does not parse, and user_data over other bytes.
+        assertStopsAt(run(byteArrayOf(9, 9), good), 4)
         val r4 = run(desc("i-test-2"), good)
-        assertStopsAt(r4, 3)
-        assertTrue("the PCRs rest on lines 2 and 3, which passed", r4.verified(EnclaveCheck.CHAIN, EnclaveCheck.SIGNATURE))
-        assertTrue("Valid until rests on line 4 too", !r4.verified(EnclaveCheck.CHAIN, EnclaveCheck.SIGNATURE, EnclaveCheck.KEY))
-        // Line 5: too old, and too far ahead.
-        assertStopsAt(run(d, good, t0.plus(Duration.ofHours(27))), 4)
-        assertStopsAt(run(d, good, t0.minus(Duration.ofMinutes(6))), 4)
-        // Line 6: debug PCRs.
+        assertStopsAt(r4, 4)
+        assertTrue("the PCRs rest on lines 3 and 4, which passed", r4.verified(EnclaveCheck.CHAIN, EnclaveCheck.SIGNATURE))
+        assertTrue("Valid until rests on line 5 too", !r4.verified(EnclaveCheck.CHAIN, EnclaveCheck.SIGNATURE, EnclaveCheck.KEY))
+        // Line 6: too old, and too far ahead.
+        assertStopsAt(run(d, good, t0.plus(Duration.ofHours(27))), 5)
+        assertStopsAt(run(d, good, t0.minus(Duration.ofMinutes(6))), 5)
+        // Line 7: debug PCRs.
         val dbg = FakeNsm(nsm.ca, pcr0 = "00".repeat(48), pcr1 = "00".repeat(48), pcr2 = "00".repeat(48))
-        // (The descriptor names a real release: the debug check comes before line 7's comparison.)
-        assertStopsAt(run(d, dbg.attest(t0, userData = ud(d))), 5)
-        // Line 7: the descriptor names another release.
+        // (The descriptor names a real release: the debug check comes before line 8's comparison.)
+        assertStopsAt(run(d, dbg.attest(t0, userData = ud(d))), 6)
+        // Line 8: the descriptor names another release.
         val dOther = desc(pcr0 = "ef".repeat(48))
-        assertStopsAt(run(dOther, nsm.attest(t0, userData = ud(dOther))), 6)
-        // Line 8: valid for longer than 24 h + 5 min.
+        assertStopsAt(run(dOther, nsm.attest(t0, userData = ud(dOther))), 7)
+        // Line 9: valid for longer than 24 h + 5 min.
         val dLong = desc(notAfter = t0.plus(Duration.ofHours(25)))
-        assertStopsAt(run(dLong, nsm.attest(t0, userData = ud(dLong))), 7)
-        // Line 9: not listed, and listed with other PCR1.
+        assertStopsAt(run(dLong, nsm.attest(t0, userData = ud(dLong))), 8)
+        // Line 10: not listed, and listed with other PCR1.
         val nsmU = FakeNsm(nsm.ca, pcr0 = "12".repeat(48))
         val dU = desc(pcr0 = "12".repeat(48))
         val rU = run(dU, nsmU.attest(t0, userData = ud(dU)))
-        assertStopsAt(rU, 8)
-        assertNull("no release without line 9", rU.releaseNumber)
+        assertStopsAt(rU, 9)
+        assertNull("no release without line 10", rU.releaseNumber)
         val nsmX = FakeNsm(nsm.ca, pcr0 = "cd".repeat(48), pcr1 = "99".repeat(48))
-        assertStopsAt(run(d, nsmX.attest(t0, userData = ud(d))), 8)
+        assertStopsAt(run(d, nsmX.attest(t0, userData = ud(d))), 9)
     }
 
     /** Every check passed and the release is refused after them: not active, for an enrollment. */
@@ -328,7 +334,7 @@ class ManifestTest {
         val m7 = verifier.verify(serve(manifest(7, r3, r4)))
         val d = desc(pcr0 = "ab".repeat(48))
         val v = ev.verify(d, nsm.attest(t0, userData = ud(d)), m7, enroll = true, now = t0)
-        assertTrue(v.record.allPassed)
+        assertTrue(v.record.completed)
         assertEquals(EnclaveRefusal.NOT_ACTIVE, v.record.refusal)
         assertThrows(AttestationException.Release::class.java) { v.enclave() }
     }

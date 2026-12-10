@@ -10,6 +10,7 @@ import com.vettid.core.attestation.EnclaveRecord
 import com.vettid.core.attestation.EnclaveRefusal
 import com.vettid.core.attestation.manifest.ReleaseStatus
 import com.vettid.core.attestation.nitro.NitroRoot
+import com.vettid.core.attestation.releaselog.LoggedEntry
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
@@ -22,7 +23,7 @@ object AttestationDetail {
     /** The repository the signed release tags are in (VAULT-RELEASES §5.2). Built into the app. */
     const val REPOSITORY = "https://github.com/vettid/vettid-vault"
 
-    /** The root fingerprint shown under line 2 by default: the pinned AWS root's, never one from the network. */
+    /** The root fingerprint shown under line 3 by default: the pinned AWS root's, never one from the network. */
     val rootFingerprint: String get() = NitroRoot.fingerprint
 
     /** The PCRs and "Attested at" rest on the chain and the hardware signature. */
@@ -34,6 +35,15 @@ object AttestationDetail {
     /** "Release" (in the Enclave section) and the Release section: only once "Measurements match a signed release" passed. */
     fun releaseShown(r: EnclaveRecord): Boolean = r.verified(MATCH) && r.releaseNumber != null
 
+    /**
+     * The release log entry under line 2 (its log's host and index, and when it was logged): only once it passed, which it
+     * does only with the entry (a build that does not check the log shows "Not checked" and no entry).
+     */
+    fun logShown(r: EnclaveRecord): LoggedEntry? = if (r.verified(EnclaveCheck.LOG)) r.loggedEntry else null
+
+    /** "Log index": the log's host and the entry's index. */
+    fun logIndexValue(e: LoggedEntry): String = "${e.host} · ${e.logIndex}"
+
     /** The manifest's key id and serial under line 1: only once it passed. */
     fun manifestShown(r: EnclaveRecord): Boolean = r.verified(EnclaveCheck.MANIFEST) && r.manifestKeyId != null && r.manifestSerial != null
 
@@ -44,17 +54,24 @@ object AttestationDetail {
 
     fun rebuildUrl(tag: String): String = "$REPOSITORY/blob/$tag/docs/RELEASING.md"
 
-    /** The failure notice: none, the check that failed, or a refusal after every check passed. */
+    /**
+     * The failure notice: none, the check that failed, a refusal after every check passed, or ([Notice.RefusedNotAllChecked])
+     * after every check that ran passed while line 2 was not checked by this build.
+     */
     sealed interface Notice {
         data object Failed : Notice
 
         data class Refused(val why: EnclaveRefusal) : Notice
+
+        data class RefusedNotAllChecked(val why: EnclaveRefusal) : Notice
     }
 
-    fun notice(r: EnclaveRecord): Notice? = when {
-        r.failed != null -> Notice.Failed
-        r.refusal != null && r.allPassed -> Notice.Refused(r.refusal!!)
-        else -> null
+    fun notice(r: EnclaveRecord): Notice? {
+        if (r.failed != null) return Notice.Failed
+        val why = r.refusal ?: return null
+        if (!r.completed) return null
+        // "Every check passed, but…" only when every line reads "Passed": never while line 2 reads "Not checked".
+        return if (r.allPassed) Notice.Refused(why) else Notice.RefusedNotAllChecked(why)
     }
 
     /** The enum's English capitalized name, as the screen shows it. */
@@ -67,6 +84,7 @@ object AttestationDetail {
 
     private val CHECK_ENGLISH = mapOf(
         EnclaveCheck.MANIFEST to "Release list signed by VettID",
+        EnclaveCheck.LOG to "Logged publicly",
         CHAIN to "Certificate chain to the AWS Nitro root",
         SIGNATURE to "Signed by AWS Nitro hardware",
         KEY to "Covers the key this phone encrypts to",
@@ -111,6 +129,12 @@ object AttestationDetail {
         for (c in EnclaveCheck.entries) {
             line("${CHECK_ENGLISH.getValue(c)}: ${resultEnglish(r.result(c))}")
             if (c == EnclaveCheck.MANIFEST && manifestShown(r)) line("  Key ${r.manifestKeyId} · serial ${r.manifestSerial}")
+            if (c == EnclaveCheck.LOG) {
+                logShown(r)?.let {
+                    line("  Log index: ${logIndexValue(it)}")
+                    line("  Logged at: ${iso(it.integratedTime)}")
+                }
+            }
             if (c == CHAIN) line("  Root fingerprint (SHA-256): $root")
         }
         tag(r, tagPrefix)?.let { t ->

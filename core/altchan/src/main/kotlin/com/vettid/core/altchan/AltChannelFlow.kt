@@ -12,8 +12,12 @@ import com.vettid.core.attestation.manifest.ManifestKeys
 import com.vettid.core.attestation.manifest.ManifestVerifier
 import com.vettid.core.attestation.manifest.Release
 import com.vettid.core.attestation.manifest.ReleaseManifest
+import com.vettid.core.attestation.manifest.ServedManifest
 import com.vettid.core.attestation.nitro.NitroRoot
 import com.vettid.core.attestation.nitro.NitroVerifier
+import com.vettid.core.attestation.releaselog.ReleaseLogPinned
+import com.vettid.core.attestation.releaselog.ReleaseLogPins
+import com.vettid.core.attestation.releaselog.ReleaseLogReason
 import com.vettid.core.crypto.altchan.ReleaseTraits
 import com.vettid.core.crypto.altchan.TimeScale
 import com.vettid.core.crypto.envelope.Ulid
@@ -37,6 +41,8 @@ class AltTrust(
     val nitroRoots: List<X509Certificate>,
     val manifestKeys: List<ManifestKey>,
     private val timeScaleOk: (Long) -> Boolean = PRODUCTION_SCALES,
+    /** The channel's release log pins (VAULT-MESSAGING §11.10.1, 0.99.0); null: no release log check in this build. */
+    val releaseLog: ReleaseLogPins? = null,
 ) {
     /** Whether this build may talk to a release with [scale]. */
     fun acceptsTimeScale(scale: Long): Boolean = timeScaleOk(scale)
@@ -56,10 +62,10 @@ class AltTrust(
         /** The dev stack (TEST ONLY): its `-time-scale` flag, 1 to 86,400. */
         val DEV_STACK_SCALES: (Long) -> Boolean = { it in TimeScale.REAL..TimeScale.MAX }
 
-        fun production() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.PRODUCTION)
+        fun production() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.PRODUCTION, releaseLog = ReleaseLogPinned.PRODUCTION)
 
         /** The `staging` build type's: the real AWS Nitro root and the staging manifest key; scales 1 and 24. */
-        fun staging() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.STAGING, STAGING_SCALES)
+        fun staging() = AltTrust(listOf(NitroRoot.certificate), ManifestKeys.STAGING, STAGING_SCALES, ReleaseLogPinned.STAGING)
     }
 }
 
@@ -160,7 +166,7 @@ class AltChannelFlow(
      */
     private val records: EnclaveRecords? = null,
 ) {
-    private val manifests = ManifestVerifier(trust.manifestKeys)
+    private val manifests = ManifestVerifier(trust.manifestKeys, trust.releaseLog)
 
     /**
      * Fetches and verifies the served manifest; refuses one older than [seen]. With a canary manifest
@@ -170,37 +176,79 @@ class AltChannelFlow(
      * back to the canary (VAULT-MESSAGING §11.10.1): any other failure to fetch the published manifest (another
      * status, a network error) stays an error.
      */
-    suspend fun manifest(seen: Long, record: Boolean = false): ReleaseManifest {
+    suspend fun manifest(seen: Long, record: Boolean = false): ReleaseManifest = try {
+        fetchManifest(seen, record, afterLogRefusal = false)
+    } catch (first: AttestationException.ReleaseLog) {
+        // (0.99.0) Refused by the release log check: fetched once more, as after a bad signature. A 404 then is no pass
+        // and no canary: the log refusal stands.
+        try {
+            fetchManifest(seen, record, afterLogRefusal = true)
+        } catch (e: MemberApiException) {
+            if (e.code == MemberApiException.MANIFEST_UNAVAILABLE && (e.status == HTTP_NOT_FOUND || e.status == 0)) throw first
+            throw e
+        }
+    }
+
+    @Suppress("ThrowsCount", "CyclomaticComplexMethod", "LongMethod") // one step per rule, in order
+    private suspend fun fetchManifest(seen: Long, record: Boolean, afterLogRefusal: Boolean): ReleaseManifest {
         // Only the flows that verify the vault's enclave record a refused list (not the update check, ANDROID-PLAN 0.1.124).
         val sink = records.takeIf { record }
         val canaryDoc = canary?.served()
-        val c = canaryDoc?.let { canaryManifest(it) }
-        val published = try {
+        var canaryLogFailure: AttestationException.ReleaseLog? = null
+        val c = canaryDoc?.let { doc -> canaryManifest(doc) { canaryLogFailure = it } }
+        var published: ReleaseManifest? = null
+        var publishedDoc: ServedManifest? = null
+        try {
             val served = api.manifest()
             try {
-                manifests.verify(served)
+                val doc = ServedManifest.parse(served)
+                published = manifests.verifySignature(doc)
+                publishedDoc = doc
             } catch (e: AttestationException) {
                 // Fetched and refused: line 1 failed, no enclave checked (ANDROID-PLAN 0.1.124).
                 sink?.record(EnclaveRecord.manifestFailed(Instant.now(clock)))
                 throw e
             }
         } catch (e: MemberApiException) {
-            if (c == null || e.code != MemberApiException.MANIFEST_UNAVAILABLE || e.status != HTTP_NOT_FOUND) throw e
-            null
+            // The fetch once more after a log refusal: a 404 is no pass, and no canary.
+            if (afterLogRefusal) throw e
+            val notFound = e.code == MemberApiException.MANIFEST_UNAVAILABLE && e.status == HTTP_NOT_FOUND
+            // Nothing published: a canary refused by the log check says so, rather than that there is no manifest.
+            val refusedCanary = canaryLogFailure
+            if (c == null && notFound && refusedCanary != null) throw refusedCanary
+            if (c == null || !notFound) throw e
         }
-        if (canaryDoc != null && c != null && published != null && published.serial >= c.serial) canary?.retire(canaryDoc)
         val m = CanaryManifests.choose(published, c) ?: throw MemberApiException(0, MemberApiException.MANIFEST_UNAVAILABLE)
         if (m.serial < seen) {
             sink?.record(EnclaveRecord.manifestFailed(Instant.now(clock)))
             throw AltRefusedException(AltRefusedException.Reason.MANIFEST_OLDER)
         }
-        return m
+        // Line 2, the release log check, of the published manifest, which a canary never masks (0.99.0).
+        val p = published
+        val pDoc = publishedDoc
+        if (p != null && pDoc != null) {
+            published = try {
+                manifests.logged(p, pDoc)
+            } catch (e: AttestationException.ReleaseLog) {
+                sink?.record(EnclaveRecord.logFailed(Instant.now(clock), e, p.keyId, p.serial))
+                throw e
+            }
+        }
+        // The canary is retired only by a published manifest that reached its serial and passed every check, line 2
+        // included: one refused by the log check leaves it installed.
+        val pub = published
+        if (canaryDoc != null && c != null && pub != null && pub.serial >= c.serial) canary?.retire(canaryDoc)
+        return CanaryManifests.choose(pub, c) ?: m
     }
 
-    /** The installed canary manifest, verified again; one that no longer verifies is retired and ignored. */
-    private fun canaryManifest(served: ByteArray): ReleaseManifest? = try {
+    /**
+     * The installed canary manifest, verified again with its release log entry; one that no longer verifies, or no longer
+     * has a valid entry, is retired and ignored. A release log refusal goes to [logFailure].
+     */
+    private fun canaryManifest(served: ByteArray, logFailure: (AttestationException.ReleaseLog) -> Unit): ReleaseManifest? = try {
         manifests.verify(served)
-    } catch (_: AttestationException) {
+    } catch (e: AttestationException) {
+        if (e is AttestationException.ReleaseLog) logFailure(e)
         canary?.retire(served)
         null
     }
@@ -222,6 +270,9 @@ class AltChannelFlow(
         enroll: Boolean,
         onStarting: ((Long) -> Unit)? = null,
     ): Pair<EnclaveInfo, EnclaveVerification> {
+        // A build that checks the release log uses only a manifest that passed it (line 2, with its entry): never one
+        // that reached here by a path that skipped the check.
+        requireLogged(m, manifests.checksLog)
         val info = api.enclaveWait(release, onStarting)
         val v = verifyEnclave(info.descriptor(), info.attestation(), m, enroll, Instant.now(clock))
         val e = try {
@@ -537,6 +588,11 @@ class AltChannelFlow(
 
         /** Nothing is published yet (release 1): the only status that falls back to the canary manifest. */
         private const val HTTP_NOT_FOUND = 404
+
+        /** A build that checks the release log never uses a manifest without its verified entry. */
+        internal fun requireLogged(m: ReleaseManifest, checksLog: Boolean) {
+            if (checksLog && m.loggedEntry == null) throw AttestationException.ReleaseLog(ReleaseLogReason.TLOG_MISSING)
+        }
     }
 }
 

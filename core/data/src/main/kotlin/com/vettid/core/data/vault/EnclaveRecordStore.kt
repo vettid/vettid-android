@@ -6,6 +6,8 @@ import com.vettid.core.attestation.EnclaveRecord
 import com.vettid.core.attestation.EnclaveRecords
 import com.vettid.core.attestation.EnclaveRefusal
 import com.vettid.core.attestation.manifest.ReleaseStatus
+import com.vettid.core.attestation.releaselog.LoggedEntry
+import com.vettid.core.crypto.Bytes
 import com.vettid.core.vault.DeviceStateStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -91,17 +93,30 @@ class EnclaveRecordStore(private val file: DeviceStateStore) : EnclaveRecords {
         @SerialName("release_status") val releaseStatus: String? = null,
         @SerialName("release_ends_at_ms") val releaseEndsAtMs: Long? = null,
         val refusal: String? = null,
+        /** (ANDROID-PLAN 0.1.151) The verified release log entry: its log's host, ID (hex), index and time. */
+        @SerialName("log_host") val logHost: String? = null,
+        @SerialName("log_id") val logId: String? = null,
+        @SerialName("log_index") val logIndex: Long? = null,
+        @SerialName("logged_at_ms") val loggedAtMs: Long? = null,
     ) {
         /**
          * The record again; a stored set of results that does not read as a run (a "Passed" after a check that did not
          * pass, an unknown name) is no record, so the screen never shows a pass that was not recorded in order.
          */
-        @Suppress("ReturnCount") // each way a stored record fails to read is no record
+        @Suppress("ReturnCount", "CyclomaticComplexMethod") // each way a stored record fails to read is no record
         fun record(): EnclaveRecord? {
-            val rs = EnclaveCheck.entries.associateWith { c ->
-                results[c.name]?.let { v -> CheckResult.entries.firstOrNull { it.name == v } } ?: return null
+            // A record from before the release log check (ANDROID-PLAN 0.1.151) has no line 2: it was not checked, so it
+            // reads "Not checked" (a pass with no entry, [EnclaveRecord.result]) after a manifest that passed.
+            val all = if (EnclaveCheck.LOG.name in results) {
+                results
+            } else {
+                val logged = if (results[EnclaveCheck.MANIFEST.name] == CheckResult.PASSED.name) CheckResult.PASSED else CheckResult.NOT_RUN
+                results + (EnclaveCheck.LOG.name to logged.name)
             }
-            if (results.keys != EnclaveCheck.entries.map { it.name }.toSet()) return null
+            val rs = EnclaveCheck.entries.associateWith { c ->
+                all[c.name]?.let { v -> CheckResult.entries.firstOrNull { it.name == v } } ?: return null
+            }
+            if (all.keys != EnclaveCheck.entries.map { it.name }.toSet()) return null
             val passed = EnclaveCheck.entries.takeWhile { rs[it] == CheckResult.PASSED }.size
             if (rs != EnclaveRecord.results(passed, failed = rs[EnclaveCheck.entries.getOrNull(passed)] == CheckResult.FAILED)) return null
             return EnclaveRecord(
@@ -118,7 +133,19 @@ class EnclaveRecordStore(private val file: DeviceStateStore) : EnclaveRecords {
                 releaseStatus = releaseStatus?.let { s -> ReleaseStatus.entries.firstOrNull { it.name == s } ?: return null },
                 releaseEndsAt = releaseEndsAtMs?.let(Instant::ofEpochMilli),
                 refusal = refusal?.let { s -> EnclaveRefusal.entries.firstOrNull { it.name == s } ?: return null },
+                loggedEntry = if (logHost == null && logId == null && logIndex == null && loggedAtMs == null) {
+                    null
+                } else {
+                    loggedEntry() ?: return null
+                },
             )
+        }
+
+        /** The stored entry: all four parts, an ID of 32 bytes in lower-case hex; else null. */
+        private fun loggedEntry(): LoggedEntry? {
+            val id = logId?.takeIf { HEX_ID.matches(it) } ?: return null
+            if (logHost.isNullOrEmpty() || logIndex == null || logIndex < 0 || loggedAtMs == null) return null
+            return LoggedEntry(logHost, Bytes.unhex(id), logIndex, Instant.ofEpochMilli(loggedAtMs))
         }
 
         override fun toString(): String = "EnclaveRecordStore.Stored"
@@ -126,7 +153,9 @@ class EnclaveRecordStore(private val file: DeviceStateStore) : EnclaveRecords {
         companion object {
             fun of(r: EnclaveRecord) = Stored(
                 atMs = r.at.toEpochMilli(),
-                results = EnclaveCheck.entries.associate { it.name to r.result(it).name },
+                // As recorded, not as read: a line 2 passed with no entry (no log pinned) reads "Not checked", but a
+                // "Not checked" before later passes would be no run in order.
+                results = EnclaveCheck.entries.associate { it.name to (r.results[it] ?: CheckResult.NOT_RUN).name },
                 manifestKeyId = r.manifestKeyId,
                 manifestSerial = r.manifestSerial,
                 pcr0 = r.pcr0,
@@ -138,7 +167,13 @@ class EnclaveRecordStore(private val file: DeviceStateStore) : EnclaveRecords {
                 releaseStatus = r.releaseStatus?.name,
                 releaseEndsAtMs = r.releaseEndsAt?.toEpochMilli(),
                 refusal = r.refusal?.name,
+                logHost = r.loggedEntry?.host,
+                logId = r.loggedEntry?.let { Bytes.hex(it.logId()) },
+                logIndex = r.loggedEntry?.logIndex,
+                loggedAtMs = r.loggedEntry?.integratedTime?.toEpochMilli(),
             )
+
+            private val HEX_ID = Regex("[0-9a-f]{64}")
         }
     }
 

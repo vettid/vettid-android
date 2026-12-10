@@ -65,8 +65,9 @@ class ReleaseManifestManager(
      */
     @Synchronized
     fun accept(served: ByteArray, now: Instant): ReleaseManifest {
-        val m = verifier.verify(served)
-        m.checkSerial(store.highestSerial)
+        val doc = ServedManifest.parse(served)
+        // The signature and format, the serial rule, then the release log check, before the serial is stored (0.99.0).
+        val m = verifier.verifySignature(doc).also { it.checkSerial(store.highestSerial) }.let { verifier.logged(it, doc) }
         store.highestSerial = m.serial
         store.servedManifest = served.copyOf()
         store.lastFetchAt = now

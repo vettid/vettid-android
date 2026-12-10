@@ -88,8 +88,11 @@ enum class OpenAppScreen {
  * read had no answer, or the server answered without the document).
  */
 @StringRes
-internal fun checkFailureText(kind: FailureKind): Int =
-    if (kind == FailureKind.MANIFEST) FailureKind.MANIFEST.messageRes() else FailureKind.MANIFEST_UNAVAILABLE.messageRes()
+internal fun checkFailureText(kind: FailureKind): Int = when (kind) {
+    // A list that did not verify says so, and one the release log check refused says its own message (§11.10.1).
+    FailureKind.MANIFEST, FailureKind.RELEASE_LOG_FAILED, FailureKind.RELEASE_LOG_UPDATE_APP -> kind.messageRes()
+    else -> FailureKind.MANIFEST_UNAVAILABLE.messageRes()
+}
 
 /** The release gate's state, read straight from the repository so that its first frame is the one published with the phase. */
 @HiltViewModel

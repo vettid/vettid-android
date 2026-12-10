@@ -4262,7 +4262,7 @@ class VaultDeviceTest {
             }
             val key = com.vettid.core.attestation.manifest.ManifestKey(pair.public.encoded)
             val served = JsonBuilder().string("manifest", Base64s.encodeStd(doc)).base64("sig", raw).string("key_id", key.keyId).bytes()
-            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key)).verify(served)
+            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key), null).verify(served)
             val enclave = com.vettid.core.attestation.VerifiedEnclave(
                 com.vettid.core.crypto.altchan.Descriptor.parse(
                     com.vettid.core.crypto.altchan.Descriptor.marshal("inst-a", etk.publicKey, pcr0, Instant.now().plusSeconds(3600)),
@@ -4357,7 +4357,7 @@ class VaultDeviceTest {
             }
             val key = com.vettid.core.attestation.manifest.ManifestKey(pair.public.encoded)
             val served = JsonBuilder().string("manifest", Base64s.encodeStd(doc)).base64("sig", raw).string("key_id", key.keyId).bytes()
-            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key)).verify(served)
+            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key), null).verify(served)
             val enclave = com.vettid.core.attestation.VerifiedEnclave(
                 com.vettid.core.crypto.altchan.Descriptor.parse(
                     com.vettid.core.crypto.altchan.Descriptor.marshal("inst-a", etk.publicKey, pcr0, Instant.now().plusSeconds(3600)),

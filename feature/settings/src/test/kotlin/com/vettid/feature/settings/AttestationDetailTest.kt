@@ -42,7 +42,7 @@ class AttestationDetailTest {
         appVersion = "1.2.3 (45)", releaseTagPrefix = "release/prod/",
     )
     private val passed = EnclaveRecord(
-        at, EnclaveRecord.results(9, failed = false), "0123456789abcdef", 7, "ab".repeat(48), "11".repeat(48), "22".repeat(48),
+        at, EnclaveRecord.results(10, failed = false), "0123456789abcdef", 7, "ab".repeat(48), "11".repeat(48), "22".repeat(48),
         at.minusSeconds(60), at.plusSeconds(86_000), 4, ReleaseStatus.ACTIVE, null,
     )
     private val copied = mutableListOf<Pair<String, String>>()
@@ -136,7 +136,7 @@ class AttestationDetailTest {
     @Test
     fun valuesRestingOnAFailedCheckSayNotVerified() {
         // Line 4 failed: the PCRs and the time stand (lines 2 and 3 passed); Valid until rests on line 4.
-        show(passed.copy(results = EnclaveRecord.results(3, failed = true), releaseNumber = null, releaseStatus = null))
+        show(passed.copy(results = EnclaveRecord.results(4, failed = true), releaseNumber = null, releaseStatus = null))
         rule.onNodeWithTag("attestation_valid_until").performScrollTo()
         rule.onNodeWithText("· Not verified", substring = true).assertExists()
         assertEquals(1, rule.onAllNodesWithText("Not verified", substring = true).fetchSemanticsNodes().size)

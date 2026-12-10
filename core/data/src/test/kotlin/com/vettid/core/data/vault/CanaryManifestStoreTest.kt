@@ -29,7 +29,7 @@ class CanaryManifestStoreTest {
 
     private val store = CanaryManifestStore(
         bytes,
-        verifier = { ManifestVerifier(listOf(ManifestKey(pinned.public.encoded))) },
+        verifier = { ManifestVerifier(listOf(ManifestKey(pinned.public.encoded)), null) },
         seen = { seenSerial },
         published = { if (publishedFails) throw IOException("offline") else publishedDoc },
     )

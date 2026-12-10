@@ -27,7 +27,7 @@ import java.security.spec.ECGenParameterSpec
  * (pinned key, signature, strict format, serial rule) and used only while it is newer than the published one.
  */
 class CanaryManifestTest {
-    private val verifier = ManifestVerifier(listOf(TestSupport.manifestKey))
+    private val verifier = ManifestVerifier(listOf(TestSupport.manifestKey), null)
     private val trust = AltTrust(emptyList(), listOf(TestSupport.manifestKey))
     private lateinit var server: MockWebServer
 

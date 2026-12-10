@@ -2,6 +2,7 @@ package com.vettid.core.altchan
 
 import com.vettid.core.attestation.manifest.ManifestVerifier
 import com.vettid.core.attestation.manifest.ReleaseManifest
+import com.vettid.core.attestation.manifest.ServedManifest
 import java.io.IOException
 
 /**
@@ -11,7 +12,8 @@ import java.io.IOException
  * by hash, §11.5) and does not serve it; the canary phone gets it out of band.
  *
  * It adds no trust: it is verified exactly like the published manifest (signature under a key this build
- * pins, `key_id` selecting it; the strict format of §11.10.1; the serial rule), and it is used only while its
+ * pins, `key_id` selecting it; the strict format of §11.10.1; the serial rule; the release log check of a
+ * build that pins a log), and it is used only while its
  * serial is higher than the published one. Once VettID publishes it (the same document, step 10) or anything
  * newer, the published manifest wins and the canary document is forgotten ([retire]).
  */
@@ -44,14 +46,15 @@ object CanaryManifests {
      * Verifies [served] for installation: its signature under a key [verifier] pins, the strict manifest
      * format, a serial not lower than [seen] (the highest this device has used for its vault, 0 without one)
      * and higher than [published] (the published manifest's serial, null when nothing is published or it
-     * could not be read). Throws `AttestationException` for the signature and format,
-     * [CanaryManifestException] for the serial rules.
+     * could not be read), then (VAULT-MESSAGING 0.99.0) the release log check, last. Throws `AttestationException`
+     * for the signature, the format and the release log check, [CanaryManifestException] for the serial rules.
      */
     fun check(verifier: ManifestVerifier, served: ByteArray, seen: Long, published: Long?): ReleaseManifest {
-        val m = verifier.verify(served)
+        val doc = ServedManifest.parse(served)
+        val m = verifier.verifySignature(doc)
         if (m.serial < seen) throw CanaryManifestException(CanaryManifestException.Reason.OLDER)
         if (published != null && published >= m.serial) throw CanaryManifestException(CanaryManifestException.Reason.PUBLISHED)
-        return m
+        return verifier.logged(m, doc)
     }
 
     /**
