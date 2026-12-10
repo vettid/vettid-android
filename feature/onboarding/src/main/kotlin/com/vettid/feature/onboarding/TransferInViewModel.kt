@@ -496,7 +496,8 @@ class TransferInViewModel @Inject constructor(
      * to it, as after a skipped read-back ([backFromAFirstStep]).
      */
     private fun waitBehind(w: TransferInWaiting?) {
-        if (w == null || waiter?.isActive == true || state.value.confirmCancel || !onAFirstStep()) return
+        if (w == null || waiter?.isActive == true) return
+        if (state.value.confirmCancel || !onAFirstStep()) return
         readBackSkipped = true
         val deadline = w.startedAt.plus(WINDOW)
         state.update { it.copy(deadline = deadline) }
