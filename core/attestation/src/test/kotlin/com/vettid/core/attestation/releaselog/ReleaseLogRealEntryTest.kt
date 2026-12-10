@@ -101,8 +101,9 @@ class ReleaseLogRealEntryTest {
     @Test
     fun theFilesAreTheFetchedOnes() {
         // Unchanged since they were fetched (SOURCE.md): a changed file is a stop-and-report item.
-        assertEquals("d289d00b1ebda9183dfcdebd7490fc921cb01234fd1ce52a24a2d451ba03258f", Bytes.hex(Bytes.sha256(bytes("real/rekor-entry-4287527259.json"))))
-        assertEquals("6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66", Bytes.hex(Bytes.sha256(bytes("real/sigstore-trusted-root.json"))))
+        fun sum(f: String) = Bytes.hex(Bytes.sha256(bytes(f)))
+        assertEquals("d289d00b1ebda9183dfcdebd7490fc921cb01234fd1ce52a24a2d451ba03258f", sum("real/rekor-entry-4287527259.json"))
+        assertEquals("6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66", sum("real/sigstore-trusted-root.json"))
         assertEquals(32, entry.logId.size)
     }
 }

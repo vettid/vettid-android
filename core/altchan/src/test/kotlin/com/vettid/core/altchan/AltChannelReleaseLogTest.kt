@@ -84,9 +84,14 @@ class AltChannelReleaseLogTest {
     fun stop() = server.close()
 
     private fun flow(pins: ReleaseLogPins? = log.pins(), canary: Canary? = null, clock: Clock = Clock.systemUTC()): AltChannelFlow {
-        val api = MemberApiClient(server.url("/").toString(), server.url(MemberApiClient.MANIFEST_PATH).toString(), OkHttpClient(), MemberAuth.Bearer("g"))
+        val manifestUrl = server.url(MemberApiClient.MANIFEST_PATH).toString()
+        val api = MemberApiClient(server.url("/").toString(), manifestUrl, OkHttpClient(), MemberAuth.Bearer("g"))
         val trust = AltTrust(emptyList(), listOf(TestSupport.manifestKey), releaseLog = pins)
-        return AltChannelFlow(api, trust, clock, canary, verifyEnclave = { _, _, _, _, _ -> error("not used") }, records = { records += it })
+        return AltChannelFlow(
+            api, trust, clock, canary,
+            verifyEnclave = { _, _, _, _, _ -> error("not used") },
+            records = { records += it },
+        )
     }
 
     private fun refused(f: suspend () -> Unit): ReleaseLogReason =

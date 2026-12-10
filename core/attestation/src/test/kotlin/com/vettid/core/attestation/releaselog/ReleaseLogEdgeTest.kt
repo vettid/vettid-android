@@ -97,7 +97,8 @@ class ReleaseLogEdgeTest {
                 ReleaseLogReason.BUNDLE_MALFORMED),
             "a proto name in the envelope" to (bundleEdit("\"payloadType\":", "\"payload_type\":\"x\",\"payloadType\":") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
-            "an integratedTime past 2^53 - 1" to (bundleEdit("\"integratedTime\":\"1764547200\"", "\"integratedTime\":\"9007199254740992\"") to
+            "an integratedTime past 2^53 - 1" to
+                (bundleEdit("\"integratedTime\":\"1764547200\"", "\"integratedTime\":\"9007199254740992\"") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
             "a certificate" to (bundleEdit("\"tlogEntries\":[", "\"x509CertificateChain\":{\"certificates\":[]},\"tlogEntries\":[") to
                 ReleaseLogReason.BUNDLE_HAS_CERTIFICATES),
