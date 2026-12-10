@@ -134,6 +134,111 @@ class TransferInWaitBehindRaceTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.DONE, vm.uiState.value.step)
     }
 
+    /** Back's read that returns during a confirmed abandon writes nothing: the abandon's unknown outcome stays. */
+    @Test
+    fun backsReadDuringAnAbandonLeavesTheUnknownOutcome() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        vm.submitInput() // the wait behind the text starts; Back now goes to the transfer
+        advanceTimeBy(100)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        assertTrue(vm.back()) // Back's read, held
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput() // a different code before minute 10: "Cancel the move?"
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonFailure = IllegalStateException("not saved")
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        held.complete(Unit) // Back's read returns during the abandon
+        advanceTimeBy(100)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the unknown outcome", vm.uiState.value.cancelUnknown)
+        vault.transferApproval.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("still the unknown outcome", vm.uiState.value.cancelUnknown)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+    }
+
+    /** Keep waiting's read, held while a new code reopens "Cancel the move?", does not close the new confirmation. */
+    @Test
+    fun keepWaitingsOldReadLeavesANewConfirmation() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        vm.dismissCancel() // Keep waiting: its read held
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput() // the confirmation again
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        held.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the new confirmation stays", vm.uiState.value.confirmCancel)
+        assertEquals(TransferInStep.PASTE, vm.uiState.value.step)
+    }
+
+    /**
+     * A check from before a new start of the steps writes nothing on the new screen, and leaves the busy mark of the new
+     * screen's own check.
+     */
+    @Test
+    fun aCheckFromBeforeAgainLeavesTheNewCheck() = runTest {
+        val vm = readBackFailedThenPasted(other)
+        val old = CompletableDeferred<Unit>()
+        val new = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(old)
+        vault.waitingGates.addLast(new)
+        vm.submitInput() // the old check's read, held
+        advanceTimeBy(100)
+        vm.again()
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput() // the new check's read, held
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.busy)
+        old.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the new check's busy mark stays", vm.uiState.value.busy)
+        assertFalse("nothing of the old check", vm.uiState.value.confirmCancel)
+        new.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the new check's own confirmation", vm.uiState.value.confirmCancel)
+        assertFalse(vm.uiState.value.busy)
+    }
+
+    /** Keep waiting's read that returns after Try again leaves the new start alone. */
+    @Test
+    fun keepWaitingsReadAfterTryAgainLeavesTheNewStart() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        vm.dismissCancel()
+        advanceTimeBy(100)
+        vault.transferApproval.completeExceptionally(FakeVault.failure(FailureKind.REJECTED, "rejected"))
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.REJECTED, vm.uiState.value.step)
+        vm.again()
+        held.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("the new start stays", TransferInStep.SCAN, vm.uiState.value.step)
+    }
+
     private companion object {
         const val BEHIND_ENDING = TransferInViewModel.BEHIND_ENDING_MS
     }
