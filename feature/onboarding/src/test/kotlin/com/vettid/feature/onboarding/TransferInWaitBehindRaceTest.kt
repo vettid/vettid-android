@@ -239,6 +239,33 @@ class TransferInWaitBehindRaceTest : TransferInWaitingFixture() {
         assertEquals("the new start stays", TransferInStep.SCAN, vm.uiState.value.step)
     }
 
+    /** An expired code's read that returns after its confirmation was kept and ended starts nothing on the new screen. */
+    @Test
+    fun anExpiredCodesLateReadStartsNothingAfterAConfirmation() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        val first = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(first)
+        vm.submitInput() // "expired" shown, its read of the waiting transfer held
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput() // "Cancel the move?"
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        val keep = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(keep)
+        vm.dismissCancel()
+        advanceTimeBy(100)
+        val w = vault.waitingTransfer
+        vault.waitingTransfer = null
+        keep.complete(Unit) // Keep waiting finds nothing: the first step
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        vault.waitingTransfer = w
+        first.complete(Unit) // the expired code's read, from before the confirmation
+        advanceTimeBy(100)
+        assertFalse("nothing started by the old check", "awaitTransferIn" in vault.calls)
+    }
+
     private companion object {
         const val BEHIND_ENDING = TransferInViewModel.BEHIND_ENDING_MS
     }
