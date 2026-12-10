@@ -8,6 +8,7 @@ import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Properties
 import java.util.zip.ZipFile
 
@@ -268,6 +269,98 @@ abstract class ApkContentCheck : DefaultTask() {
             check(found.isEmpty() && missing.isEmpty()) { "${apk.name}: forbidden $found, missing $missing" }
             logger.lifecycle("${apk.name}: ${forbidden.get().size} forbidden strings absent, ${required.get().size} required present")
         }
+    }
+}
+
+/**
+ * The release log check's synthetic values (VAULT-RELEASES §7.1; vettid.org `testdata/release-log/SOURCE.md`, "TEST-ONLY
+ * keys") are in test sources only: fails if any entry of a shipped APK (release or staging; every entry, decompressed:
+ * dex, resources, assets, native libraries) holds the synthetic TrustedRoot (as committed, trimmed, or as compact JSON)
+ * or any synthetic public key, each as its SubjectPublicKeyInfo DER, its 65-byte point, X || Y or X, in raw bytes, base64
+ * (padded and not), base64url and hex (lower and upper case). A backstop: the real control is the positive pins. Before
+ * it scans, it finds every pattern in the synthetic files themselves, so it is seen to see what it looks for.
+ * `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` run it.
+ */
+abstract class ReleaseLogSyntheticCheck : DefaultTask() {
+    @get:InputFiles
+    abstract val apkDir: DirectoryProperty
+
+    @get:InputDirectory
+    abstract val synthetic: DirectoryProperty
+
+    private fun latin1(b: ByteArray) = String(b, Charsets.ISO_8859_1)
+
+    private fun encodings(b: ByteArray): List<String> {
+        val hex = b.joinToString("") { "%02x".format(it) }
+        val b64 = Base64.getEncoder().encodeToString(b)
+        return listOf(latin1(b), b64, b64.trimEnd('='), Base64.getUrlEncoder().withoutPadding().encodeToString(b), hex, hex.uppercase())
+    }
+
+    /** Each pattern with a name for the failure message (never its value). */
+    private fun patterns(): Map<String, String> {
+        val dir = synthetic.get().asFile
+        val out = linkedMapOf<String, String>()
+        val root = File(dir, "trusted_root.json").readBytes()
+        out["the synthetic TrustedRoot"] = latin1(root)
+        out["the synthetic TrustedRoot, trimmed"] = latin1(root).trim()
+        @Suppress("UNCHECKED_CAST")
+        out["the synthetic TrustedRoot, compact"] = groovy.json.JsonOutput.toJson(groovy.json.JsonSlurper().parse(root))
+        val keys = File(dir, "keys").listFiles { f -> f.name.endsWith(".pub.pem") }.orEmpty().sortedBy { it.name }
+        check(keys.size >= 5) { "${dir}/keys: ${keys.size} public keys" }
+        for (k in keys) {
+            val body = k.readLines().filterNot { it.startsWith("-----") }.joinToString("")
+            val spki = Base64.getDecoder().decode(body)
+            check(spki.size == 91) { "${k.name}: not a P-256 SubjectPublicKeyInfo" }
+            val point = spki.copyOfRange(26, 91)
+            check(point[0] == 4.toByte()) { "${k.name}: not an uncompressed point" }
+            for ((form, b) in listOf("SPKI" to spki, "point" to point, "X || Y" to point.copyOfRange(1, 65), "X" to point.copyOfRange(1, 33))) {
+                encodings(b).forEachIndexed { i, e -> out["${k.name} $form #$i"] = e }
+            }
+        }
+        return out
+    }
+
+    @TaskAction
+    fun check() {
+        val p = patterns()
+        // The self-test: the committed root and config (which holds the test manifest key's SPKI in base64) are found.
+        val own = listOf("trusted_root.json", "config.json").joinToString(" ") { latin1(File(synthetic.get().asFile, it).readBytes()) }
+        check(own.contains(p.getValue("the synthetic TrustedRoot"))) { "self-test: the root is not found in itself" }
+        check(p.filterKeys { it.startsWith("test-manifest.pub.pem SPKI") }.values.any { own.contains(it) }) {
+            "self-test: the test manifest key is not found in config.json"
+        }
+        val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
+        require(apks.isNotEmpty()) { "no APK in ${apkDir.get().asFile}" }
+        for (apk in apks) {
+            val found = ZipFile(apk).use { z ->
+                z.entries().asSequence().filterNot { it.isDirectory }.flatMap { e ->
+                    val text = z.getInputStream(e).use { latin1(it.readBytes()) }
+                    p.filterValues { text.contains(it) }.keys.map { "${e.name}: $it" }
+                }.toList()
+            }
+            check(found.isEmpty()) { "${apk.name} carries the release log check's TEST-ONLY values: $found" }
+            logger.lifecycle("${apk.name}: none of ${p.size} synthetic release log patterns")
+        }
+    }
+}
+
+/**
+ * Fails while production does not carry its release log pins (`ReleaseLogPinned.PRODUCTION_PINNED` in :core:attestation):
+ * every release path runs it before signing (README "Release", docs/fdroid), so no production build ships without the
+ * check. CI runs it and expects it to fail until the production TrustedRoot is pinned.
+ */
+abstract class ReleaseLogPinnedCheck : DefaultTask() {
+    @get:InputFile
+    abstract val source: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val m = Regex("""const val PRODUCTION_PINNED: Boolean = (true|false)""").findAll(source.get().asFile.readText()).toList()
+        check(m.size == 1) { "${source.get().asFile}: PRODUCTION_PINNED not found once" }
+        check(m.single().groupValues[1] == "true") {
+            "production is not pinned for the release log check (ReleaseLogPinned.PRODUCTION_PINNED is false): no production build may ship"
+        }
+        logger.lifecycle("production carries its release log pins")
     }
 }
 
@@ -997,6 +1090,16 @@ val devOnly = listOf("127.0.0.1", "relay.vettid.test", "vettid.start", "vettid.s
 
 fun String.cap() = replaceFirstChar { it.uppercase() }
 
+val releaseLogSynthetic = rootProject.layout.projectDirectory.dir("core/attestation/src/test/resources/release-log/synthetic")
+
+tasks.register<ReleaseLogPinnedCheck>("checkReleaseLogPinned") {
+    source.set(
+        rootProject.layout.projectDirectory.file(
+            "core/attestation/src/main/kotlin/com/vettid/core/attestation/releaselog/ReleaseLogPinned.kt",
+        ),
+    )
+}
+
 androidComponents {
     // The `foss` distribution is built for release only (F-Droid); every other build type is `full`, as before
     // the distributions existed: no variant is built or tested twice.
@@ -1077,11 +1180,20 @@ androidComponents {
                 acknowledged.set(providers.gradleProperty("vettidCallsTestChecked").orNull == "true")
             }
         }
+        if (v.buildType == "release" || v.buildType == "staging") {
+            tasks.register<ReleaseLogSyntheticCheck>("check${name}ReleaseLogSynthetic") {
+                apkDir.set(v.artifacts.get(SingleArtifact.APK))
+                synthetic.set(releaseLogSynthetic)
+            }
+        }
         when (v.buildType) {
             "release" -> {
                 tasks.register<ReleaseAbiCheck>("check${name}Abi") { apkDir.set(v.artifacts.get(SingleArtifact.APK)) }
                 val contents = tasks.register<ApkContentCheck>(if (foss) "checkFossReleaseApkContents" else "checkReleaseApk") {
-                    dependsOn("check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}Wallet", "check${name}Abi")
+                    dependsOn(
+                        "check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}Wallet", "check${name}Abi",
+                        "check${name}ReleaseLogSynthetic",
+                    )
                     apkDir.set(v.artifacts.get(SingleArtifact.APK))
                     // Each environment has its own Firebase project (PUSH-GATEWAY §10.4): never the other one's app.
                     forbidden.set(
@@ -1100,7 +1212,10 @@ androidComponents {
                 }
             }
             "staging" -> tasks.register<ApkContentCheck>("checkStagingApk") {
-                dependsOn("check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}CallsTest", "check${name}Wallet")
+                dependsOn(
+                    "check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}CallsTest", "check${name}Wallet",
+                    "check${name}ReleaseLogSynthetic",
+                )
                 apkDir.set(v.artifacts.get(SingleArtifact.APK))
                 forbidden.set(productionPins + devOnly + listOfNotNull(fcmOptions("release")?.get("ApplicationId")))
                 required.set(stagingPins)
