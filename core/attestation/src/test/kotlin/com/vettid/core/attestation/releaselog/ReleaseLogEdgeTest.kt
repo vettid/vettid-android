@@ -89,7 +89,13 @@ class ReleaseLogEdgeTest {
         val logId = bundle.substringAfter("\"keyId\":\"").substringBefore("\"")
         val entry = bundle.substringAfter("\"tlogEntries\":[").substringBeforeLast("]},\"dsseEnvelope\"")
         val cases = mapOf(
-            "a member under its proto name" to (bundleEdit("\"logIndex\":\"1000004\"", "\"logIndex\":\"1000004\",\"log_index\":\"1\"") to
+            "a proto name in the entry" to (bundleEdit("\"logIndex\":\"1000004\"", "\"logIndex\":\"1000004\",\"log_index\":\"1\"") to
+                ReleaseLogReason.BUNDLE_MALFORMED),
+            "a proto name at the top" to (bundleEdit("\"dsseEnvelope\":{", "\"dsse_envelope\":{},\"dsseEnvelope\":{") to
+                ReleaseLogReason.BUNDLE_MALFORMED),
+            "a proto name in the verification material" to (bundleEdit("\"tlogEntries\":[", "\"tlog_entries\":[],\"tlogEntries\":[") to
+                ReleaseLogReason.BUNDLE_MALFORMED),
+            "a proto name in the envelope" to (bundleEdit("\"payloadType\":", "\"payload_type\":\"x\",\"payloadType\":") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
             "an integratedTime past 2^53 - 1" to (bundleEdit("\"integratedTime\":\"1764547200\"", "\"integratedTime\":\"9007199254740992\"") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
@@ -163,6 +169,8 @@ class ReleaseLogEdgeTest {
         assertArrayEquals(root, Merkle.root(leaves[2], 2, 5, listOf(leaves[3], l01, leaves[4])))
         assertArrayEquals(root, Merkle.root(leaves[4], 4, 5, listOf(Merkle.nodeHash(l01, l23))))
         assertNull("an index outside the tree", Merkle.root(leaves[4], 5, 5, listOf(Merkle.nodeHash(l01, l23))))
+        assertArrayEquals("one leaf", leaves[0], Merkle.root(leaves[0], 0, 1, emptyList()))
+        assertNull("the index equal to the size", Merkle.root(leaves[0], 1, 1, emptyList()))
         assertNull("an extra hash", Merkle.root(leaves[4], 4, 5, listOf(Merkle.nodeHash(l01, l23), leaves[0])))
         assertNull("a hash missing", Merkle.root(leaves[2], 2, 5, listOf(leaves[3], l01)))
         assertNull("a short hash", Merkle.root(leaves[2], 2, 5, listOf(leaves[3].copyOf(31), l01, leaves[4])))
