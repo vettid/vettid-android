@@ -53,6 +53,8 @@ class ReleaseLogEdgeTest {
     }
 
     /** The bundle with [from] replaced by [to], as a served `tlog`. */
+    private fun lastByteOff(b: ByteArray) = b.also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+
     private fun bundleEdit(from: String, to: String) = Base64s.encodeStd(once(bundle, from, to).toByteArray())
 
     /** The bundle with its entry's body edited ([from] replaced by [to] in the decoded body). */
@@ -110,7 +112,7 @@ class ReleaseLogEdgeTest {
                     ReleaseLogReason.BUNDLE_MALFORMED),
             "the checkpoint signed under another name" to (bundleEdit("\u2014 rekor.vectors.test ", "\u2014 rekor.other.test ") to
                 ReleaseLogReason.CHECKPOINT_KEY_ID),
-            "a checkpoint signature over other bytes" to (bundleEdit(cpSig, Base64s.encodeStd(Base64s.decodeStd(cpSig).also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })) to
+            "a checkpoint signature over other bytes" to (bundleEdit(cpSig, Base64s.encodeStd(lastByteOff(Base64s.decodeStd(cpSig)))) to
                 ReleaseLogReason.CHECKPOINT_SIGNATURE),
             "a certificate" to (bundleEdit("\"tlogEntries\":[", "\"x509CertificateChain\":{\"certificates\":[]},\"tlogEntries\":[") to
                 ReleaseLogReason.BUNDLE_HAS_CERTIFICATES),
@@ -144,10 +146,12 @@ class ReleaseLogEdgeTest {
     @Test
     fun theLogsHostAndKey() {
         val tlog = positive.string("tlog")
-        assertEquals("a host that only ends the log's", ReleaseLogReason.LOG_NOT_ACCEPTED, reason(tlog, ReleaseLogPins(root, "vectors.test", 5)))
-        assertEquals("a host that only starts it", ReleaseLogReason.LOG_NOT_ACCEPTED, reason(tlog, ReleaseLogPins(root, "rekor.vectors", 5)))
-        val ed = ReleaseLogRoot.parse(String(bytes("synthetic/trusted_root.json")).replace("PKIX_ECDSA_P256_SHA_256", "PKIX_ED25519").toByteArray())
-        assertEquals("a key that is not P-256", ReleaseLogReason.LOG_KEY_UNSUPPORTED, reason(tlog, ReleaseLogPins(ed, "rekor.vectors.test", 5)))
+        fun at(r: ReleaseLogRoot, host: String) = reason(tlog, ReleaseLogPins(r, host, 5))
+        assertEquals("a host that only ends the log's", ReleaseLogReason.LOG_NOT_ACCEPTED, at(root, "vectors.test"))
+        assertEquals("a host that only starts it", ReleaseLogReason.LOG_NOT_ACCEPTED, at(root, "rekor.vectors"))
+        val edText = String(bytes("synthetic/trusted_root.json")).replace("PKIX_ECDSA_P256_SHA_256", "PKIX_ED25519")
+        val ed = ReleaseLogRoot.parse(edText.toByteArray())
+        assertEquals("a key that is not P-256", ReleaseLogReason.LOG_KEY_UNSUPPORTED, at(ed, "rekor.vectors.test"))
     }
 
     @Test
@@ -179,7 +183,9 @@ class ReleaseLogEdgeTest {
             "an empty line" to pem.replaceFirst("\n", "\n\n"),
             "CRLF" to pem.replace("\n", "\r\n"),
             "text before" to "x\n$pem",
-            "a line over 76 characters" to pem.lines().filter { it.isNotEmpty() }.let { l -> "${l.first()}\n${l.drop(1).dropLast(1).joinToString("")}\n${l.last()}\n" },
+            "a line over 76 characters" to pem.lines().filter { it.isNotEmpty() }.let { l ->
+                "${l.first()}\n${l.drop(1).dropLast(1).joinToString("")}\n${l.last()}\n"
+            },
         )
         for ((name, p) in cases) assertNull(name, ReleaseLogCheck.pemPublicKey(p.toByteArray()))
     }
