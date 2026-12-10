@@ -65,6 +65,11 @@ jobs:
       # :app:checkReleaseLogPinned; the steps above alone skip it, with -PvettidAllowUnpinnedProduction=true. Production
       # carries no pins yet, so the task must run and fail, naming the missing value: a success, a missing task or any
       # other failure fails CI. When production is pinned, the same change makes this step require success.
+      - name: no gradle.properties carries the release log gate's exception
+        run: |
+          if git grep -n "vettidAllowUnpinnedProduction" -- '*gradle.properties'; then
+            echo "the exception is honored only on CI's own command line"; exit 1
+          fi
       - name: release log gate (fails while production is unpinned)
         run: |
           set +e

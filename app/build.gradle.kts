@@ -1095,6 +1095,33 @@ val devOnly = listOf("127.0.0.1", "relay.vettid.test", "vettid.start", "vettid.s
 
 fun String.cap() = replaceFirstChar { it.uppercase() }
 
+/**
+ * The one exception to the release log gate (ANDROID-PLAN 0.1.152 §4 "The one exception"): the pull request and branch
+ * CI job, which tests unsigned APKs and publishes nothing, may build the production release variants without
+ * `:app:checkReleaseLogPinned`, by passing `-PvettidAllowUnpinnedProduction=true` on its own command line. Honored only
+ * when that value is among this invocation's command-line project properties, neither the
+ * `ORG_GRADLE_PROJECT_vettidAllowUnpinnedProduction` environment variable nor the
+ * `org.gradle.project.vettidAllowUnpinnedProduction` system property is set, and the job is CI's `android` job
+ * (`GITHUB_ACTIONS` true, `GITHUB_JOB` android: a guard against accidents, not a control). The property seen any other
+ * way (a `gradle.properties` file, the environment, another machine or job) fails the build. Removed, with CI's skip,
+ * by the change that pins production.
+ */
+val allowUnpinnedProduction: Boolean = run {
+    val name = "vettidAllowUnpinnedProduction"
+    val seen = providers.gradleProperty(name).isPresent
+    val onCommandLine = gradle.startParameter.projectProperties[name] == "true"
+    val inherited = System.getenv("ORG_GRADLE_PROJECT_$name") != null || System.getProperty("org.gradle.project.$name") != null
+    val ciJob = System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_JOB") == "android"
+    val honored = onCommandLine && !inherited && ciJob
+    if (seen && !honored) {
+        throw GradleException(
+            "-P$name is honored only on the command line of CI's android job (ANDROID-PLAN §4 \"The one exception\"): " +
+                "not from gradle.properties, the environment or a system property, and not elsewhere",
+        )
+    }
+    honored
+}
+
 val releaseLogSynthetic = rootProject.layout.projectDirectory.dir("core/attestation/src/test/resources/release-log/synthetic")
 
 tasks.register<ReleaseLogPinnedCheck>("checkReleaseLogPinned") {
@@ -1186,7 +1213,7 @@ androidComponents {
             }
         }
         // Every production release build waits for the release log gate (above); CI alone builds one unpinned.
-        if (v.buildType == "release" && providers.gradleProperty("vettidAllowUnpinnedProduction").orNull != "true") {
+        if (v.buildType == "release" && !allowUnpinnedProduction) {
             val pre = "pre${v.name.cap()}Build"
             tasks.matching { it.name == pre }.configureEach { dependsOn("checkReleaseLogPinned") }
         }
