@@ -266,6 +266,52 @@ class TransferInWaitBehindRaceTest : TransferInWaitingFixture() {
         assertFalse("nothing started by the old check", "awaitTransferIn" in vault.calls)
     }
 
+    /** Back's read that returns after the abandon ended unknown writes nothing: only the turn tells it a confirmation came. */
+    @Test
+    fun backsReadAfterTheAbandonLeavesTheUnknownOutcome() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        vm.submitInput()
+        advanceTimeBy(100)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        vault.abandonFailure = IllegalStateException("not saved")
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        assertTrue("the unknown outcome", vm.uiState.value.cancelUnknown)
+        assertFalse(vm.uiState.value.abandoning)
+        val waits = vault.calls.count { it == "awaitTransferIn" }
+        held.complete(Unit) // Back's read returns after the abandon
+        advanceTimeBy(100)
+        assertTrue("still the unknown outcome", vm.uiState.value.cancelUnknown)
+        assertEquals("no wait started by Back's read", waits, vault.calls.count { it == "awaitTransferIn" })
+    }
+
+    /** A check whose screen was left waits only for a transfer that is still waiting when it looks again. */
+    @Test
+    fun aCheckReturningAfterBackReadsAgainBeforeItWaits() = runTest {
+        val vm = readBackFailedThenPasted(other)
+        val held = CompletableDeferred<Unit>()
+        val again = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(held)
+        vault.waitingGates.addLast(again)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertTrue(vm.back())
+        held.complete(Unit) // the check saw the waiting transfer
+        advanceTimeBy(100)
+        vault.waitingTransfer = null // it ended meanwhile
+        again.complete(Unit)
+        advanceTimeBy(100)
+        assertFalse("no wait for a transfer gone", "awaitTransferIn" in vault.calls)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+    }
+
     private companion object {
         const val BEHIND_ENDING = TransferInViewModel.BEHIND_ENDING_MS
     }
