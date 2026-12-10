@@ -30,7 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -121,16 +120,14 @@ fun AttestationContent(
 
 @Composable
 private fun RecordNotice(r: EnclaveRecord) {
-    val locale = LocalConfiguration.current.locales[0]
     val body = when (val n = AttestationDetail.notice(r)) {
         null -> return
         AttestationDetail.Notice.Failed -> stringResource(R.string.settings_attestation_failed_body)
         is AttestationDetail.Notice.Refused ->
             stringResource(R.string.settings_attestation_refused_body, stringResource(refusalText(n.why)))
-        // A refusal while line 2 reads "Not checked" (a build that does not check the release log) says its reason alone,
-        // as a sentence, without "Every check passed, but…" (as the iPhone app; not in the spec).
-        is AttestationDetail.Notice.RefusedNotAllChecked ->
-            stringResource(refusalText(n.why)).replaceFirstChar { it.titlecase(locale) }
+        // A refusal while line 2 reads "Not checked" (a build that does not check the release log): the title alone, never
+        // "Every check passed, but…"; the spec has no text of its own for this case, and the lines below show each state.
+        is AttestationDetail.Notice.RefusedNotAllChecked -> ""
     }
     NoticeCard(
         NoticeKind.URGENT,

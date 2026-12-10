@@ -475,7 +475,7 @@ fun NoticeCard(
                         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(Spacing.xs))
                     }
-                    Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    if (body.isNotEmpty()) Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 if (actions != null) {
                     Spacer(Modifier.height(Spacing.s))

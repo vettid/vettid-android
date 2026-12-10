@@ -444,8 +444,19 @@ values each channel pins in `ReleaseLogPinned` (`:core:attestation`): the
 channel's Rekor host, its TrustedRoot and its cutover serial. Production is not
 pinned yet, so no build runs the check, and:
 
-- `./gradlew :app:checkReleaseLogPinned` fails while
-  `ReleaseLogPinned.PRODUCTION_PINNED` is false, naming the missing value.
+- `./gradlew :app:checkReleaseLogPinned` fails, naming what is missing, unless
+  all of these hold: `ReleaseLogPinned.PRODUCTION` is set,
+  `PRODUCTION_FROM_SERIAL` is 1, `PRODUCTION_PINNED` is true, and production's
+  TrustedRoot is packaged (`core/attestation/src/main/resources/release-log/production/trusted_root.json`)
+  and lists `https://rekor.sigstore.dev` (so another channel's root fails).
+  Its self-test, `:app:checkReleaseLogGateSelfTest`, runs first: the gate's
+  rules must pass a pinned fixture and refuse unpinned ones
+  (`tools/release-log/fixtures/`).
+- **Each packaged root is vettid.org's, byte for byte.** CI runs
+  `tools/release-log/check-roots.sh` against vettid.org `master`: every
+  `release-log/<channel>/trusted_root.json` must be a file of vettid.org
+  `vault/release-log/<channel>/` (another channel's root, or one byte off,
+  fails; `check-roots-selftest.sh` shows both).
 - **Every production release build depends on it** (`fullRelease` and
   `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
   release build of an unpinned production fails, here, on a release machine
@@ -460,7 +471,10 @@ pinned yet, so no build runs the check, and:
 - `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` fail an APK
   that carries any of the check's TEST-ONLY values (the synthetic TrustedRoot
   and public keys of `core/attestation/src/test/resources/release-log/synthetic`,
-  in raw, base64, base64url and hex forms).
+  in raw, base64, base64url and hex forms, and as PEM text).
+- `-PvettidAllowUnpinnedProduction=true` is for CI's own command line only: the
+  build fails if a `gradle.properties` (the Gradle user home's, the
+  project's or the app's), the environment or a system property also sets it.
 
 The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at

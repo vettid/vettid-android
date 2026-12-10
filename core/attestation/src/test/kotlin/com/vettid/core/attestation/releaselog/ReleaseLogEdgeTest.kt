@@ -38,10 +38,10 @@ class ReleaseLogEdgeTest {
             ).toByteArray(),
     )
 
-    private fun reason(tlog: String): ReleaseLogReason? = try {
+    private fun reason(tlog: String, pins: ReleaseLogPins = ReleaseLogPins(root, "rekor.vectors.test", 5)): ReleaseLogReason? = try {
         val s = served(tlog)
         val keys = listOf(key)
-        ManifestVerifier(keys, ReleaseLogPins(root, "rekor.vectors.test", 5)).logged(ManifestVerifier(keys, null).verifySignature(s), s)
+        ManifestVerifier(keys, pins).logged(ManifestVerifier(keys, null).verifySignature(s), s)
         null
     } catch (e: AttestationException.ReleaseLog) {
         e.reason
@@ -88,6 +88,7 @@ class ReleaseLogEdgeTest {
         val payloadHash = body.substringAfter("\"payloadHash\":{\"algorithm\":\"sha256\",\"value\":\"").substringBefore("\"")
         val logId = bundle.substringAfter("\"keyId\":\"").substringBefore("\"")
         val entry = bundle.substringAfter("\"tlogEntries\":[").substringBeforeLast("]},\"dsseEnvelope\"")
+        val cpSig = bundle.substringAfter("\u2014 rekor.vectors.test ").substringBefore("\\n")
         val cases = mapOf(
             "a proto name in the entry" to (bundleEdit("\"logIndex\":\"1000004\"", "\"logIndex\":\"1000004\",\"log_index\":\"1\"") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
@@ -100,6 +101,17 @@ class ReleaseLogEdgeTest {
             "an integratedTime past 2^53 - 1" to
                 (bundleEdit("\"integratedTime\":\"1764547200\"", "\"integratedTime\":\"9007199254740992\"") to
                 ReleaseLogReason.BUNDLE_MALFORMED),
+            "one certificate" to (bundleEdit("\"tlogEntries\":[", "\"certificate\":{\"rawBytes\":\"AA==\"},\"tlogEntries\":[") to
+                ReleaseLogReason.BUNDLE_HAS_CERTIFICATES),
+            "a message signature" to (bundleEdit("\"dsseEnvelope\":{", "\"messageSignature\":{},\"dsseEnvelope\":{") to
+                ReleaseLogReason.BUNDLE_MALFORMED),
+            "the bundle's kindVersion another kind" to
+                (bundleEdit("\"kindVersion\":{\"kind\":\"dsse\"", "\"kindVersion\":{\"kind\":\"hashedrekord\"") to
+                    ReleaseLogReason.BUNDLE_MALFORMED),
+            "the checkpoint signed under another name" to (bundleEdit("\u2014 rekor.vectors.test ", "\u2014 rekor.other.test ") to
+                ReleaseLogReason.CHECKPOINT_KEY_ID),
+            "a checkpoint signature over other bytes" to (bundleEdit(cpSig, Base64s.encodeStd(Base64s.decodeStd(cpSig).also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })) to
+                ReleaseLogReason.CHECKPOINT_SIGNATURE),
             "a certificate" to (bundleEdit("\"tlogEntries\":[", "\"x509CertificateChain\":{\"certificates\":[]},\"tlogEntries\":[") to
                 ReleaseLogReason.BUNDLE_HAS_CERTIFICATES),
             "two entries" to (bundleEdit("\"tlogEntries\":[$entry]", "\"tlogEntries\":[$entry,$entry]") to ReleaseLogReason.ENTRY_COUNT),
@@ -126,6 +138,16 @@ class ReleaseLogEdgeTest {
             "an unknown log" to (bundleEdit(logId, Base64s.encodeStd(ByteArray(32) { 9 })) to ReleaseLogReason.LOG_UNKNOWN),
         )
         for ((name, case) in cases) assertEquals(name, case.second, reason(case.first))
+    }
+
+    /** The log is chosen by the channel's exact host, with a P-256 key. */
+    @Test
+    fun theLogsHostAndKey() {
+        val tlog = positive.string("tlog")
+        assertEquals("a host that only ends the log's", ReleaseLogReason.LOG_NOT_ACCEPTED, reason(tlog, ReleaseLogPins(root, "vectors.test", 5)))
+        assertEquals("a host that only starts it", ReleaseLogReason.LOG_NOT_ACCEPTED, reason(tlog, ReleaseLogPins(root, "rekor.vectors", 5)))
+        val ed = ReleaseLogRoot.parse(String(bytes("synthetic/trusted_root.json")).replace("PKIX_ECDSA_P256_SHA_256", "PKIX_ED25519").toByteArray())
+        assertEquals("a key that is not P-256", ReleaseLogReason.LOG_KEY_UNSUPPORTED, reason(tlog, ReleaseLogPins(ed, "rekor.vectors.test", 5)))
     }
 
     @Test
@@ -157,6 +179,7 @@ class ReleaseLogEdgeTest {
             "an empty line" to pem.replaceFirst("\n", "\n\n"),
             "CRLF" to pem.replace("\n", "\r\n"),
             "text before" to "x\n$pem",
+            "a line over 76 characters" to pem.lines().filter { it.isNotEmpty() }.let { l -> "${l.first()}\n${l.drop(1).dropLast(1).joinToString("")}\n${l.last()}\n" },
         )
         for ((name, p) in cases) assertNull(name, ReleaseLogCheck.pemPublicKey(p.toByteArray()))
     }

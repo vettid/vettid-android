@@ -198,7 +198,13 @@ class AltChannelFlow(
         val sink = records.takeIf { record }
         val canaryDoc = canary?.served()
         var canaryLogFailure: AttestationException.ReleaseLog? = null
-        val c = canaryDoc?.let { doc -> canaryManifest(doc) { canaryLogFailure = it } }
+        var refusedCanaryManifest: ReleaseManifest? = null
+        val c = canaryDoc?.let { doc ->
+            canaryManifest(doc) { e, m ->
+                canaryLogFailure = e
+                refusedCanaryManifest = m
+            }
+        }
         var published: ReleaseManifest? = null
         var publishedDoc: ServedManifest? = null
         try {
@@ -218,7 +224,12 @@ class AltChannelFlow(
             val notFound = e.code == MemberApiException.MANIFEST_UNAVAILABLE && e.status == HTTP_NOT_FOUND
             // Nothing published: a canary refused by the log check says so, rather than that there is no manifest.
             val refusedCanary = canaryLogFailure
-            if (c == null && notFound && refusedCanary != null) throw refusedCanary
+            if (c == null && notFound && refusedCanary != null) {
+                // The canary was the manifest this request would have used: its line 1 passed, its line 2 failed.
+                val rm = refusedCanaryManifest
+                sink?.record(EnclaveRecord.logFailed(Instant.now(clock), refusedCanary, rm?.keyId, rm?.serial))
+                throw refusedCanary
+            }
             if (c == null || !notFound) throw e
         }
         val m = CanaryManifests.choose(published, c) ?: throw MemberApiException(0, MemberApiException.MANIFEST_UNAVAILABLE)
@@ -246,17 +257,25 @@ class AltChannelFlow(
 
     /**
      * The installed canary manifest, verified again with its release log entry; one that no longer verifies, or no longer
-     * has a valid entry, is retired and ignored. A release log refusal goes to [logFailure].
+     * has a valid entry, is retired and ignored. A release log refusal goes to [logFailure], with the manifest whose
+     * signature verified (null when the refusal came before it).
      */
-    private fun canaryManifest(served: ByteArray, logFailure: (AttestationException.ReleaseLog) -> Unit): ReleaseManifest? = try {
-        manifests.verify(served)
-    } catch (e: AttestationException.ReleaseLog) {
-        logFailure(e)
-        canary?.retire(served)
-        null
-    } catch (_: AttestationException) {
-        canary?.retire(served)
-        null
+    private fun canaryManifest(
+        served: ByteArray,
+        logFailure: (AttestationException.ReleaseLog, ReleaseManifest?) -> Unit,
+    ): ReleaseManifest? {
+        var signed: ReleaseManifest? = null
+        return try {
+            val doc = ServedManifest.parse(served)
+            manifests.logged(manifests.verifySignature(doc).also { signed = it }, doc)
+        } catch (e: AttestationException.ReleaseLog) {
+            logFailure(e, signed)
+            canary?.retire(served)
+            null
+        } catch (_: AttestationException) {
+            canary?.retire(served)
+            null
+        }
     }
 
     /**

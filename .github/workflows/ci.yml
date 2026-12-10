@@ -70,6 +70,15 @@ jobs:
           if git grep -n "vettidAllowUnpinnedProduction" -- '*gradle.properties'; then
             echo "the exception is honored only on CI's own command line"; exit 1
           fi
+      - name: the release log gate's self-test (passes pinned fixtures, refuses unpinned ones)
+        run: ./gradlew :app:checkReleaseLogGateSelfTest
+      # Each packaged TrustedRoot is, byte for byte, a file of vettid.org vault/release-log/<channel>/ on master
+      # (ANDROID-PLAN §4 "The release log check", "CI"); the script's own fixtures first.
+      - name: packaged release log roots are vettid.org's
+        run: |
+          sh tools/release-log/check-roots-selftest.sh
+          git clone --quiet --depth 1 --branch master https://github.com/vettid/vettid.org.git "$RUNNER_TEMP/vettid.org"
+          sh tools/release-log/check-roots.sh "$RUNNER_TEMP/vettid.org" core/attestation/src/main/resources/release-log
       - name: release log gate (fails while production is unpinned)
         run: |
           set +e

@@ -116,6 +116,10 @@ class AttestationDetailTest {
         show(passed.copy(loggedEntry = null, refusal = EnclaveRefusal.NOT_ACTIVE))
         line(EnclaveCheck.LOG, "Not checked").performScrollTo().assertExists()
         rule.onNodeWithText("Every check passed", substring = true).assertDoesNotExist()
+        // The approved title alone: no reason text of the spec's fits a refusal with a line not checked.
+        rule.onNodeWithTag("attestation_failed").assertExists()
+        rule.onNodeWithText("Verification failed").assertExists()
+        rule.onNodeWithText("isn't offered", substring = true).assertDoesNotExist()
         rule.onNodeWithTag("attestation_log_index", useUnmergedTree = true).assertDoesNotExist()
     }
 

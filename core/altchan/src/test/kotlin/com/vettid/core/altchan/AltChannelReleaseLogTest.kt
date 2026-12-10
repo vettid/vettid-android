@@ -165,6 +165,19 @@ class AltChannelReleaseLogTest {
         assertEquals(0, good.retired)
     }
 
+    /** Nothing published and the installed canary refused by the log check: its line 1 passed and line 2 failed. */
+    @Test
+    fun aRefusedCanaryWithNothingPublishedIsRecorded() {
+        statuses = List(10) { 404 }
+        val canary = Canary(served(8, tlog = false))
+        assertEquals(ReleaseLogReason.TLOG_MISSING, refused { flow(canary = canary).manifest(0, record = true) })
+        val r = records.last()
+        assertEquals(EnclaveCheck.LOG, r.failed)
+        assertEquals(CheckResult.PASSED, r.result(EnclaveCheck.MANIFEST))
+        assertEquals(8L, r.manifestSerial)
+        assertEquals(TestSupport.manifestKey.keyId, r.manifestKeyId)
+    }
+
     @Test
     fun aLoggedCanaryNeverMasksAPublishedManifestThatFailsTheLog() = runBlocking<Unit> {
         val canary = Canary(served(8))
