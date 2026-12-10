@@ -411,7 +411,7 @@ class TransferInViewModel @Inject constructor(
             val read = if (own) readWaitingResult() else null
             val waiting = read?.getOrNull()
             // Its own code with nothing read waiting: the move may be landing behind the text, as for a valid code.
-            val stillLanding = read != null && waiting == null && !letTheWaitBehindEnd(join = read.isSuccess)
+            val stillLanding = read != null && stillLanding(read)
             // (#499's pair) A confirmation decided meanwhile (an abandon on its way) owns the screen: nothing written.
             if (overtaken(turn)) return@launch
             state.update { it.copy(busy = false) }
@@ -424,15 +424,9 @@ class TransferInViewModel @Inject constructor(
                     if (w == null) madeUpStoppedMove() else supersedeStoppedMove() // a live transfer: no stopped move
                     waitBehind(w)
                 }
-                step != TransferInStep.SCAN && step != TransferInStep.PASTE -> {
-                    madeUpReadBack() // left meanwhile
-                    if (waiting == null) madeUpStoppedMove() else supersedeStoppedMove()
-                    waitBehind(waiting) // Back took it to the first step: the transfer is waited for, nothing started
-                }
+                step != TransferInStep.SCAN && step != TransferInStep.PASTE -> leftMeanwhile(waiting)
                 waiting != null -> resumeWaiting(waiting) // its own move, still waiting: no new connection
-                stillLanding -> state.update {
-                    it.copy(error = FailureKind.BUSY, errorCode = MoveRepository.CODE_TRANSFER_SETTLING, errorShown = null)
-                }
+                stillLanding -> showSettling()
                 else -> begin(text)
             }
         }
@@ -453,18 +447,12 @@ class TransferInViewModel @Inject constructor(
             val read = readWaitingResult()
             val waiting = read.getOrNull()
             val own = waiting != null && isOwnCode(text)
-            // Nothing read waiting: the move may be landing behind the text (a failed read may hide that too).
-            val stillLanding = waiting == null && !letTheWaitBehindEnd(join = read.isSuccess)
+            val stillLanding = stillLanding(read)
             if (overtaken(turn)) return@launch // (#499's pair) a confirmation decided meanwhile owns the screen
             state.update { it.copy(busy = false) }
             if (waiting != null) supersedeStoppedMove() // a live transfer: no stopped move
             val step = state.value.step
-            if (step != TransferInStep.SCAN && step != TransferInStep.PASTE) {
-                madeUpReadBack() // left meanwhile
-                if (waiting == null) madeUpStoppedMove()
-                waitBehind(waiting) // Back took it to the first step: the transfer is waited for, nothing started
-                return@launch
-            }
+            if (step != TransferInStep.SCAN && step != TransferInStep.PASTE) return@launch leftMeanwhile(waiting)
             val tenMinutes = waiting?.startedAt?.plus(WINDOW)
             when {
                 // (The #446 pair, L2) The waiting transfer's own code goes back to it, with no new connection (CONNECTING
@@ -473,16 +461,12 @@ class TransferInViewModel @Inject constructor(
                 // The wait behind the text still runs (it outlived its bound, or the read failed): nothing is started over
                 // it (a new code would cancel it as the move ends, and the repository refuses one while a transfer waits);
                 // the busy text, as from minute 10, and it goes on.
-                stillLanding -> state.update {
-                    it.copy(error = FailureKind.BUSY, errorCode = MoveRepository.CODE_TRANSFER_SETTLING, errorShown = null)
-                }
+                stillLanding -> showSettling()
                 tenMinutes == null -> begin(text)
                 Instant.now(clock).isBefore(tenMinutes) -> askBeforeAnotherCode(text, tenMinutes)
                 // Shown with the busy text; Back goes to the waiting transfer ([back], [madeUpReadBack]).
                 else -> {
-                    state.update {
-                        it.copy(error = FailureKind.BUSY, errorCode = MoveRepository.CODE_TRANSFER_SETTLING, errorShown = null)
-                    }
+                    showSettling()
                     waitBehind(waiting)
                 }
             }
@@ -498,6 +482,25 @@ class TransferInViewModel @Inject constructor(
         if (turn == confirmations) return false
         if (!state.value.abandoning && onAFirstStep()) state.update { it.copy(busy = false) }
         return true
+    }
+
+    /** Nothing [read] waiting: the move may be landing behind the text (a failed read may hide that too). */
+    private suspend fun stillLanding(read: Result<TransferInWaiting?>): Boolean =
+        read.getOrNull() == null && !letTheWaitBehindEnd(join = read.isSuccess)
+
+    /** The busy text, as from minute 10: nothing is started over a move that may be landing. */
+    private fun showSettling() = state.update {
+        it.copy(error = FailureKind.BUSY, errorCode = MoveRepository.CODE_TRANSFER_SETTLING, errorShown = null)
+    }
+
+    /**
+     * A code check whose screen was left meanwhile: a skipped read-back made up, a stopped move told, and a waiting transfer
+     * it saw waited for (Back took the screen to the first step: nothing started, no confirmation).
+     */
+    private suspend fun leftMeanwhile(waiting: TransferInWaiting?) {
+        madeUpReadBack()
+        if (waiting == null) madeUpStoppedMove() else supersedeStoppedMove()
+        waitBehind(waiting)
     }
 
     /** The waiting transfer, none, or the read's failure (none and a failure are told apart). */
@@ -557,10 +560,9 @@ class TransferInViewModel @Inject constructor(
 
     /** (The #446 pair, L4) A code check that started nothing, after the first read-back left a waiting transfer to it. */
     private suspend fun madeUpReadBack(orFirstStep: Boolean = false) {
-        if (!readBackSkipped) return
         // A wait already shown, or a confirmation, keeps the flag ([waitBehind]'s wait is not shown: Back goes on).
         val shownWait = waiter?.isActive == true && waiter !== behind
-        if (state.value.confirmCancel || shownWait) return
+        if (!readBackSkipped || state.value.confirmCancel || shownWait) return
         readBackSkipped = false
         val read = readWaitingResult()
         // (#499's pair) A read that failed while the wait behind the text runs keeps Back's way to the transfer.
