@@ -490,12 +490,13 @@ class TransferInViewModel @Inject constructor(
 
     /**
      * (#18128) A waiting transfer [w] a code check saw, left behind that check's text: its approval is waited for
-     * meanwhile, the text kept. Only while nothing else waits for it. Not only a skipped read-back's: the screen's own
+     * meanwhile, the text kept. Only while nothing else waits for it, and not under "Cancel the move?" (that confirmation
+     * leads back to the waiting transfer or abandons it). Not only a skipped read-back's: the screen's own
      * read-back may have failed, or the transfer may have landed while another code connected. Either way Back then goes
      * to it, as after a skipped read-back ([backFromAFirstStep]).
      */
     private fun waitBehind(w: TransferInWaiting?) {
-        if (w == null || waiter?.isActive == true || !onAFirstStep()) return
+        if (w == null || waiter?.isActive == true || state.value.confirmCancel || !onAFirstStep()) return
         readBackSkipped = true
         val deadline = w.startedAt.plus(WINDOW)
         state.update { it.copy(deadline = deadline) }
@@ -932,9 +933,8 @@ class TransferInViewModel @Inject constructor(
         // first read only), so Back works at once.
         readBackSkipped = false
         stoppedMoveOwed = false
-        // A wait behind the text that still runs stays known: a new code must not start over a move that may be landing
-        // ([letTheWaitBehindEnd]). One that ended is forgotten.
-        if (behind?.isActive != true) behind = null
+        // [behind] is kept: one that still runs must stay known, so a new code does not start over a move that may be
+        // landing ([letTheWaitBehindEnd]); one that ended has already forgotten itself.
         pendingFrom = TransferInStep.SCAN
         state.update { TransferInUiState(step = TransferInStep.SCAN, reading = false) }
     }

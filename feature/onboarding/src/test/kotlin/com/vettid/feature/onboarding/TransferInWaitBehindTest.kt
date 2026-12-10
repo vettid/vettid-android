@@ -129,6 +129,31 @@ class TransferInWaitBehindTest : TransferInWaitingFixture() {
         assertEquals("not told after a new start", TransferInStep.SCAN, vm.uiState.value.step)
     }
 
+    /**
+     * A check that sees the waiting transfer only after another code opened "Cancel the move?" starts no wait under that
+     * confirmation; keeping the transfer then goes back to it, with one wait.
+     */
+    @Test
+    fun noWaitBehindTheTextUnderTheConfirmation() = runTest {
+        val vm = readBackFailedThenPasted(expiredOther)
+        val gate = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(gate)
+        vm.submitInput() // the expired code's read of the waiting transfer, held
+        advanceTimeBy(100)
+        vm.setInput(other)
+        vm.submitInput() // a different code before minute 10: "Cancel the move?"
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.confirmCancel)
+        gate.complete(Unit)
+        advanceTimeBy(100)
+        assertFalse("no wait under the confirmation", "awaitTransferIn" in vault.calls)
+        assertTrue(vm.uiState.value.confirmCancel)
+        vm.dismissCancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertEquals(1, vault.calls.count { it == "awaitTransferIn" })
+    }
+
     /** A new start of the steps keeps a wait behind the text that still runs: a code checked as the move lands starts nothing. */
     @Test
     fun againKeepsARunningWaitBehindTheText() = runTest {
