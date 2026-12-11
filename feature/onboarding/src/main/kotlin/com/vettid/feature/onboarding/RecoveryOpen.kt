@@ -38,6 +38,7 @@ import com.vettid.core.data.vault.RecoveryOpenOutcome
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.PinDigitsOnlyLine
@@ -549,6 +550,7 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
         if (o.contactVettid || o.contactCouldNotRecover) ContactSupport()
     } else if (failure != null) {
         NoticeCard(NoticeKind.WARNING, stringResource(R.string.onboarding_open_answer_title), failureText(failure.messageRes()))
+        if (failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
     }
     // (2026-10-27) Only on the lost-ok pane (not a confirmed-ok finish), beside the PIN whenever the rule allows a new code
     // (both recoveries ended), with no PIN attempt first: the
@@ -629,6 +631,7 @@ private fun OpenDone(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel) {
             failureText(it.messageRes())
         }
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("open_app_failure"))
+        if (it == FailureKind.RELEASE_LOG_UPDATE_APP && state.failureCode != MoveRepository.CODE_LOCK_PENDING) GetTheUpdate()
     }
     Button(onClick = vm::openApp, modifier = Modifier.testTag("open_app")) { Text(stringResource(R.string.onboarding_open_continue)) }
 }
@@ -783,6 +786,7 @@ private fun OpenNoAnswer(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, 
         title = stringResource(R.string.onboarding_open_answer_title),
         body = failureText(if (unreadable) R.string.onboarding_open_unreadable else (failure ?: FailureKind.OTHER).messageRes()),
     )
+    if (!unreadable && failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
     // The answer may have been a lost `ok` (§11.14.6): the PIN finishes it, without an attempt.
     if (unreadable || failure == FailureKind.NO_RESPONSE) {
         OutlinedButton(onClick = vm::finishLostOk, modifier = Modifier.testTag("open_lost_ok")) {

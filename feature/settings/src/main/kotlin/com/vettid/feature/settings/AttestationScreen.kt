@@ -125,9 +125,10 @@ private fun RecordNotice(r: EnclaveRecord) {
         AttestationDetail.Notice.Failed -> stringResource(R.string.settings_attestation_failed_body)
         is AttestationDetail.Notice.Refused ->
             stringResource(R.string.settings_attestation_refused_body, stringResource(refusalText(n.why)))
-        // A refusal while line 2 reads "Not checked" (a build that does not check the release log): the title alone, never
-        // "Every check passed, but…"; the spec has no text of its own for this case, and the lines below show each state.
-        is AttestationDetail.Notice.RefusedNotAllChecked -> ""
+        // (ANDROID-PLAN 0.1.153) A refusal while line 2 reads "Not checked" (a build that does not check the release log):
+        // never "Every check passed, but…".
+        is AttestationDetail.Notice.RefusedNotAllChecked ->
+            stringResource(R.string.settings_attestation_refused_unchecked_body, stringResource(refusalText(n.why)))
     }
     NoticeCard(
         NoticeKind.URGENT,

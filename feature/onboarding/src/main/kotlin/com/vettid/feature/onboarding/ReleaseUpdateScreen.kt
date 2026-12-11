@@ -34,6 +34,7 @@ import com.vettid.core.data.vault.UpdateStep
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.FormScaffold
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.SecretField
@@ -266,6 +267,7 @@ fun ReleaseUpdateFlowContent(state: ReleaseUpdateFlowUiState, actions: ReleaseUp
                 // (§11.14.9) Also on the PIN step: a change being decided holds the update ("still checking").
                 if (p.step == UpdateStep.FAILED || p.failureCode == ReleaseUpdateManager.CODE_CHANGE_HELD) {
                     NoticeCard(NoticeKind.WARNING, stringResource(R.string.release_update_failed_title), failureText(p))
+                    if (p.failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
                 }
                 UpdatePin(state, actions, p)
             }

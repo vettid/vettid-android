@@ -1175,6 +1175,13 @@ object ScreenCatalog {
                 record = attestationRecord.copy(refusal = com.vettid.core.attestation.EnclaveRefusal.OLDER_RELEASE),
             )
         },
+        // (ANDROID-PLAN 0.1.153) Refused while line 2 reads "Not checked": a build whose channel is not pinned.
+        "settings.attestation_refused_unchecked" to {
+            AttestationContent(
+                LoadState(false, attestationInfo), {},
+                record = attestationRecord.copy(loggedEntry = null, refusal = com.vettid.core.attestation.EnclaveRefusal.OLDER_RELEASE),
+            )
+        },
         "settings.attestation_none" to {
             AttestationContent(LoadState(false, attestationInfo), {})
         },

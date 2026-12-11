@@ -91,6 +91,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var timeScales: com.vettid.core.data.vault.TimeScaleSource
 
+    @Inject
+    lateinit var environment: com.vettid.core.data.env.AppEnvironment
+
+    /** "Get the update" under the release log's "Update the app" (ANDROID-PLAN 0.1.153 §4; [LocalUpdateLink]). */
+    private val updateLink by lazy { com.vettid.app.ui.AndroidUpdateLink(this, environment.endpoints) }
+
     /** The CancellationSignal of a prompt this activity shows ([AppLock.prompts] says whether one is in flight). */
     private var promptCancel: CancellationSignal? = null
 
@@ -132,6 +138,7 @@ class MainActivity : ComponentActivity() {
                 LocalThemeController provides controller,
                 LocalUserPresence provides presence,
                 LocalTimeScale provides uiTimeScale,
+                com.vettid.core.ui.components.LocalUpdateLink provides updateLink,
             ) {
                 VettIdTheme(themeMode = themeMode) {
                     if (catalog != null) {

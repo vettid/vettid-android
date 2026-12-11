@@ -30,6 +30,7 @@ import com.vettid.core.data.vault.UnlockAttempt
 import com.vettid.core.data.vault.VaultFailure
 import com.vettid.core.data.vault.VaultRepository
 import com.vettid.core.data.vault.messageRes
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.PinDigitsOnlyLine
@@ -243,6 +244,7 @@ fun FinishMovePane(state: FinishMoveUiState, vm: FinishMoveViewModel, onDone: ()
                     title = stringResource(R.string.onboarding_finish_move_title),
                     body = failureText(it.messageRes()),
                 )
+                if (it == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {

@@ -116,10 +116,11 @@ class AttestationDetailTest {
         show(passed.copy(loggedEntry = null, refusal = EnclaveRefusal.NOT_ACTIVE))
         line(EnclaveCheck.LOG, "Not checked").performScrollTo().assertExists()
         rule.onNodeWithText("Every check passed", substring = true).assertDoesNotExist()
-        // The approved title alone: no reason text of the spec's fits a refusal with a line not checked.
+        // (ANDROID-PLAN 0.1.153) The title, then the body of a refusal with a line not checked, with its reason.
         rule.onNodeWithTag("attestation_failed").assertExists()
         rule.onNodeWithText("Verification failed").assertExists()
-        rule.onNodeWithText("isn't offered", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("The checks that ran passed, but this phone refused the release: it isn't offered to new phones.")
+            .assertExists()
         rule.onNodeWithTag("attestation_log_index", useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -137,6 +138,11 @@ class AttestationDetailTest {
             r = passed.copy(refusal = why)
             rule.waitForIdle()
             rule.onNodeWithText("Every check passed, but this phone refused the release: $text").assertExists()
+            // Unpinned (line 2 not checked): the same reason under the other body (ANDROID-PLAN 0.1.153).
+            r = passed.copy(loggedEntry = null, refusal = why)
+            rule.waitForIdle()
+            rule.onNodeWithText("The checks that ran passed, but this phone refused the release: $text").assertExists()
+            rule.onNodeWithText("Every check passed", substring = true).assertDoesNotExist()
         }
     }
 

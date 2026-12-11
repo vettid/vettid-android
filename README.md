@@ -497,6 +497,19 @@ pinned yet, so no build runs the check, and:
 - `-PvettidAllowUnpinnedProduction=true` is for CI's own command line only: the
   build fails if a `gradle.properties` (the Gradle user home's, the
   project's or the app's), the environment or a system property also sets it.
+- **"Get the update"** (ANDROID-PLAN 0.1.153), the button under "Update the
+  app", opens an address built into the build (`Endpoints.updateDirect`,
+  `updateFdroid`; `UpdateSource` in `:core:data`): every staging build
+  `https://vettid.org/download/staging/`; a production build installed by
+  `org.fdroid.fdroid` or `org.fdroid.basic`
+  `https://f-droid.org/packages/com.vettid.app/`; any other production build
+  `https://vettid.org/download/`. No Play branch. The pull request that pins a
+  channel checks that each of its addresses serves, or is set up to serve, that
+  channel's application id under VettID's signer; the release procedure checks
+  the first pinned release at each address before it is announced; and before
+  a change to the release list or the log's pins leaves installed builds unable
+  to check it, every address they open already serves a newer build (same
+  application id and signer, higher `versionCode`) that can.
 
 The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at

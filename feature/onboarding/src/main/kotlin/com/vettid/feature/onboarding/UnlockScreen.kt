@@ -42,6 +42,7 @@ import com.vettid.core.data.vault.UnlockAttempt
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.FormScaffold
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.SecretField
@@ -168,6 +169,7 @@ fun UnlockContent(
                     },
                     modifier = Modifier.testTag("unlock_preflight_error"),
                 )
+                if (it == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
             }
             if (state.serviceWaitSeconds > 0) {
                 Text(
@@ -431,6 +433,7 @@ fun UnlockContent(
                             },
                             modifier = Modifier.testTag("unlock_failed"),
                         )
+                        if (m.kind == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
                     }
                     else -> Unit
                 }
