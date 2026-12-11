@@ -37,7 +37,7 @@ import java.security.spec.X509EncodedKeySpec
 class ReleaseVectorsTest {
     private val d = vector("release.json")
     private val key = ManifestKey(Base64s.decodeStd(d.string("manifest_key_spki_b64")))
-    private val verifier = ManifestVerifier(listOf(key))
+    private val verifier = ManifestVerifier(listOf(key), null)
 
     private fun rfc6979(scalarHex: String, msg: ByteArray): Pair<BigInteger, BigInteger> {
         val x9 = ECNamedCurveTable.getByName("P-256")

@@ -39,9 +39,10 @@ class EnclaveVerifier(private val nitro: NitroVerifier = NitroVerifier()) {
 
     /**
      * [verifyEnclave] with its record (ANDROID-PLAN 0.1.124 §4 "Attestation in detail"): the same checks, in the order of
-     * [EnclaveCheck] ([manifest] has passed line 1), each recorded as it passes; the first that fails is recorded failed
-     * and every later one not run. A release that passed every check and is not `active` for an enrollment is refused
-     * after them ([EnclaveRefusal.NOT_ACTIVE]).
+     * [EnclaveCheck] ([manifest] has passed line 1, and line 2 with its verified release log entry when this build pins
+     * a log: [EnclaveRecord.result] reads line 2 "Not checked" without one), each recorded as it passes; the first that
+     * fails is recorded failed and every later one not run. A release that passed every check and is not `active` for an
+     * enrollment is refused after them ([EnclaveRefusal.NOT_ACTIVE]).
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod") // one step per check, in order
     fun verify(
@@ -51,15 +52,17 @@ class EnclaveVerifier(private val nitro: NitroVerifier = NitroVerifier()) {
         enroll: Boolean,
         now: Instant,
     ): EnclaveVerification {
-        var r = EnclaveRecord(now, EnclaveRecord.results(1, failed = false), manifest.keyId, manifest.serial)
-        var passed = 1
+        var r = EnclaveRecord(
+            now, EnclaveRecord.results(2, failed = false), manifest.keyId, manifest.serial, loggedEntry = manifest.loggedEntry,
+        )
+        var passed = 2
         fun pass() {
             passed++
             r = r.copy(results = EnclaveRecord.results(passed, failed = false))
         }
         fun fail(e: AttestationException): EnclaveVerification =
             EnclaveVerification(null, e, r.copy(results = EnclaveRecord.results(passed, failed = true)))
-        // Lines 2 and 3: the chain (and the document's format) is checked before the signature, which is the last
+        // Lines 3 and 4: the chain (and the document's format) is checked before the signature, which is the last
         // thing NitroVerifier checks and the only one it reports as a Signature failure.
         val doc = try {
             nitro.verify(attestation)
@@ -73,7 +76,7 @@ class EnclaveVerifier(private val nitro: NitroVerifier = NitroVerifier()) {
         r = r.copy(pcr0 = ms.pcr0, pcr1 = ms.pcr1, pcr2 = ms.pcr2, attestedAt = doc.timestamp)
         pass()
         pass()
-        // Line 4: the descriptor's format and user_data over it.
+        // Line 5: the descriptor's format and user_data over it.
         val ds = try {
             Descriptor.parse(descriptor)
         } catch (_: CryptoException) {

@@ -40,6 +40,8 @@ fun FailureKind.messageRes(): Int = when (this) {
     FailureKind.ROLLBACK -> R.string.data_failure_rollback
     FailureKind.MANIFEST -> R.string.data_failure_manifest
     FailureKind.MANIFEST_UNAVAILABLE -> R.string.data_failure_manifest_unavailable
+    FailureKind.RELEASE_LOG_UPDATE_APP -> R.string.release_log_update_app
+    FailureKind.RELEASE_LOG_FAILED -> R.string.release_log_failed
     FailureKind.RELEASE_UNKNOWN -> R.string.data_failure_release_unknown
     FailureKind.ENCLAVE -> R.string.data_failure_enclave
     // The update and unlock screens say `release_update_route_pending`, which names the releases; elsewhere the generic text.

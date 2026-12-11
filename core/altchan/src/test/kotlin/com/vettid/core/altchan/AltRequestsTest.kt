@@ -25,7 +25,7 @@ import java.time.Instant
 
 class AltRequestsTest {
     private val now = Instant.parse("2026-10-04T12:00:00.123456Z")
-    private val manifest = ManifestVerifier(listOf(TestSupport.manifestKey)).verify(TestSupport.served(TestSupport.manifestBytes(7)))
+    private val manifest = ManifestVerifier(listOf(TestSupport.manifestKey), null).verify(TestSupport.served(TestSupport.manifestBytes(7)))
     private val enclave = TestSupport.Enclave()
     private val ik = Ed25519PrivateKey.generate()
     private val kem = KemPrivateKey.generate()

@@ -8,6 +8,7 @@ import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Properties
 import java.util.zip.ZipFile
 
@@ -268,6 +269,214 @@ abstract class ApkContentCheck : DefaultTask() {
             check(found.isEmpty() && missing.isEmpty()) { "${apk.name}: forbidden $found, missing $missing" }
             logger.lifecycle("${apk.name}: ${forbidden.get().size} forbidden strings absent, ${required.get().size} required present")
         }
+    }
+}
+
+/**
+ * The release log check's synthetic values (VAULT-RELEASES §7.1; vettid.org `testdata/release-log/SOURCE.md`, "TEST-ONLY
+ * keys") are in test sources only: fails if any entry of a shipped APK (release or staging; every entry, decompressed:
+ * dex, resources, assets, native libraries) holds the synthetic TrustedRoot (as committed, trimmed, or as compact JSON)
+ * or any synthetic public key, each as its SubjectPublicKeyInfo DER, its 65-byte point, X || Y or X, in raw bytes, base64
+ * (padded and not), base64url and hex (lower and upper case), and as PEM text (the file and each of its lines). A
+ * backstop: the real control is the positive pins. Before it scans, it finds its patterns in the synthetic files
+ * themselves, so it is seen to see what it looks for.
+ * `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` run it.
+ */
+abstract class ReleaseLogSyntheticCheck : DefaultTask() {
+    @get:InputFiles
+    abstract val apkDir: DirectoryProperty
+
+    @get:InputDirectory
+    abstract val synthetic: DirectoryProperty
+
+    private fun latin1(b: ByteArray) = String(b, Charsets.ISO_8859_1)
+
+    private fun encodings(b: ByteArray): List<String> {
+        val hex = b.joinToString("") { "%02x".format(it) }
+        val b64 = Base64.getEncoder().encodeToString(b)
+        return listOf(latin1(b), b64, b64.trimEnd('='), Base64.getUrlEncoder().withoutPadding().encodeToString(b), hex, hex.uppercase())
+    }
+
+    /** Each pattern with a name for the failure message (never its value). */
+    private fun patterns(): Map<String, String> {
+        val dir = synthetic.get().asFile
+        val out = linkedMapOf<String, String>()
+        val root = File(dir, "trusted_root.json").readBytes()
+        out["the synthetic TrustedRoot"] = latin1(root)
+        out["the synthetic TrustedRoot, trimmed"] = latin1(root).trim()
+        @Suppress("UNCHECKED_CAST")
+        out["the synthetic TrustedRoot, compact"] = groovy.json.JsonOutput.toJson(groovy.json.JsonSlurper().parse(root))
+        val keys = File(dir, "keys").listFiles { f -> f.name.endsWith(".pub.pem") }.orEmpty().sortedBy { it.name }
+        check(keys.size >= 5) { "${dir}/keys: ${keys.size} public keys" }
+        for (k in keys) {
+            val body = k.readLines().filterNot { it.startsWith("-----") }.joinToString("")
+            val spki = Base64.getDecoder().decode(body)
+            check(spki.size == 91) { "${k.name}: not a P-256 SubjectPublicKeyInfo" }
+            val point = spki.copyOfRange(26, 91)
+            check(point[0] == 4.toByte()) { "${k.name}: not an uncompressed point" }
+            for ((form, b) in listOf("SPKI" to spki, "point" to point, "X || Y" to point.copyOfRange(1, 65), "X" to point.copyOfRange(1, 33))) {
+                encodings(b).forEachIndexed { i, e -> out["${k.name} $form #$i"] = e }
+            }
+            // As PEM text: the file, and each base64 line (wrapped at 64, so the base64 above is never found whole).
+            out["${k.name} PEM"] = latin1(k.readBytes()).trim()
+            k.readLines().filterNot { it.startsWith("-----") }.forEachIndexed { i, line -> out["${k.name} PEM line ${i + 1}"] = line }
+        }
+        return out
+    }
+
+    @TaskAction
+    fun check() {
+        val p = patterns()
+        // The self-test: the committed root and config (which holds the test manifest key's SPKI in base64) are found.
+        val own = listOf("trusted_root.json", "config.json").joinToString("\u0000") { latin1(File(synthetic.get().asFile, it).readBytes()) }
+        check(own.contains(p.getValue("the synthetic TrustedRoot"))) { "self-test: the root is not found in itself" }
+        check(p.filterKeys { it.startsWith("test-manifest.pub.pem SPKI") }.values.any { own.contains(it) }) {
+            "self-test: the test manifest key is not found in config.json"
+        }
+        val logPem = latin1(File(synthetic.get().asFile, "keys/test-log.pub.pem").readBytes())
+        val pemPatterns = p.filterKeys { it.startsWith("test-log.pub.pem PEM") }.values
+        check(pemPatterns.size >= 3 && pemPatterns.all { logPem.contains(it) }) {
+            "self-test: the test log key's PEM text is not found in its file"
+        }
+        val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
+        require(apks.isNotEmpty()) { "no APK in ${apkDir.get().asFile}" }
+        for (apk in apks) {
+            val found = ZipFile(apk).use { z ->
+                z.entries().asSequence().filterNot { it.isDirectory }.flatMap { e ->
+                    val text = z.getInputStream(e).use { latin1(it.readBytes()) }
+                    p.filterValues { text.contains(it) }.keys.map { "${e.name}: $it" }
+                }.toList()
+            }
+            check(found.isEmpty()) { "${apk.name} carries the release log check's TEST-ONLY values: $found" }
+            logger.lifecycle("${apk.name}: none of ${p.size} synthetic release log patterns")
+        }
+    }
+}
+
+/**
+ * The release log gate's rules (ANDROID-PLAN §4 "No production build ships without the check"), one pure function so that
+ * the gate and its self-test run the same code: what production's pins lack, read from `ReleaseLogPinned.kt`'s code
+ * (comments removed: a commented-out line pins nothing) and the packaged production TrustedRoot. Empty: pinned.
+ */
+object ReleaseLogGate {
+    /** Production's Rekor v1 log, as the packaged root must list it. */
+    const val PRODUCTION_LOG = "https://rekor.sigstore.dev"
+
+    /** Where production's TrustedRoot is packaged, from the repository's root: a file of vettid.org `vault/release-log/production/`. */
+    const val PRODUCTION_ROOT = "core/attestation/src/main/resources/release-log/production/trusted_root.json"
+
+    fun missing(pinnedSource: String, productionRoot: ByteArray?): List<String> {
+        val code = pinnedSource.replace(Regex("""/\*[\s\S]*?\*/"""), "").replace(Regex("""//[^\n]*"""), "")
+        val out = mutableListOf<String>()
+        fun one(name: String, pattern: String): String? {
+            val m = Regex(pattern).findAll(code).toList()
+            if (m.size != 1) out += "ReleaseLogPinned.$name is not declared exactly once"
+            return m.singleOrNull()?.groupValues?.get(1)
+        }
+        // Pinned is a `ReleaseLogPins(…)` value written out, nothing else (not another channel's, not a lazy or a choice).
+        val pins = one("PRODUCTION", """\bval PRODUCTION: ReleaseLogPins\?? =\s*(\S+)""")
+        if (pins != null && !pins.startsWith("ReleaseLogPins(")) {
+            out += "ReleaseLogPinned.PRODUCTION is not set (production's TrustedRoot from vettid.org " +
+                "vault/release-log/production/, with its host and cutover serial, as a ReleaseLogPins(…) value)"
+        }
+        val serial = one("PRODUCTION_FROM_SERIAL", """\bconst val PRODUCTION_FROM_SERIAL: Long = (\d+)L?\b""")
+        if (serial != null && serial != "1") out += "ReleaseLogPinned.PRODUCTION_FROM_SERIAL is $serial, not 1"
+        if (one("PRODUCTION_PINNED", """\bconst val PRODUCTION_PINNED: Boolean = (true|false)\b""") == "false") {
+            out += "PRODUCTION_PINNED is false"
+        }
+        if (productionRoot == null) {
+            out += "production's TrustedRoot is not packaged ($PRODUCTION_ROOT)"
+        } else {
+            val logs = runCatching {
+                @Suppress("UNCHECKED_CAST")
+                val root = groovy.json.JsonSlurper().parse(productionRoot) as Map<String, Any?>
+                (root["tlogs"] as List<Map<String, Any?>>).map { it["baseUrl"] }
+            }.getOrNull()
+            if (logs == null || PRODUCTION_LOG !in logs) {
+                out += "the packaged production TrustedRoot does not list $PRODUCTION_LOG (another channel's root, or no root)"
+            }
+        }
+        return out
+    }
+}
+
+/**
+ * Fails while production does not carry its release log pins ([ReleaseLogGate]: `ReleaseLogPinned.PRODUCTION`, serial 1,
+ * `PRODUCTION_PINNED`, and production's TrustedRoot packaged, listing production's log), naming what is missing. Every
+ * production release build (`fullRelease`, `fossRelease`: their `pre…Build`, so assemble, bundle and their unit tests)
+ * depends on it, so a local or F-Droid build of an unpinned production fails on its own; only CI drops the dependency, with
+ * `-PvettidAllowUnpinnedProduction=true` (never in gradle.properties, the README or the F-Droid recipe). CI also runs this
+ * task alone and requires that it fails with this message until production is pinned (README "Release log pins"). Its
+ * self-test (`checkReleaseLogGateSelfTest`) runs first.
+ */
+abstract class ReleaseLogPinnedCheck : DefaultTask() {
+    @get:InputFile
+    abstract val source: RegularFileProperty
+
+    @get:InputFile
+    @get:Optional
+    abstract val productionRoot: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val root = productionRoot.orNull?.asFile?.takeIf { it.isFile }?.readBytes()
+        val missing = ReleaseLogGate.missing(source.get().asFile.readText(), root)
+        check(missing.isEmpty()) {
+            "production is not pinned for the release log check: ${missing.joinToString(" and ")}. No production build may ship."
+        }
+        logger.lifecycle("production carries its release log pins")
+    }
+}
+
+/**
+ * The gate's self-test: [ReleaseLogGate] passes a pinned fixture (the flag, the pins, serial 1 and Sigstore's public
+ * TrustedRoot; its serial also as `1L`, and the pins non-null) and refuses, each with its own reason, an unpinned file (a copy of
+ * today's), another channel's pins, a cutover serial other than 1, another channel's root (vettid.org's staging root), no root,
+ * a root that is not JSON, a second PRODUCTION declaration, a flag set without the pins, and a flag set only in a comment.
+ * Fixtures: `tools/release-log/fixtures/`.
+ */
+abstract class ReleaseLogGateSelfTest : DefaultTask() {
+    @get:InputDirectory
+    abstract val fixtures: DirectoryProperty
+
+    @TaskAction
+    fun check() {
+        val dir = fixtures.get().asFile
+        val pinned = File(dir, "ReleaseLogPinned.pinned.kt.txt").readText()
+        // Fixtures, never the repository's own file: pinning production must not change what the self-test sees.
+        val unpinned = File(dir, "ReleaseLogPinned.unpinned.kt.txt").readText()
+        val production = File(dir, "production-trusted_root.json").readBytes()
+        val staging = File(dir, "staging-trusted_root.json").readBytes()
+        check(ReleaseLogGate.missing(pinned, production).isEmpty()) { "self-test: the pinned fixture fails: ${ReleaseLogGate.missing(pinned, production)}" }
+        fun refused(case: String, src: String, root: ByteArray?, reason: String) {
+            val m = ReleaseLogGate.missing(src, root)
+            check(m.any { it.contains(reason) }) { "self-test: $case is not refused for \"$reason\": $m" }
+        }
+        val serialL = pinned.replace("PRODUCTION_FROM_SERIAL: Long = 1", "PRODUCTION_FROM_SERIAL: Long = 1L")
+        check(ReleaseLogGate.missing(serialL, production).isEmpty()) { "self-test: a serial written 1L fails" }
+        val nonNull = pinned.replace("val PRODUCTION: ReleaseLogPins? =", "val PRODUCTION: ReleaseLogPins =")
+        check(ReleaseLogGate.missing(nonNull, production).isEmpty()) { "self-test: a non-null PRODUCTION fails" }
+        refused("the unpinned file", unpinned, null, "ReleaseLogPinned.PRODUCTION is not set")
+        refused("the unpinned file", unpinned, null, "PRODUCTION_PINNED is false")
+        refused("another channel's pins", pinned.replace(Regex("""(val PRODUCTION: ReleaseLogPins\? =) .*"""), "$1 STAGING"), production, "PRODUCTION is not set")
+        refused("a cutover serial of 2", pinned.replace("PRODUCTION_FROM_SERIAL: Long = 1", "PRODUCTION_FROM_SERIAL: Long = 2"), production, "not 1")
+        refused("the staging root", pinned, staging, "does not list ${ReleaseLogGate.PRODUCTION_LOG}")
+        refused("no root", pinned, null, "is not packaged")
+        refused("a root that is not JSON", pinned, "{".toByteArray(), "does not list")
+        refused(
+            "a second PRODUCTION declaration (a decoy string)",
+            pinned.replace("object ReleaseLogPinned {", "object ReleaseLogPinned {\n    private const val DECOY = \"val PRODUCTION: ReleaseLogPins? = null\""),
+            production,
+            "PRODUCTION is not declared exactly once",
+        )
+        refused("the flag without the pins", unpinned.replace("PRODUCTION_PINNED: Boolean = false", "PRODUCTION_PINNED: Boolean = true"), production, "PRODUCTION is not set")
+        refused(
+            "the flag set in a comment",
+            pinned.replace("const val PRODUCTION_PINNED: Boolean = true", "// const val PRODUCTION_PINNED: Boolean = true\n    const val PRODUCTION_PINNED: Boolean = false"),
+            production,
+            "PRODUCTION_PINNED is false",
+        )
+        logger.lifecycle("the release log gate passes its pinned fixtures and refuses the unpinned ones")
     }
 }
 
@@ -997,6 +1206,55 @@ val devOnly = listOf("127.0.0.1", "relay.vettid.test", "vettid.start", "vettid.s
 
 fun String.cap() = replaceFirstChar { it.uppercase() }
 
+/**
+ * The one exception to the release log gate (ANDROID-PLAN 0.1.152 §4 "The one exception"): the pull request and branch
+ * CI job, which tests unsigned APKs and publishes nothing, may build the production release variants without
+ * `:app:checkReleaseLogPinned`, by passing `-PvettidAllowUnpinnedProduction=true` on its own command line. Honored only
+ * when that value is among this invocation's command-line project properties, neither the
+ * `ORG_GRADLE_PROJECT_vettidAllowUnpinnedProduction` environment variable nor the
+ * `org.gradle.project.vettidAllowUnpinnedProduction` system property is set, and the job is CI's `android` job
+ * (`GITHUB_ACTIONS` true, `GITHUB_JOB` android: a guard against accidents, not a control). The property seen any other
+ * way (a `gradle.properties` file, the environment, another machine or job) fails the build. Removed, with CI's skip,
+ * by the change that pins production.
+ */
+val allowUnpinnedProduction: Boolean = run {
+    val name = "vettidAllowUnpinnedProduction"
+    val seen = providers.gradleProperty(name).isPresent
+    val onCommandLine = gradle.startParameter.projectProperties[name] == "true"
+    val inherited = System.getenv("ORG_GRADLE_PROJECT_$name") != null || System.getProperty("org.gradle.project.$name") != null
+    // A gradle.properties that also sets it (Gradle's user home, the build's root, this project): the command line would
+    // win over it, so it is looked for, not inferred from the value.
+    val inFile = listOf(File(gradle.gradleUserHomeDir, "gradle.properties"), rootDir.resolve("gradle.properties"), projectDir.resolve("gradle.properties"))
+        .filter { it.isFile }
+        .any { f -> Properties().apply { f.inputStream().use { load(it) } }.containsKey(name) }
+    val ciJob = System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_JOB") == "android"
+    val honored = onCommandLine && !inherited && !inFile && ciJob
+    if (seen && !honored) {
+        throw GradleException(
+            "-P$name is honored only on the command line of CI's android job (ANDROID-PLAN §4 \"The one exception\"): " +
+                "not from gradle.properties, the environment or a system property, and not elsewhere",
+        )
+    }
+    honored
+}
+
+val releaseLogSynthetic = rootProject.layout.projectDirectory.dir("core/attestation/src/test/resources/release-log/synthetic")
+
+val releaseLogPinnedSource = rootProject.layout.projectDirectory.file(
+    "core/attestation/src/main/kotlin/com/vettid/core/attestation/releaselog/ReleaseLogPinned.kt",
+)
+
+val releaseLogGateSelfTest = tasks.register<ReleaseLogGateSelfTest>("checkReleaseLogGateSelfTest") {
+    fixtures.set(rootProject.layout.projectDirectory.dir("tools/release-log/fixtures"))
+}
+
+tasks.register<ReleaseLogPinnedCheck>("checkReleaseLogPinned") {
+    dependsOn(releaseLogGateSelfTest)
+    source.set(releaseLogPinnedSource)
+    val root = rootProject.layout.projectDirectory.file(ReleaseLogGate.PRODUCTION_ROOT)
+    if (root.asFile.isFile) productionRoot.set(root)
+}
+
 androidComponents {
     // The `foss` distribution is built for release only (F-Droid); every other build type is `full`, as before
     // the distributions existed: no variant is built or tested twice.
@@ -1077,11 +1335,25 @@ androidComponents {
                 acknowledged.set(providers.gradleProperty("vettidCallsTestChecked").orNull == "true")
             }
         }
+        // Every production release build waits for the release log gate (above); CI alone builds one unpinned.
+        if (v.buildType == "release" && !allowUnpinnedProduction) {
+            val pre = "pre${v.name.cap()}Build"
+            tasks.matching { it.name == pre }.configureEach { dependsOn("checkReleaseLogPinned") }
+        }
+        if (v.buildType == "release" || v.buildType == "staging") {
+            tasks.register<ReleaseLogSyntheticCheck>("check${name}ReleaseLogSynthetic") {
+                apkDir.set(v.artifacts.get(SingleArtifact.APK))
+                synthetic.set(releaseLogSynthetic)
+            }
+        }
         when (v.buildType) {
             "release" -> {
                 tasks.register<ReleaseAbiCheck>("check${name}Abi") { apkDir.set(v.artifacts.get(SingleArtifact.APK)) }
                 val contents = tasks.register<ApkContentCheck>(if (foss) "checkFossReleaseApkContents" else "checkReleaseApk") {
-                    dependsOn("check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}Wallet", "check${name}Abi")
+                    dependsOn(
+                        "check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}Wallet", "check${name}Abi",
+                        "check${name}ReleaseLogSynthetic",
+                    )
                     apkDir.set(v.artifacts.get(SingleArtifact.APK))
                     // Each environment has its own Firebase project (PUSH-GATEWAY §10.4): never the other one's app.
                     forbidden.set(
@@ -1100,7 +1372,10 @@ androidComponents {
                 }
             }
             "staging" -> tasks.register<ApkContentCheck>("checkStagingApk") {
-                dependsOn("check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}CallsTest", "check${name}Wallet")
+                dependsOn(
+                    "check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}CallsTest", "check${name}Wallet",
+                    "check${name}ReleaseLogSynthetic",
+                )
                 apkDir.set(v.artifacts.get(SingleArtifact.APK))
                 forbidden.set(productionPins + devOnly + listOfNotNull(fcmOptions("release")?.get("ApplicationId")))
                 required.set(stagingPins)

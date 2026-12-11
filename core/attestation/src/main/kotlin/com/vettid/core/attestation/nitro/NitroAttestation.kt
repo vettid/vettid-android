@@ -102,7 +102,7 @@ class NitroVerifier(private val roots: List<X509Certificate> = listOf(NitroRoot.
             false
         }
         // The only Signature this verifier throws, and only after the chain passed: EnclaveVerifier.verify reads it as
-        // "the chain passed, the signature failed" (ANDROID-PLAN 0.1.124, lines 2 and 3).
+        // "the chain passed, the signature failed" (ANDROID-PLAN 0.1.124, lines 3 and 4 from 0.1.151).
         if (!ok) throw AttestationException.Signature("attestation")
         return d
     }

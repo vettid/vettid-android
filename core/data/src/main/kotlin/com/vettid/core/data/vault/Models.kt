@@ -417,6 +417,16 @@ enum class FailureKind {
     MANIFEST_UNAVAILABLE,
 
     /**
+     * (VAULT-MESSAGING §11.10.1 "The release log check") The manifest's release log entry names a log or key the pinned
+     * root does not accept, or a `dsse` entry of an `apiVersion` this build does not accept: this build cannot check the
+     * release list and a newer one can. Nothing was sent.
+     */
+    RELEASE_LOG_UPDATE_APP,
+
+    /** (§11.10.1) Every other failure of the release log check: the release list could not be checked against the public log. */
+    RELEASE_LOG_FAILED,
+
+    /**
      * The vault runs a release that is not in the manifest this app trusts (VAULT-MESSAGING §11.10.1: "absent from
      * the manifest is unknown: apps refuse to send it a PIN"): a stale or blocked manifest fetch, or a canary
      * release whose manifest this app does not have. Every try loads the manifest again.

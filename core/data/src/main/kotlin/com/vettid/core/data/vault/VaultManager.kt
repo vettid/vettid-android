@@ -1012,7 +1012,7 @@ class VaultManager(
      */
     val canary = CanaryManifestStore(
         KeystoreFileStore(File(app.noBackupFilesDir, CANARY_FILE), "canary-manifest"),
-        verifier = { ManifestVerifier(env.trust(http).manifestKeys) },
+        verifier = { env.trust(http).let { ManifestVerifier(it.manifestKeys, it.releaseLog) } },
         seen = { session?.device?.altState?.manifestSerial ?: 0 },
         published = { fetchPublishedManifest() },
     )

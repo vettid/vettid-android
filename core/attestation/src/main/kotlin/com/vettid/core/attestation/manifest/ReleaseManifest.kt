@@ -3,12 +3,17 @@ package com.vettid.core.attestation.manifest
 import com.vettid.core.attestation.AttestationException
 import com.vettid.core.attestation.nitro.Measurements
 import com.vettid.core.attestation.nitro.NitroVerifier
+import com.vettid.core.attestation.releaselog.LoggedEntry
+import com.vettid.core.attestation.releaselog.ReleaseLogCheck
+import com.vettid.core.attestation.releaselog.ReleaseLogPins
+import com.vettid.core.attestation.releaselog.ReleaseLogReason
 import com.vettid.core.crypto.Base64s
 import com.vettid.core.crypto.Bytes
 import com.vettid.core.crypto.CryptoException
 import com.vettid.core.crypto.altchan.Descriptor
 import com.vettid.core.crypto.envelope.Timestamps
 import com.vettid.core.crypto.json.JsonObject
+import com.vettid.core.crypto.json.JsonValue
 import com.vettid.core.crypto.json.StrictJson
 import com.vettid.core.crypto.json.asObject
 import java.net.URI
@@ -66,9 +71,17 @@ class ReleaseManifest private constructor(
      * line 1); null for a manifest parsed without its signature.
      */
     val keyId: String? = null,
+    /**
+     * This manifest's entry in the release transparency log, as the release log check verified it (ANDROID-PLAN 0.1.151:
+     * shown under the attestation's line 2); null for a manifest no log check ran on (a build with no pinned log).
+     */
+    val loggedEntry: LoggedEntry? = null,
 ) {
     /** This manifest, as verified under the pinned key [id]. */
-    internal fun signedBy(id: String) = ReleaseManifest(serial, issuedAt, releases, raw, id)
+    internal fun signedBy(id: String) = ReleaseManifest(serial, issuedAt, releases, raw, id, loggedEntry)
+
+    /** This manifest, with its verified release log [entry]. */
+    internal fun loggedAs(entry: LoggedEntry) = ReleaseManifest(serial, issuedAt, releases, raw, keyId, entry)
 
     /** The exact signed bytes. */
     fun bytes(): ByteArray = raw.copyOf()
@@ -157,8 +170,16 @@ class ReleaseManifest private constructor(
     }
 }
 
-/** The served document `{manifest: b64, sig: b64 r||s, key_id: 16 hex}` (§11.10.1). */
-class ServedManifest private constructor(private val manifest: ByteArray, private val sig: ByteArray, val keyId: String) {
+/**
+ * The served document `{manifest: b64, sig: b64 r||s, key_id: 16 hex}` (§11.10.1), with its `tlog` (0.99.0: the base64
+ * Sigstore bundle of the manifest's release log entry) as served, absent or not, for the release log check.
+ */
+class ServedManifest private constructor(
+    private val manifest: ByteArray,
+    private val sig: ByteArray,
+    val keyId: String,
+    internal val tlog: JsonValue?,
+) {
     fun manifestBytes(): ByteArray = manifest.copyOf()
 
     fun sig(): ByteArray = sig.copyOf()
@@ -172,7 +193,7 @@ class ServedManifest private constructor(private val manifest: ByteArray, privat
                 if (m.isEmpty() || m.size > ReleaseManifest.MAX_BYTES) throw AttestationException.Format("served manifest")
                 val keyId = o.string("key_id")
                 if (!Bytes.isLowerHex(keyId, 16)) throw AttestationException.Format("served manifest key_id")
-                return ServedManifest(m, o.base64("sig", 64), keyId)
+                return ServedManifest(m, o.base64("sig", 64), keyId, o["tlog"])
             } catch (_: CryptoException) {
                 throw AttestationException.Format("served manifest")
             }
@@ -183,6 +204,9 @@ class ServedManifest private constructor(private val manifest: ByteArray, privat
 /** A pinned manifest public key (ECDSA P-256), given as its SubjectPublicKeyInfo DER. */
 class ManifestKey(spki: ByteArray) {
     private val spki = spki.copyOf()
+
+    /** The key's SubjectPublicKeyInfo DER. */
+    fun spki(): ByteArray = spki.copyOf()
 
     /** hex(SHA-256(SPKI DER)[0:8]). */
     val keyId: String = Bytes.hex(Bytes.sha256(spki).copyOf(8))
@@ -198,10 +222,42 @@ class ManifestKey(spki: ByteArray) {
     }
 }
 
-/** Verifies served manifests against the pinned keys (§11.10.1). */
-class ManifestVerifier(private val pinned: List<ManifestKey>) {
-    /** Checks the signature under the pinned key `key_id` selects, then parses the manifest strictly. */
-    fun verify(s: ServedManifest): ReleaseManifest {
+/**
+ * Verifies served manifests against the pinned keys (§11.10.1) and, with [releaseLog], the release log check (0.99.0,
+ * ANDROID-PLAN 0.1.151). [releaseLog] has no default, so that every caller states whether its build pins a log; null
+ * only where no log is pinned (today every build: the production root and staging's cutover serial are not set yet,
+ * and the dev stack never has one).
+ */
+class ManifestVerifier(private val pinned: List<ManifestKey>, private val releaseLog: ReleaseLogPins?) {
+    private val logCheck = releaseLog?.let { ReleaseLogCheck(it, pinned) }
+
+    /** Whether this verifier runs the release log check. */
+    val checksLog: Boolean get() = logCheck != null
+
+    /**
+     * Checks the signature under the pinned key `key_id` selects, parses the manifest strictly, then runs the release
+     * log check: the manifest returned is trusted.
+     */
+    fun verify(s: ServedManifest): ReleaseManifest = logged(verifySignature(s), s)
+
+    /**
+     * The release log check of [m], already verified from [s] by [verifySignature] (and its serial rule applied by the
+     * caller): [m] with its verified entry, or [m] as it is when no log is pinned. Throws
+     * [AttestationException.ReleaseLog] when the check refuses it.
+     */
+    fun logged(m: ReleaseManifest, s: ServedManifest): ReleaseManifest {
+        val check = logCheck ?: return m
+        if (m.keyId == null || !Bytes.constantTimeEquals(m.keyId.toByteArray(), s.keyId.toByteArray())) {
+            throw AttestationException.ReleaseLog(ReleaseLogReason.MANIFEST_MISMATCH)
+        }
+        return m.loggedAs(check.check(s, m))
+    }
+
+    /**
+     * The signature and format alone (line 1), with no release log check: NOT yet trusted. Only for a caller that applies
+     * the serial rule between the two, and then passes the result to [logged] before using it.
+     */
+    fun verifySignature(s: ServedManifest): ReleaseManifest {
         val key = pinned.firstOrNull { Bytes.constantTimeEquals(it.keyId.toByteArray(), s.keyId.toByteArray()) }
             ?: throw AttestationException.ManifestKey()
         val m = s.manifestBytes()

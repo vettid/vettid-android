@@ -1,0 +1,51 @@
+{
+  "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+  "tlogs": [
+    {
+      "baseUrl": "https://rekor.vectors.test",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENUS3+4BwbcPpSroneJVoDIoD36VMUDY6F93bX3f6ZiJTJmzFvm7RS7+0ZcONY3+sm2ChgA8cFVu9m1X80BAnpQ==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2025-01-01T00:00:00Z"
+        }
+      },
+      "logId": {
+        "keyId": "RCnYfhSkiKQQ4Wp7GR0pOLj3OrbHZmRXGecuZ2GSdTA="
+      }
+    },
+    {
+      "baseUrl": "https://rekor.other.test",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEPlx9cGwW8I9cRMKJFFKLxaukCZkz0MlJjJHtijIYpj0jz8p1eI7K4QBcuVqkLIg35utAKzoHmLppgNpyBmvH/A==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2025-01-01T00:00:00Z"
+        }
+      },
+      "logId": {
+        "keyId": "IP7r/4QOtBdRkcfKuIj4PEqBvvaLYdbeV3tg0ozcWIw="
+      }
+    },
+    {
+      "baseUrl": "https://rekor.vectors.test",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEODFG/UmIy6R0+GwlHdvS5SZDkWCNASEsoC49tdlrMtuEh0q6u/kQQzajPNJJ/WmucueGG9tas84u7oAwnfUsfQ==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2025-01-01T00:00:00Z",
+          "end": "2025-06-01T00:00:00Z"
+        }
+      },
+      "logId": {
+        "keyId": "S14OVy1gI1Yb8Cmofhy6E5+kS9UE5hr91EHw4foRF1E="
+      }
+    }
+  ],
+  "certificateAuthorities": [],
+  "ctlogs": [],
+  "timestampAuthorities": []
+}
