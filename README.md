@@ -454,19 +454,27 @@ pinned yet, so no build runs the check, and:
   (`tools/release-log/fixtures/`).
 - **Each packaged root is vettid.org's, byte for byte.** CI runs
   `tools/release-log/check-roots.sh` against vettid.org `master`: every
-  tracked file that holds a TrustedRoot (whatever its name or extension),
-  outside test sources, must be a `release-log/<channel>/trusted_root.json`
-  and a file of vettid.org `vault/release-log/<channel>/` (another channel's
-  root, one byte off, a root anywhere else, or a tracked file that is missing
-  fails; `check-roots-selftest.sh` shows each).
+  tracked file that holds a TrustedRoot (whatever its name or extension; a
+  `"tlogs"` member found in its text, UTF-8 or UTF-16, with whitespace removed
+  and `\u` escapes read), outside test source sets, must be a
+  `release-log/<channel>/trusted_root.json` and a file of vettid.org
+  `vault/release-log/<channel>/` (another channel's root, one byte off, a root
+  anywhere else, a tracked symbolic link or missing file, or a repository git
+  cannot list fails; `check-roots-selftest.sh` shows each). Archives (jar, aar,
+  zip) are not opened: the APK check below covers what an APK carries.
 - **The pinning change** also adds, as required:
   - a unit test that `ReleaseLogPinned.PRODUCTION`'s root is the packaged
     file, byte for byte (the gate checks the source and the file, not the value
     built from them);
-  - an APK check: each variant's packaged root resource, read from the built
-    APK, is compared byte for byte with its channel's approved root, tested
-    against a good APK fixture and one carrying the other channel's root (the
-    source check above does not show what an APK carries).
+  - an APK check, run on every release APK the way `checkReleaseApk` is: the
+    APK's Java resource `release-log/<channel>/trusted_root.json` for the
+    channel it is built for must be, byte for byte, that channel's file of
+    vettid.org `vault/release-log/<channel>/`, and the APK must carry no other
+    TrustedRoot (another channel's, or one anywhere else, also inside an
+    archive). It is tested with APK fixtures: one with the right root passes;
+    one with the other channel's root, one with no root and one with an extra
+    root elsewhere fail. The source check above does not show what an APK
+    carries.
 - **Every production release build depends on it** (`fullRelease` and
   `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
   release build of an unpinned production fails, here, on a release machine
