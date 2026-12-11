@@ -125,6 +125,9 @@ private fun RecordNotice(r: EnclaveRecord) {
         AttestationDetail.Notice.Failed -> stringResource(R.string.settings_attestation_failed_body)
         is AttestationDetail.Notice.Refused ->
             stringResource(R.string.settings_attestation_refused_body, stringResource(refusalText(n.why)))
+        // A refusal while line 2 reads "Not checked" (a build that does not check the release log): the title alone, never
+        // "Every check passed, but…"; the spec has no text of its own for this case, and the lines below show each state.
+        is AttestationDetail.Notice.RefusedNotAllChecked -> ""
     }
     NoticeCard(
         NoticeKind.URGENT,
@@ -229,6 +232,7 @@ private fun PcrRow(label: String, hex: String, verified: Boolean, put: (String, 
 private fun checkLabel(c: EnclaveCheck): String = stringResource(
     when (c) {
         EnclaveCheck.MANIFEST -> R.string.settings_attestation_check_manifest
+        EnclaveCheck.LOG -> R.string.settings_attestation_check_log
         EnclaveCheck.CHAIN -> R.string.settings_attestation_check_chain
         EnclaveCheck.SIGNATURE -> R.string.settings_attestation_check_signature
         EnclaveCheck.KEY -> R.string.settings_attestation_check_key
@@ -255,6 +259,18 @@ private fun ChecksSection(r: EnclaveRecord, root: String) {
                     stringResource(R.string.settings_attestation_manifest_key, r.manifestKeyId!!, r.manifestSerial!!.toInt()),
                     "attestation_manifest_key",
                 )
+            }
+            if (c == EnclaveCheck.LOG) {
+                r.logShown?.let { e ->
+                    SubLine(
+                        stringResource(R.string.settings_attestation_log_index) + "\n" + e.indexShown,
+                        "attestation_log_index",
+                    )
+                    SubLine(
+                        stringResource(R.string.settings_attestation_logged_at) + "\n" + Times.full(e.integratedTime),
+                        "attestation_logged_at",
+                    )
+                }
             }
             if (c == EnclaveCheck.CHAIN) {
                 SubLine(

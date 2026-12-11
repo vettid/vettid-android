@@ -61,6 +61,9 @@ internal fun isNoUserGuid(kind: FailureKind?, code: String?): Boolean =
 private val TRANSIENT_FAILURES = setOf(
     FailureKind.NETWORK, FailureKind.SERVICE_PAUSED, FailureKind.VAULT_UNAVAILABLE, FailureKind.NO_RESPONSE,
     FailureKind.RATE_LIMITED, FailureKind.BUSY, FailureKind.RETRY, FailureKind.CLOCK, FailureKind.MANIFEST_UNAVAILABLE,
+    // The release list not checked against the public log (VAULT-MESSAGING §11.10.1): nothing was sent, and neither message
+    // says anything of the vault or this phone's keys.
+    FailureKind.RELEASE_LOG_FAILED, FailureKind.RELEASE_LOG_UPDATE_APP,
 )
 
 /**

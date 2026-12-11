@@ -403,6 +403,9 @@ a recovery, not an update (owner decision 2026-10-11). For that:
   GitHub release asset, `vettid-<versionName>-foss.apk`). It is signed outside
   this repository, like every release, with a certificate the production vault
   release pins.
+- **Before signing, the release log gate:** `./gradlew :app:checkReleaseLogPinned`
+  must pass on the release's commit (see "Release log pins" below). While it
+  fails, the release is not signed.
 - **Sign it so that only a signature is added.** F-Droid checks the APK by
   copying the signature from VettID's APK onto its own unsigned build
   (`apksigcopier`) and verifying the result. That works only if signing added
@@ -432,6 +435,68 @@ a recovery, not an update (owner decision 2026-10-11). For that:
   signed with `apksigner`'s defaults it did not.
 - The draft F-Droid metadata is [docs/fdroid/com.vettid.app.yml](docs/fdroid/com.vettid.app.yml)
   (`Binaries`, `AllowedAPKSigningKeys`); it has not been submitted.
+
+### Release log pins
+
+The app checks each signed release manifest against the public release log
+(VAULT-MESSAGING §11.10.1, ANDROID-PLAN §4 "The release log check") with the
+values each channel pins in `ReleaseLogPinned` (`:core:attestation`): the
+channel's Rekor host, its TrustedRoot and its cutover serial. Production is not
+pinned yet, so no build runs the check, and:
+
+- `./gradlew :app:checkReleaseLogPinned` fails, naming what is missing, unless
+  all of these hold: `ReleaseLogPinned.PRODUCTION` is set,
+  `PRODUCTION_FROM_SERIAL` is 1, `PRODUCTION_PINNED` is true, and production's
+  TrustedRoot is packaged (`core/attestation/src/main/resources/release-log/production/trusted_root.json`)
+  and lists `https://rekor.sigstore.dev` (so another channel's root fails).
+  Its self-test, `:app:checkReleaseLogGateSelfTest`, runs first: the gate's
+  rules must pass a pinned fixture and refuse unpinned ones
+  (`tools/release-log/fixtures/`).
+- **Each packaged root is vettid.org's, byte for byte.** CI runs
+  `tools/release-log/check-roots.sh` against vettid.org `master`: every
+  tracked `release-log/<channel>/trusted_root.json`, whatever it holds, and
+  every other tracked file that holds a TrustedRoot (whatever its name or
+  extension; a `"tlogs"` member found in its text, UTF-8 or UTF-16, with `\u`
+  escapes, HTML character references and backslashes before a quote read, so
+  also in a Kotlin or Java string or an XML resource), outside test source sets
+  and the check's own fixtures (`tools/release-log/fixtures/`), must be a
+  `release-log/<channel>/trusted_root.json` and a file of vettid.org
+  `vault/release-log/<channel>/` (another channel's root, one byte off, a
+  damaged root, a root anywhere else, a tracked symbolic link or missing file,
+  or a repository git cannot list fails; `check-roots-selftest.sh` shows each).
+  Archives (jar, aar, zip, gzip) are not opened: the APK check below covers
+  what an APK carries.
+- **The pinning change** also adds, as required:
+  - a unit test that `ReleaseLogPinned.PRODUCTION`'s root is the packaged
+    file, byte for byte (the gate checks the source and the file, not the value
+    built from them);
+  - an APK check, run on every release APK the way `checkReleaseApk` is: the
+    APK's Java resource `release-log/<channel>/trusted_root.json` for the
+    channel it is built for must be, byte for byte, that channel's file of
+    vettid.org `vault/release-log/<channel>/`, and the APK must carry no other
+    TrustedRoot (another channel's, or one anywhere else, also inside an
+    archive). It is tested with APK fixtures: one with the right root passes;
+    one with the other channel's root, one with no root and one with an extra
+    root elsewhere fail. The source check above does not show what an APK
+    carries.
+- **Every production release build depends on it** (`fullRelease` and
+  `fossRelease`: `:app:assembleRelease`, their bundles and unit tests), so a
+  release build of an unpinned production fails, here, on a release machine
+  and on F-Droid's build server alike.
+- Run it again before signing (the `full` release for Google Play and VettID's
+  own APK, and the `foss` APK that F-Droid publishes, which VettID signs: see
+  the F-Droid steps above). While it fails, no production build is signed or
+  shipped.
+- CI builds the release variants without it and runs it alone, requiring that
+  it fails with that message; once production is pinned, the same change
+  makes CI require it to pass.
+- `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` fail an APK
+  that carries any of the check's TEST-ONLY values (the synthetic TrustedRoot
+  and public keys of `core/attestation/src/test/resources/release-log/synthetic`,
+  in raw, base64, base64url and hex forms, and as PEM text).
+- `-PvettidAllowUnpinnedProduction=true` is for CI's own command line only: the
+  build fails if a `gradle.properties` (the Gradle user home's, the
+  project's or the app's), the environment or a system property also sets it.
 
 The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at

@@ -36,11 +36,11 @@ class ManifestKeysTest {
     @Test
     fun servedStagingManifestVerifiesUnderStagingPinOnly() {
         val doc = javaClass.getResourceAsStream("/manifest/staging-pcr-manifest-serial1.json")!!.use { it.readBytes() }
-        val m = ManifestVerifier(ManifestKeys.STAGING).verify(doc)
+        val m = ManifestVerifier(ManifestKeys.STAGING, null).verify(doc)
         assertEquals(1L, m.serial)
         val r1 = m.byNumber(1)!!
         assertEquals(ReleaseStatus.ACTIVE, r1.status)
         assertEquals(r1, m.byPcr0("cbaf7412603d1b54dad85c2a7769396c153d20c6f4a1c0f5a13341653352edee48ecbdc31615a058f50e2685b61bf8e5"))
-        assertThrows(AttestationException.ManifestKey::class.java) { ManifestVerifier(ManifestKeys.PRODUCTION).verify(doc) }
+        assertThrows(AttestationException.ManifestKey::class.java) { ManifestVerifier(ManifestKeys.PRODUCTION, null).verify(doc) }
     }
 }

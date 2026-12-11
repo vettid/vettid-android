@@ -47,3 +47,6 @@ staging-signing.properties
 
 # Written by --write-locks; no settings configuration is locked (app/build.gradle.kts "Dependency locking").
 /settings-gradle.lockfile
+
+# The release log check's TEST-ONLY public keys (vettid.org testdata/release-log): public, never signing material.
+!core/attestation/src/test/resources/release-log/synthetic/keys/*.pub.pem

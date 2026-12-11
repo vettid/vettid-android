@@ -21,6 +21,9 @@
     <string name="data_failure_attestation">This phone could not be verified. VettID needs a phone with hardware key attestation and a locked, verified boot.</string>
     <string name="data_failure_rollback">The vault is served by an older software release than this phone last used. VettID did not send your PIN.</string>
     <string name="data_failure_manifest">The vault software list could not be verified. Try again later.</string>
+    <!-- Owner-approved with ANDROID-PLAN 0.1.151 §4 "The release log check" (GC #23203; as the iPhone app): the next two. -->
+    <string name="release_log_update_app">Update the app to continue. This version can\'t check VettID\'s latest release list.</string>
+    <string name="release_log_failed">VettID\'s release list could not be checked against the public log. Try again.</string>
     <string name="data_failure_manifest_unavailable">The list of vault releases could not be loaded, so your vault\'s software could not be checked. Nothing was sent to your vault. Check your connection and try again.</string>
     <string name="data_failure_release_unknown">Your vault runs a release that is not in this app\'s list of vault releases, so VettID did not ask for your PIN and sent nothing. The app loads the list again each time you try. Try again; if this keeps happening, update VettID.</string>
     <string name="data_failure_enclave">Your vault\'s software could not be verified. Nothing was sent to it: not your PIN, nor anything else. Try again; if this keeps happening, do not enter your PIN anywhere else and contact VettID support.</string>

@@ -50,9 +50,11 @@ sealed class UnlockDecision {
  * trusted PCRs, there is no bundled fallback, the serial never goes back, and
  * the release the vault last unlocked into replaces the trusted set.
  *
- * Fetching is the caller's (A2 `:core:altchan`): it passes the served bytes
- * from `https://vettid.org/.well-known/vettid/pcr-manifest.json` to [accept]
- * before each enroll and unlock.
+ * No production code calls this class: `AltChannelFlow` (`:core:altchan`)
+ * fetches, verifies and applies the serial rule itself, with
+ * [ManifestVerifier] in the same order as [accept]. The class and its tests
+ * are older than the release log check, which [accept] follows only so that
+ * the two orders cannot drift apart; removing it is its own change.
  */
 class ReleaseManifestManager(
     private val verifier: ManifestVerifier,
@@ -65,8 +67,9 @@ class ReleaseManifestManager(
      */
     @Synchronized
     fun accept(served: ByteArray, now: Instant): ReleaseManifest {
-        val m = verifier.verify(served)
-        m.checkSerial(store.highestSerial)
+        val doc = ServedManifest.parse(served)
+        // The signature and format, the serial rule, then the release log check, before the serial is stored (0.99.0).
+        val m = verifier.verifySignature(doc).also { it.checkSerial(store.highestSerial) }.let { verifier.logged(it, doc) }
         store.highestSerial = m.serial
         store.servedManifest = served.copyOf()
         store.lastFetchAt = now

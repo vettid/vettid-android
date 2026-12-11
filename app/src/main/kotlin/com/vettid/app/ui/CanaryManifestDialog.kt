@@ -7,6 +7,8 @@ import androidx.compose.ui.res.stringResource
 import com.vettid.app.R
 import com.vettid.core.data.vault.CanaryManifestRepository
 import com.vettid.core.data.vault.CanaryManifestView
+import com.vettid.core.data.vault.FailureKind
+import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
 
 /** The canary manifest dialog for [prompt] (stateless). */
@@ -49,5 +51,7 @@ private fun refusedText(code: String?): Int = when (code) {
     CanaryManifestRepository.CODE_OLDER -> R.string.canary_refused_older
     CanaryManifestRepository.CODE_PUBLISHED -> R.string.canary_refused_published
     CanaryManifestRepository.CODE_FORMAT, CanaryManifestRepository.CODE_TOO_LARGE -> R.string.canary_refused_format
+    CanaryManifestRepository.CODE_RELEASE_LOG -> FailureKind.RELEASE_LOG_FAILED.messageRes()
+    CanaryManifestRepository.CODE_RELEASE_LOG_UPDATE_APP -> FailureKind.RELEASE_LOG_UPDATE_APP.messageRes()
     else -> R.string.canary_refused_other
 }

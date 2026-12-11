@@ -3917,14 +3917,14 @@ class VaultDeviceTest {
     @Test
     fun aTransferBundlesTimeScaleIsCheckedBeforeAnythingIsSent() = runBlocking<Unit> {
         val v = FakeVault()
-        val prod = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = com.vettid.core.altchan.AltTrust(emptyList(), emptyList())), DeviceSecrets.generate())
+        val prod = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), releaseLog = null)), DeviceSecrets.generate())
         val e = assertThrows(com.vettid.core.altchan.AltRefusedException::class.java) {
             runBlocking { prod.startTransfer(transferLink(v, Ulid.new(), timeScale = 24), RecordingAttester()) { error("asked") } }
         }
         assertEquals(com.vettid.core.altchan.AltRefusedException.Reason.TIME_SCALE, e.reason)
         assertNull(deposits.poll(200, TimeUnit.MILLISECONDS))
         assertTrue(!prod.hasVault)
-        val staging = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), com.vettid.core.altchan.AltTrust.STAGING_SCALES)
+        val staging = com.vettid.core.altchan.AltTrust(emptyList(), emptyList(), com.vettid.core.altchan.AltTrust.STAGING_SCALES, releaseLog = null)
         val d = VaultDevice.create(config(InMemoryDeviceStateStore(), trust = staging), DeviceSecrets.generate())
         var seen: Long? = null
         d.startTransfer(transferLink(v, Ulid.new(), timeScale = 24), RecordingAttester()) { t ->
@@ -4262,7 +4262,7 @@ class VaultDeviceTest {
             }
             val key = com.vettid.core.attestation.manifest.ManifestKey(pair.public.encoded)
             val served = JsonBuilder().string("manifest", Base64s.encodeStd(doc)).base64("sig", raw).string("key_id", key.keyId).bytes()
-            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key)).verify(served)
+            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key), null).verify(served)
             val enclave = com.vettid.core.attestation.VerifiedEnclave(
                 com.vettid.core.crypto.altchan.Descriptor.parse(
                     com.vettid.core.crypto.altchan.Descriptor.marshal("inst-a", etk.publicKey, pcr0, Instant.now().plusSeconds(3600)),
@@ -4357,7 +4357,7 @@ class VaultDeviceTest {
             }
             val key = com.vettid.core.attestation.manifest.ManifestKey(pair.public.encoded)
             val served = JsonBuilder().string("manifest", Base64s.encodeStd(doc)).base64("sig", raw).string("key_id", key.keyId).bytes()
-            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key)).verify(served)
+            val manifest = com.vettid.core.attestation.manifest.ManifestVerifier(listOf(key), null).verify(served)
             val enclave = com.vettid.core.attestation.VerifiedEnclave(
                 com.vettid.core.crypto.altchan.Descriptor.parse(
                     com.vettid.core.crypto.altchan.Descriptor.marshal("inst-a", etk.publicKey, pcr0, Instant.now().plusSeconds(3600)),

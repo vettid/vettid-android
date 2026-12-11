@@ -473,9 +473,9 @@ fun NoticeCard(
                     // A notice that is one sentence has no title.
                     if (title.isNotEmpty()) {
                         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(Spacing.xs))
+                        if (body.isNotEmpty()) Spacer(Modifier.height(Spacing.xs))
                     }
-                    Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    if (body.isNotEmpty()) Text(body, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 if (actions != null) {
                     Spacer(Modifier.height(Spacing.s))

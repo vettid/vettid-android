@@ -374,9 +374,12 @@ object ScreenCatalog {
         appVersion = "1.0.0 (100)", releaseTagPrefix = "release/staging/",
     )
     private val attestationRecord = com.vettid.core.attestation.EnclaveRecord(
-        Instant.now().minusSeconds(300), com.vettid.core.attestation.EnclaveRecord.results(9, failed = false), "4353463f85c4012f", 31,
+        Instant.now().minusSeconds(300), com.vettid.core.attestation.EnclaveRecord.results(10, failed = false), "4353463f85c4012f", 31,
         "ab".repeat(48), "11".repeat(48), "22".repeat(48), Instant.now().minusSeconds(900), Instant.now().plusSeconds(80_000), 12,
         com.vettid.core.attestation.manifest.ReleaseStatus.ACTIVE, null,
+        loggedEntry = com.vettid.core.attestation.releaselog.LoggedEntry(
+            "rekor.sigstage.dev", ByteArray(32) { 0x5a }, 41_870_215, Instant.now().minusSeconds(86_400),
+        ),
     )
     private val canaryView = CanaryManifestView(2, "4353463f85c4012f", "ab".repeat(32), listOf(release(1, "deprecated"), release(2)))
 
@@ -1162,7 +1165,7 @@ object ScreenCatalog {
             AttestationContent(
                 LoadState(false, attestationInfo), {},
                 record = attestationRecord.copy(
-                    results = com.vettid.core.attestation.EnclaveRecord.results(3, failed = true), releaseNumber = null, releaseStatus = null,
+                    results = com.vettid.core.attestation.EnclaveRecord.results(4, failed = true), releaseNumber = null, releaseStatus = null,
                 ),
             )
         },

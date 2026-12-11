@@ -1,0 +1,12 @@
+{
+  "comment": "TEST-ONLY synthetic values: never in a shipped build, release or staging (see SOURCE.md)",
+  "trusted_root": "trusted_root.json",
+  "log_base_url": "https://rekor.vectors.test",
+  "from_serial": 5,
+  "manifest_keys": [
+    {
+      "key_id": "2a8002223d1aaf1f",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkUx3dgLsgs+jf+drHoQc/mjqBFFdOS12Gd4SzBJf/wqLB8R/8/dFotb+HyovbZ9ahYrIiqRE+VZgglxazG40Nw=="
+    }
+  ]
+}
