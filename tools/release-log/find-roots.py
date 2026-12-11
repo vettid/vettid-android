@@ -1,18 +1,27 @@
 r"""check-roots.sh's search: reads the NUL-separated tracked paths of the repository given as the argument on stdin and
-writes those that hold a Sigstore TrustedRoot (a "tlogs" member, found in the file's text, UTF-8 or UTF-16, with
-whitespace removed and \u escapes read, so at any depth and in JSON that does not parse) to stdout, NUL-separated. Skipped:
-test source sets (the first source-set segment after a src/: test, test<Variant>, androidTest...) and tools/release-log/.
-A tracked file that is missing, not a regular file or unreadable is an error (exit 1)."""
+writes to stdout, NUL-separated, each path that check-roots.sh must compare with vettid.org's roots:
+- every release-log/<channel>/trusted_root.json, whatever it holds (a damaged root is still compared, and fails);
+- every other file that holds a Sigstore TrustedRoot: a "tlogs" member, found in the file's text (UTF-8 or UTF-16)
+  with \u escapes, HTML character references and backslashes before a quote read, and any whitespace between the
+  name's closing quote and its colon, so at any depth, in JSON that does not parse, in a Kotlin or Java string
+  literal and in an XML resource.
+Skipped: test source sets (the first source-set segment after a src/: test, test<Variant>, androidTest...) and the
+check's own fixtures, tools/release-log/fixtures/. A tracked file that is missing, not a regular file or unreadable is
+an error (exit 1)."""
 import codecs
+import html
 import os
 import re
 import sys
 
 ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+QUOTE = re.compile(r"\\+\"")
+# The member's name, its quotes, then whitespace and the colon. Built from parts so this file does not match itself.
+MEMBER = re.compile('"' + "tlo" + 'gs"' + r"\s*:")
 
 
 def skipped(rel):
-    if rel.startswith("tools/release-log/"):
+    if rel.startswith("tools/release-log/fixtures/"):
         return True
     parts = rel.split("/")
     for i, part in enumerate(parts[:-1]):
@@ -20,6 +29,11 @@ def skipped(rel):
             s = parts[i + 1]
             return s == "test" or re.fullmatch(r"test[A-Z].*", s) is not None or s.startswith("androidTest")
     return False
+
+
+def canonical(rel):
+    parts = rel.split("/")
+    return len(parts) >= 3 and parts[-1] == "trusted_root.json" and parts[-3] == "release-log"
 
 
 def texts(data):
@@ -31,12 +45,18 @@ def texts(data):
             yield data.decode(enc, errors="replace")
 
 
+def read(t):
+    """The text with its escapes read, again until nothing changes (an escape may spell another)."""
+    for _ in range(8):
+        u = QUOTE.sub('"', ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), html.unescape(t)))
+        if u == t:
+            break
+        t = u
+    return t
+
+
 def holds_root(data):
-    for t in texts(data):
-        flat = ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), re.sub(r"\s+", "", t))
-        if '"tlogs":' in flat:
-            return True
-    return False
+    return any(MEMBER.search(read(t)) for t in texts(data))
 
 
 def main():
@@ -51,7 +71,7 @@ def main():
             sys.exit(1)
         with open(path, "rb") as f:
             data = f.read()
-        if holds_root(data):
+        if canonical(rel) or holds_root(data):
             out.write(rel.encode("utf-8", errors="surrogateescape") + b"\0")
 
 

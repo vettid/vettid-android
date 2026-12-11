@@ -1,11 +1,12 @@
 #!/bin/bash
 # check-roots.sh's self-test, over fixtures in throwaway repositories. Pass: vettid.org's staging root packaged as
 # staging's (beside a tracked file whose name has a space and a newline), none, and one in a test source set (test,
-# testFull, androidTest). Fail, each for its own reason: the same root packaged as production's (another channel's), one
-# byte off, a root outside release-log/<channel>/trusted_root.json (in a path with a space, with no extension, as .txt,
-# with a newline before its "tlogs" colon, with its key written as an escape, in UTF-16, under a nested channel, in a main
-# source set's src/test/ folder, inside another JSON object), a tracked symbolic link, a tracked file that is missing,
-# and a repository git cannot list.
+# testFull, androidTest), and a JSON file whose member is named "t logs". Fail, each for its own reason: the same root
+# packaged as production's (another channel's), one byte off, a damaged root at release-log/staging/trusted_root.json (its
+# "tlogs" member renamed), a root outside release-log/<channel>/trusted_root.json (in a path with a space, with no
+# extension, as .txt, with a newline before its "tlogs" colon, with its key written as an escape, in UTF-16, under a
+# nested channel, in a main source set's src/test/ folder, inside another JSON object, in a Kotlin string literal, in an
+# XML string resource), a tracked symbolic link, a tracked file that is missing, and a repository git cannot list.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root="$here/fixtures/staging-trusted_root.json"
@@ -13,15 +14,23 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/org/vault/release-log/staging"
 cp "$root" "$t/org/vault/release-log/staging/trusted_root.json"
-# case_repo <name> <path in the repository> [off|newline|escaped|utf16]: a repository holding the root at that path, one
-# byte off, with a newline before the "tlogs" colon, with the key's t written \u0074, or in UTF-16.
+# The member's name, quoted, written so that this file does not hold it followed by its colon.
+k='"tl''ogs"'
+# case_repo <name> <path in the repository> [off|newline|escaped|utf16|damaged|spacedname|kotlin|xml]: a repository holding
+# the root at that path, one byte off, with a newline before the "tlogs" colon, with the key's t written \u0074, in UTF-16,
+# with the member renamed "tlogz" or "t logs", as a Kotlin string literal (quotes as \"), or as an XML string resource
+# (quotes as &quot;).
 case_repo() {
     d="$t/$1"
     mkdir -p "$d/$(dirname "$2")"
     case "${3:-}" in
         off) { cat "$root"; printf ' '; } > "$d/$2" ;;
-        newline) sed 's/"tlogs":/"tlogs"\n:/' "$root" > "$d/$2" ;;
-        escaped) sed 's/"tlogs":/"\\u0074logs":/' "$root" > "$d/$2" ;;
+        newline) sed "s/$k:/$k\\n:/" "$root" > "$d/$2" ;;
+        escaped) sed "s/$k:/\"\\\\u0074logs\":/" "$root" > "$d/$2" ;;
+        damaged) sed "s/$k:/\"tlogz\":/" "$root" > "$d/$2" ;;
+        spacedname) sed "s/$k:/\"t logs\":/" "$root" > "$d/$2" ;;
+        kotlin) python3 -I -c 'import json,sys; print("const val ROOT = " + json.dumps(open(sys.argv[1]).read()))' "$root" > "$d/$2" ;;
+        xml) python3 -I -c 'import html,sys; print("<resources><string name=\"root\">" + html.escape(open(sys.argv[1]).read()) + "</string></resources>")' "$root" > "$d/$2" ;;
         utf16) iconv -f UTF-8 -t UTF-16 "$root" > "$d/$2" ;;
         *) cp "$root" "$d/$2" ;;
     esac
@@ -35,6 +44,10 @@ git -C "$t/good" add -A
 case_repo test core/attestation/src/test/resources/somewhere/root.json
 case_repo testfull app/src/testFull/resources/root.json
 case_repo androidtest app/src/androidTest/assets/root.json
+case_repo spacedname app/src/main/assets/d.json spacedname
+case_repo damaged core/attestation/src/main/resources/release-log/staging/trusted_root.json damaged
+case_repo kotlin app/src/main/kotlin/Root.kt kotlin
+case_repo xml app/src/main/res/values/root.xml xml
 case_repo wrong core/attestation/src/main/resources/release-log/production/trusted_root.json
 case_repo off core/attestation/src/main/resources/release-log/staging/trusted_root.json off
 case_repo elsewhere app/src/staging/resources/root.json
@@ -60,7 +73,7 @@ if ! bash "$here/check-roots.sh" "$t/org" "$t/good" | grep -q '^1 packaged'; the
     echo "self-test: good does not count its one root" >&2
     exit 1
 fi
-for c in none test testfull androidtest; do
+for c in none test testfull androidtest spacedname; do
     bash "$here/check-roots.sh" "$t/org" "$t/$c" >/dev/null || { echo "self-test: $c is refused" >&2; exit 1; }
 done
 # refused <name> <its own message>: the case fails, saying that.
@@ -73,6 +86,9 @@ refused() {
 }
 refused wrong "core/attestation/src/main/resources/release-log/production/trusted_root.json is not, byte for byte, a file of vettid.org vault/release-log/production/"
 refused off "core/attestation/src/main/resources/release-log/staging/trusted_root.json is not, byte for byte"
+refused damaged "core/attestation/src/main/resources/release-log/staging/trusted_root.json is not, byte for byte"
+refused kotlin "app/src/main/kotlin/Root.kt is a TrustedRoot outside"
+refused xml "app/src/main/res/values/root.xml is a TrustedRoot outside"
 refused elsewhere "app/src/staging/resources/root.json is a TrustedRoot outside"
 refused spaced "app/src/main/assets/my root.json is a TrustedRoot outside"
 refused noext "app/src/main/res/raw/trusted_root is a TrustedRoot outside"
@@ -86,4 +102,4 @@ refused link "app/src/main/assets/link.json is tracked but missing, or not a reg
 refused wrapped "app/src/main/assets/w.json is a TrustedRoot outside"
 refused gone "release-log/staging/trusted_root.json is tracked but missing"
 refused notrepo "not a git repository"
-echo "check-roots.sh passes vettid.org's root and refuses another channel's, one byte off, out of place, missing and unlisted"
+echo "check-roots.sh passes vettid.org's root and refuses another channel's, one byte off, damaged, out of place, missing and unlisted"

@@ -454,14 +454,18 @@ pinned yet, so no build runs the check, and:
   (`tools/release-log/fixtures/`).
 - **Each packaged root is vettid.org's, byte for byte.** CI runs
   `tools/release-log/check-roots.sh` against vettid.org `master`: every
-  tracked file that holds a TrustedRoot (whatever its name or extension; a
-  `"tlogs"` member found in its text, UTF-8 or UTF-16, with whitespace removed
-  and `\u` escapes read), outside test source sets, must be a
+  tracked `release-log/<channel>/trusted_root.json`, whatever it holds, and
+  every other tracked file that holds a TrustedRoot (whatever its name or
+  extension; a `"tlogs"` member found in its text, UTF-8 or UTF-16, with `\u`
+  escapes, HTML character references and backslashes before a quote read, so
+  also in a Kotlin or Java string or an XML resource), outside test source sets
+  and the check's own fixtures (`tools/release-log/fixtures/`), must be a
   `release-log/<channel>/trusted_root.json` and a file of vettid.org
-  `vault/release-log/<channel>/` (another channel's root, one byte off, a root
-  anywhere else, a tracked symbolic link or missing file, or a repository git
-  cannot list fails; `check-roots-selftest.sh` shows each). Archives (jar, aar,
-  zip) are not opened: the APK check below covers what an APK carries.
+  `vault/release-log/<channel>/` (another channel's root, one byte off, a
+  damaged root, a root anywhere else, a tracked symbolic link or missing file,
+  or a repository git cannot list fails; `check-roots-selftest.sh` shows each).
+  Archives (jar, aar, zip, gzip) are not opened: the APK check below covers
+  what an APK carries.
 - **The pinning change** also adds, as required:
   - a unit test that `ReleaseLogPinned.PRODUCTION`'s root is the packaged
     file, byte for byte (the gate checks the source and the file, not the value
