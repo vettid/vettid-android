@@ -178,6 +178,15 @@ class AltChannelReleaseLogTest {
         assertEquals(TestSupport.manifestKey.keyId, r.manifestKeyId)
     }
 
+    /** At the serial floor (the serial already seen) the serial rule holds, so it is line 2 that failed. */
+    @Test
+    fun aRefusedCanaryAtTheFloorWithNothingPublishedFailsLineTwo() {
+        statuses = List(10) { 404 }
+        val canary = Canary(served(8, tlog = false))
+        assertEquals(ReleaseLogReason.TLOG_MISSING, refused { flow(canary = canary).manifest(8, record = true) })
+        assertEquals(EnclaveCheck.LOG, records.last().failed)
+    }
+
     /** The same canary below the serial floor: the serial rule comes first, so line 1 failed, not line 2. */
     @Test
     fun aRefusedOlderCanaryWithNothingPublishedFailsLineOne() {
