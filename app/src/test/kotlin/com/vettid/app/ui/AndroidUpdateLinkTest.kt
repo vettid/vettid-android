@@ -3,6 +3,7 @@ package com.vettid.app.ui
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.test.core.app.ApplicationProvider
@@ -87,6 +88,16 @@ class AndroidUpdateLinkTest {
         installedBy("org.fdroid.fdroid")
         assertNull(AndroidUpdateLink(activity, Endpoints.STAGING).open())
         assertEquals("https://vettid.org/download/staging/", opened())
+    }
+
+    @Test
+    fun aStartTheSystemRefusesIsHandedBack() {
+        // The app that would open it needs a permission, or a work profile's policy refuses it.
+        browser()
+        val refusing = object : ContextWrapper(activity) {
+            override fun startActivity(intent: Intent?) = throw SecurityException("not allowed")
+        }
+        assertEquals("https://vettid.org/download/", AndroidUpdateLink(refusing, Endpoints.PRODUCTION).open())
     }
 
     @Test

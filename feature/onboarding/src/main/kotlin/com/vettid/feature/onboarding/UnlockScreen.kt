@@ -294,6 +294,7 @@ fun UnlockContent(
                         TextButton(onClick = actions::dismissMoveFailure) { Text(stringResource(R.string.onboarding_continue)) }
                     },
                 )
+                if (!noGuid && f.kind == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
             }
             if (state.stateRollback) {
                 NoticeCard(

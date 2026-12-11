@@ -290,6 +290,7 @@ fun ReleaseUpdateFlowContent(state: ReleaseUpdateFlowUiState, actions: ReleaseUp
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                 NoticeCard(NoticeKind.URGENT, stringResource(R.string.release_update_new_failed_why), failureText(p))
+                if (p.failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
                 UpdatePin(state, actions, p)
             }
         }

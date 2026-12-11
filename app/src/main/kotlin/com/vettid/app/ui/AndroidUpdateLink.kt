@@ -22,6 +22,9 @@ class AndroidUpdateLink(private val context: Context, private val endpoints: End
             null
         } catch (_: ActivityNotFoundException) {
             address
+        } catch (_: SecurityException) {
+            // The app that would open it needs a permission, or a policy (a work profile) refuses it: not opened.
+            address
         }
     }
 }

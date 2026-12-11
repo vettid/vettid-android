@@ -482,6 +482,7 @@ private fun RecoverPin(state: RecoverUiState, actions: RecoverActions) {
                     failureText(it.messageRes()),
                     Modifier.testTag("preflight_error"),
                 )
+                if (it == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
             }
             if (p != null) PreflightNotices(p, true, {})
             if (!blocked && p != null) {
