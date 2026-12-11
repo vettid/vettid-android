@@ -51,6 +51,7 @@ import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.data.vault.vaultCode
 import com.vettid.core.ui.components.FormScaffold
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.RookLogo
@@ -161,6 +162,10 @@ private fun ErrorText(state: OnboardingUiState, override: FailureKind? = null, o
     }
     Spacer(Modifier.height(Spacing.l))
     NoticeCard(NoticeKind.URGENT, stringResource(R.string.onboarding_progress_failed), text, Modifier.testTag("error"))
+    if (kind == FailureKind.RELEASE_LOG_UPDATE_APP) {
+        Spacer(Modifier.height(Spacing.s))
+        GetTheUpdate()
+    }
 }
 
 @Composable

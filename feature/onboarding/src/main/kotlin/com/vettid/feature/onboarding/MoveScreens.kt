@@ -47,6 +47,7 @@ import com.vettid.core.data.vault.vaultCode
 import com.vettid.core.ui.components.CameraPermission
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.FormScaffold
+import com.vettid.core.ui.components.GetTheUpdate
 import com.vettid.core.ui.components.NoticeCard
 import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.QrScanner
@@ -147,6 +148,10 @@ private fun Failure(kind: FailureKind?, text: String? = null, modifier: Modifier
         modifier.testTag("error"),
         announce = LiveRegionMode.Polite,
     )
+    if (text == null && kind == FailureKind.RELEASE_LOG_UPDATE_APP) {
+        Spacer(Modifier.height(Spacing.s))
+        GetTheUpdate()
+    }
 }
 
 @Composable
@@ -477,6 +482,7 @@ private fun RecoverPin(state: RecoverUiState, actions: RecoverActions) {
                     failureText(it.messageRes()),
                     Modifier.testTag("preflight_error"),
                 )
+                if (it == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
             }
             if (p != null) PreflightNotices(p, true, {})
             if (!blocked && p != null) {

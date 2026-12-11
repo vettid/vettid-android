@@ -121,4 +121,8 @@
     <string name="core_ui_string_empty">(empty)</string>
     <string name="core_ui_string_escaped">escaped character %1$s</string>
     <string name="core_ui_string_lookalike">Some characters here may look like others.</string>
+    <!-- Owner-approved with ANDROID-PLAN 0.1.153 §4 "The release log check", "Messages": the button under
+         release_log_update_app, and the notice when no app can open its address (%s: the address). -->
+    <string name="release_log_update_app_link">Get the update</string>
+    <string name="release_log_update_app_open_failed">Couldn\'t open %s. Go there from another device or browser.</string>
 </resources>

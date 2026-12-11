@@ -224,6 +224,9 @@ private fun GateStart(screen: OpenAppScreen, failure: FailureKind?, onTryAgain: 
                     Text(stringResource(com.vettid.feature.onboarding.R.string.release_update_retry))
                 }
             }
+            if (kind == FailureKind.RELEASE_LOG_UPDATE_APP) {
+                com.vettid.core.ui.components.GetTheUpdate(Modifier.padding(horizontal = Spacing.m).padding(bottom = Spacing.m))
+            }
         }
     }
 }

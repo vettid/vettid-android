@@ -10,6 +10,7 @@ import com.vettid.core.data.vault.CanaryManifestView
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.ui.components.ConfirmDialog
+import com.vettid.core.ui.components.GetTheUpdate
 
 /** The canary manifest dialog for [prompt] (stateless). */
 @Composable
@@ -30,6 +31,11 @@ fun CanaryManifestDialog(prompt: CanaryManifestPrompt, onConfirm: () -> Unit, on
             onConfirm = onDismiss,
             onDismiss = onDismiss,
             modifier = Modifier.testTag("canary_refused"),
+            below = if (prompt.code == CanaryManifestRepository.CODE_RELEASE_LOG_UPDATE_APP) {
+                { GetTheUpdate() }
+            } else {
+                null
+            },
         )
         is CanaryManifestPrompt.Installed -> ConfirmDialog(
             title = stringResource(R.string.canary_installed_title),

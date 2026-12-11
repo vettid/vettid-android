@@ -26,15 +26,27 @@ data class Endpoints(
     val relayUrl: String,
     /** The public votes site the app reads for the vault (ANDROID-PLAN 0.1.102 "Votes"); null where there is none (the dev stack). */
     val votesBase: String? = null,
+    /**
+     * (ANDROID-PLAN 0.1.153 §4 "Messages") Where "Get the update" sends this build ([UpdateSource]): its channel's download
+     * page, and for an install by an F-Droid client the F-Droid page ([updateFdroid]; none for staging, whatever installed it).
+     */
+    val updateDirect: String = PRODUCTION_DOWNLOAD,
+    val updateFdroid: String? = FDROID_PAGE,
 ) {
     companion object {
+        const val PRODUCTION_DOWNLOAD = "https://vettid.org/download/"
+        const val STAGING_DOWNLOAD = "https://vettid.org/download/staging/"
+        const val FDROID_PAGE = "https://f-droid.org/packages/com.vettid.app/"
         const val PRODUCTION_RELAY = "https://relay.vettid.org"
         const val PRODUCTION_VOTES = "https://votes.vettid.org"
         const val STAGING_VOTES = "https://votes.staging.vettid.org"
         val PRODUCTION = Endpoints(MemberApiClient.PRODUCTION_API, MemberApiClient.PRODUCTION_MANIFEST, PRODUCTION_RELAY, PRODUCTION_VOTES)
 
         /** Staging images pin the production relay (vettid-vault releasecfg/staging.json `relay_url`). */
-        val STAGING = Endpoints(MemberApiClient.STAGING_API, MemberApiClient.STAGING_MANIFEST, PRODUCTION_RELAY, STAGING_VOTES)
+        val STAGING = Endpoints(
+            MemberApiClient.STAGING_API, MemberApiClient.STAGING_MANIFEST, PRODUCTION_RELAY, STAGING_VOTES,
+            updateDirect = STAGING_DOWNLOAD, updateFdroid = null,
+        )
     }
 }
 
