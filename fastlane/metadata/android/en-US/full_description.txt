@@ -4,6 +4,7 @@ You need a VettID membership. Get a setup code on the VettID account site, scan 
 
 * Connections: invite people with a link or QR code and check a safety code together. Services can be connections too.
 * Messages with your connections, with photos.
+* Voice and video calls with your connections, end-to-end encrypted.
 * Approvals: requests that need your decision.
 * Vault: logins, documents and other secrets, organized by tags. You choose what each connection can see.
 * Location: share with a connection once or for a set time, at the precision you choose. Sharing starts only from your tap and shows a notification while it runs. The app never asks for background location. A shared position can be shown on a map from OpenFreeMap or a server you set, after you agree for each server.
@@ -17,7 +18,7 @@ Privacy:
 * No position is stored on the phone.
 * Screenshots of VettID are blocked unless you allow them, for at most an hour.
 
-This build contains no Google software. Notifications come through VettID's on-phone service, which keeps its own connection to your vault. Calls and the Bitcoin wallet are not included.
+This build contains no Google software. Notifications come through VettID's on-phone service, which keeps its own connection to your vault. The Bitcoin wallet is not included.
 
 This app is signed only with VettID's own key, which Google never holds; your vault accepts only apps signed with a key it knows. F-Droid builds the same source and publishes VettID's signed APK only if the two match apart from the signature.
 
