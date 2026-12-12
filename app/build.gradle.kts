@@ -538,7 +538,7 @@ abstract class ApplicationIdCheck : DefaultTask() {
  * background-location review is never needed. Fails if a build's merged manifest asks for `ACCESS_BACKGROUND_LOCATION` (in
  * `uses-permission`, `uses-permission-sdk-23` or `uses-permission-sdk-m`), or lacks what sharing needs: the coarse and fine
  * permissions, `FOREGROUND_SERVICE_LOCATION`, and the service of type `location`. Every variant's build runs it, so every APK
- * (both distributions, every build type) is held to it.
+ * (every variant of both distributions) is held to it.
  */
 abstract class BackgroundLocationCheck : DefaultTask() {
     @get:InputFile
@@ -1210,7 +1210,7 @@ fun String.cap() = replaceFirstChar { it.uppercase() }
 
 /**
  * The one exception to the release log gate (ANDROID-PLAN 0.1.152 §4 "The one exception"): the pull request and branch
- * CI job, which tests unsigned APKs and publishes nothing, may build the production release variants without
+ * CI job, which tests unsigned APKs and publishes nothing, may build the production release (`fossRelease`) without
  * `:app:checkReleaseLogPinned`, by passing `-PvettidAllowUnpinnedProduction=true` on its own command line. Honored only
  * when that value is among this invocation's command-line project properties, neither the
  * `ORG_GRADLE_PROJECT_vettidAllowUnpinnedProduction` environment variable nor the
@@ -1261,7 +1261,7 @@ androidComponents {
     // The `foss` distribution is built for release only (production: F-Droid and the direct download); every other
     // build type is `full`, as before the distributions existed: no variant is built or tested twice. There is no
     // `full` release (owner decision 2026-12-12): nothing ships it, and an APK that cannot be built cannot be signed
-    // by mistake. CI checks that `:app:assembleFullRelease` is no task.
+    // by mistake. CI checks that no task of the `full` release exists (`:app:assembleFullRelease` is not found).
     beforeVariants(selector().withFlavor("distribution" to "foss")) { it.enable = it.buildType == "release" }
     beforeVariants(selector().withFlavor("distribution" to "full").withBuildType("release")) { it.enable = false }
     // Unit tests of the production release too (AGP makes them for debug only), the `foss` one: production ships
@@ -1293,7 +1293,7 @@ androidComponents {
         val backgroundLocation = tasks.register<BackgroundLocationCheck>("check${v.name.cap()}BackgroundLocation") {
             manifest.set(v.artifacts.get(SingleArtifact.MERGED_MANIFEST))
         }
-        // Every build of every variant (debug, devStack, staging, release; both distributions) runs both: APKs,
+        // Every build of every variant (`full`'s debug, devStack and staging; the `foss` release) runs both: APKs,
         // bundles and unit tests (not pre*Build, which the merged manifest itself depends on).
         tasks.matching { t ->
             t.name in setOf("assemble${v.name.cap()}", "bundle${v.name.cap()}", "test${v.name.cap()}UnitTest")
@@ -1415,7 +1415,7 @@ afterEvaluate {
         )) {
             if (target in tasks.names && alias !in tasks.names) {
                 tasks.register(alias) {
-                    group = "full distribution"
+                    group = if (type == "release") "foss distribution" else "full distribution"
                     description = "Runs $target (the name from before the distributions)."
                     dependsOn(target)
                 }
