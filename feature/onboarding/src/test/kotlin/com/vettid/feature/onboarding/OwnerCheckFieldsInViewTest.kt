@@ -3,6 +3,7 @@ package com.vettid.feature.onboarding
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.OwnerCheckState
 import com.vettid.core.data.vault.OwnerCheckView
 import com.vettid.core.data.vault.WaitingCounts
@@ -94,6 +95,23 @@ class OwnerCheckFieldsInViewTest {
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_maybe_counted").assertDoesNotExist()
         rule.onNodeWithTag("owner_check_password").assertIsDisplayed()
+    }
+
+    /** A Lock vault that failed during a backoff shows beside the wait line: its notice, not the fields, is brought into view. */
+    @Test
+    fun aFailureDuringABackoffIsBroughtIntoView() {
+        val now = Instant.now()
+        val view = OwnerCheckView(
+            OwnerCheckState.HELD, now.minusSeconds(60), 86_400, 0, hold = true, holdOffUntil = null,
+            waiting = WaitingCounts(messages = 12, requests = 3, calls = 2, other = 5),
+            idleLockAt = now.plusSeconds(7_200),
+        )
+        val state = OwnerCheckUiState(
+            mode = OwnerCheckMode.GATED, view = view, message = OwnerCheckMessage.Failed(FailureKind.NETWORK, null), waitSeconds = 30,
+        )
+        rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
     }
 
     /** With checks already failed, the "checks left" line under the fields is the group's last: it is brought into view too. */

@@ -304,8 +304,9 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                 }
                 if (m == null && fieldsBrought) return@LaunchedEffect
                 withFrameNanos { }
-                // The wait line takes the message line's place during a backoff: then the fields are brought instead.
-                if ((m is OwnerCheckMessage.MaybeCounted || m is OwnerCheckMessage.Failed) && state.waitSeconds == 0L) {
+                // The wait line takes the "maybe counted" line's place during a backoff: then the fields are brought instead.
+                // A failure shows beside the wait, so it is brought whether or not a wait runs.
+                if (m is OwnerCheckMessage.Failed || (m is OwnerCheckMessage.MaybeCounted && state.waitSeconds == 0L)) {
                     messageInView.bringIntoView()
                 } else {
                     fieldsInView.bringIntoView()
