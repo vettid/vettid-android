@@ -47,7 +47,7 @@ export JAVA_HOME=/path/to/jdk-21          # e.g. Android Studio's bundled JBR
 
 Production ships one APK, the `foss` release (owner decision 2026-12-12): signed by VettID, published on
 F-Droid and at https://vettid.org/download/, the same bytes from both. The `full` distribution (Google push) is
-built for debug, devStack and staging; its release variant still exists in Gradle but is not made or shipped.
+built for debug, devStack and staging; it has no release variant, so no `full` release APK can be built.
 
 The local dev stack (vettid-vault's integration stack plus a vaultctl peer)
 and the instrumented tests against it are described in
@@ -85,12 +85,12 @@ the application id as `app_id`). What follows the id:
 | Application id | `com.vettid.app` | `com.vettid.app.staging` |
 | Same-device setup link (App Link) | `account.vettid.org/vault/enroll/` | `account.staging.vettid.org/vault/enroll/` only (`vettidAccountHost`); verified by `https://account.staging.vettid.org/.well-known/assetlinks.json`, which names `com.vettid.app.staging` |
 | Invitation links (`relay.vettid.org/connect`, `vettid://connect`) | verified App Link | claimed, not verified (the relay's statement names production's package): the relay's page opens, and Android asks which app when both are installed |
-| Firebase app (`vettidFcm<Type>ApplicationId`) | production's project, package `com.vettid.app` | the staging project's Android app registered for `com.vettid.app.staging` |
+| Firebase app (`vettidFcm<Type>ApplicationId`) | none: the release is `foss`, which has no Firebase | the staging project's Android app registered for `com.vettid.app.staging` |
 
 `checkStagingApk` fails unless the staging build's merged manifest has that
 id, authorities and permissions under it, and the staging account site as its
-only account App Link host; `checkReleaseApk` and `checkFossReleaseApk` hold
-the release builds to `com.vettid.app` and `account.vettid.org` the same way
+only account App Link host; `checkFossReleaseApk` holds the release build to
+`com.vettid.app` and `account.vettid.org` the same way
 (`:app:check<Variant>ApplicationId`). Debug builds keep `com.vettid.app.dev`
 and the dev-stack build `com.vettid.app.devstack` (the dev stack's device
 policy names those two). The staging id is never published to a store.
@@ -239,9 +239,11 @@ Set them in `~/.gradle/gradle.properties`, with `-P` on the command line, or in
 CI as secrets exported as `ORG_GRADLE_PROJECT_<property>` environment variables
 (for example `ORG_GRADLE_PROJECT_vettidFcmStagingProjectId`). All four of a build
 type or none: a partial set fails the build. Staging and production use separate
-Firebase projects (PUSH-GATEWAY §10.4); `checkStagingApk` and `checkReleaseApk`
-(the unshipped `full` release) fail if an APK carries the other environment's
-Firebase application id.
+Firebase projects (PUSH-GATEWAY §10.4); `checkStagingApk` fails if the staging
+APK carries the `Release` properties' application id. No build uses the
+`Release` properties for Firebase (the release is `foss`, which has none):
+`checkStagingApk` reads `vettidFcmReleaseApplicationId` only to forbid it, and
+a partial `Release` set still fails the build.
 
 **Without the properties** (the default, and CI today) the build is as before:
 Google push is shown as "Not available yet", Firebase is never initialised, its
@@ -261,15 +263,15 @@ ship (staging and test builds have it); the `foss` distribution (see
 *F-Droid build*), the production release, has no Firebase at all. In `full`, only `firebase-messaging` is linked (`:core:push-fcm`): no Analytics, no
 Crashlytics, no `FirebaseInitProvider`, automatic token creation and delivery
 metrics export off. `./gradlew :app:check<Variant>PushManifest` (run by
-`checkStagingApk` and `checkReleaseApk`; `checkFossReleaseApk` runs the `foss`
-one, which allows nothing of Firebase) fails if a merged manifest carries
+`checkStagingApk`; `checkFossReleaseApk` runs the `foss` one, which allows
+nothing of Firebase) fails if a merged manifest carries
 anything of Firebase or Google beyond that.
 
 ### Calls and the call-test build
 
 Voice calls between connections are in every build, release included (owner decision 2026-11-14): the call code,
 the media stack (each native library as pinned) and the call permissions (`:app:check<Variant>Calls`, run by
-`:app:checkReleaseApk`, `:app:checkFossReleaseApk` and `:app:checkStagingApk`). Every vault the app opens has calls
+`:app:checkFossReleaseApk` and `:app:checkStagingApk`). Every vault the app opens has calls
 (the app requires the vault's current release), so calls show while the vault is open on this phone and no release
 update is required; a locked vault shows no call button, Call or calls row. The keys and the frame format are in
 [docs/calls/CALL-MEDIA.md](docs/calls/CALL-MEDIA.md).
@@ -333,10 +335,10 @@ The app is built in two **distributions** (a product flavour dimension,
 
 | | `full` | `foss` |
 |---|---|---|
-| For | staging and test builds (Google push); its release is not shipped | production: F-Droid and direct download (owner decision 2026-12-12) |
+| For | staging and test builds (Google push); no release | production: F-Droid and direct download (owner decision 2026-12-12) |
 | Google push | linked (`:core:push-fcm`: Firebase Cloud Messaging, Google Play services' availability check, WorkManager), off unless the build has the Firebase options | not in the build |
-| Build types | debug, devStack, staging, release | release only |
-| Release APK | `app/build/outputs/apk/full/release/app-full-release-unsigned.apk` | `app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk` |
+| Build types | debug, devStack, staging | release only |
+| Release APK | none (no release variant) | `app/build/outputs/apk/foss/release/app-foss-release-unsigned.apk` |
 
 ```bash
 ./gradlew :app:assembleFossRelease :app:checkFossReleaseApk
@@ -379,9 +381,10 @@ How the two are kept apart:
   debug, devStack and staging are `full` only, so nothing is built or tested
   twice. The `full` tasks keep their earlier names through aliases
   (`:app:testDebugUnitTest`, `:app:lintDebug`, `:app:installStaging`,
-  `:app:connectedDevStackAndroidTest`, …), and `checkReleaseApk` /
-  `checkStagingApk` are the `full` checks as before (CI runs `checkStagingApk`;
-  the `full` release is not built there, since production does not ship it).
+  `:app:connectedDevStackAndroidTest`, …), and `checkStagingApk` is the `full`
+  check as before. There is no `full` release (owner decision 2026-12-12):
+  production ships `foss` alone, and CI checks that `:app:assembleFullRelease`
+  is no task.
 
 **Reproducible builds.** F-Droid is to publish the APK that VettID signs,
 after building the same commit itself and finding its own APK identical apart
@@ -490,7 +493,7 @@ pinned yet, so no build runs the check, and:
   - a unit test that `ReleaseLogPinned.PRODUCTION`'s root is the packaged
     file, byte for byte (the gate checks the source and the file, not the value
     built from them);
-  - an APK check, run on every release APK the way `checkReleaseApk` is: the
+  - an APK check, run on every release APK the way `checkFossReleaseApk` is: the
     APK's Java resource `release-log/<channel>/trusted_root.json` for the
     channel it is built for must be, byte for byte, that channel's file of
     vettid.org `vault/release-log/<channel>/`, and the APK must carry no other
@@ -499,9 +502,9 @@ pinned yet, so no build runs the check, and:
     one with the other channel's root, one with no root and one with an extra
     root elsewhere fail. The source check above does not show what an APK
     carries.
-- **Every release build depends on it** (`fossRelease`, which production
-  ships, and the unshipped `fullRelease`: `:app:assembleRelease`, their
-  bundles and the release unit tests), so a release build of an unpinned
+- **Every release build depends on it** (`fossRelease`, the only one:
+  `:app:assembleRelease`, its bundle and the release unit tests), so a
+  release build of an unpinned
   production fails, here, on a release machine and on F-Droid's build server
   alike.
 - Run it again before signing the `foss` APK, the one production ships (F-Droid
@@ -510,7 +513,7 @@ pinned yet, so no build runs the check, and:
 - CI builds the production release (`fossRelease`) without it and runs it alone, requiring that
   it fails with that message; once production is pinned, the same change
   makes CI require it to pass.
-- `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` fail an APK
+- `checkFossReleaseApk` and `checkStagingApk` fail an APK
   that carries any of the check's TEST-ONLY values (the synthetic TrustedRoot
   and public keys of `core/attestation/src/test/resources/release-log/synthetic`,
   in raw, base64, base64url and hex forms, and as PEM text).
@@ -556,7 +559,7 @@ most 80 characters, `full_description.txt`, `images/icon.png`,
 | `:core:push-fcm` | Google push (Firebase Cloud Messaging): the `full` distribution only (staging and test builds; production does not ship it), the only module with Google code |
 | `:core:calls` | Calls (CALLS-PLAN phase C1, in progress): the media stack (`io.github.webrtc-sdk:android`, pinned by SHA-256) behind `MediaEngine`, the call state machine, the signalling on the vault (`VaultCallSignalling`), audio routing, the call service and `CallsController`. In every build, release included; `:app:check<Variant>Calls`. The keys and the frame format: [docs/calls/CALL-MEDIA.md](docs/calls/CALL-MEDIA.md) |
 | `:core:chain` | Wallet W1 (ANDROID-PLAN §4 "Wallet"): the Bitcoin side on ACINQ bitcoin-kmp (pinned by SHA-256, `checkChainArtifacts`): watch-only accounts from the vault's descriptors, the vault's PSBT signing policy on the phone (`PsbtInspector`), the PSBT builder, with no bitcoin-kmp type in its public surface. Conformance with the vault: `VaultConformanceTest` on vectors generated from vettid-vault. The chain source (W1b, "The chain source"): `EsploraClient` (tip, block hashes, an address's or script hash's totals, transactions with Esplora's paging, unspent outputs, raw transactions, `/fee-estimates`, `POST /tx` with typed refusals; the fixed User-Agent, no cookies, cache or credentials, redirects refused, a time and size limit per call, no logging), `ChainServerUrl` ("Use my own server": `https` only, no credentials), the genesis check before a server is saved (`Genesis`: mainnet, testnet3, testnet4, signet), `ChainServers` (one server per network in the encrypted file `chain-servers.bin`, wired by `app/src/wallet` `WalletModule`; defaults mempool.space for signet and testnet4; mainnet and testnet3 not offered; regtest only in devStack from `WALLET_REGTEST_ESPLORA`, `-PdevStackEsplora`; read from the file each time, nothing kept in memory; block 0 checked again once per session before the first lookup, `ChainServers.access`). **Not in production builds**: linked into debug, devStack and staging only; `:app:check<Variant>Wallet`; `-PvettidWalletInRelease=true` for the F-Droid check |
-| `:core:wallet` | Wallet W1c (ANDROID-PLAN §4 "Wallet"; VAULT-MESSAGING §10.18): the vault's wallets in memory only (`WalletsManager`: `wallet.list` once per unlock, cleared when the vault is locked or held and at a wipe, `sync.event wallet.*`), create (`wallet.create`, then `item.reveal` of the new item with the same password; `RevealedPhrase` in a `CharArray`), delete (`item.delete`), receive (the newest issued unused address, else `wallet.address.new`), and the look-up: the app's own derivation checked against `wallet.address.list` first (`AddressCheck`; any difference stops it), both accounts' receive and change chains to the vault's next index or the last used one plus a gap of 20, totals from the chain server (`ChainSource` over `ChainServers.access`), funded addresses reported with `wallet.address.used` (256 per request). The backed-up flags and the legacy `testnet` labels in the encrypted `wallet-flags.bin` (`WalletFlags`). Its vault requests are `WalletApi.kt` in `:core:vault`; `:core:data` knows only `WalletAccess` (`NoWalletAccess` in production, `app/src/noWallet`); wired by `app/src/wallet` `WalletModule`, including the `WipeHook`s (`WalletWipe`: a wipe moves the generation, so a write in flight writes nothing). **Not in production builds**: linked like `:core:chain`; the release APK checks (`checkFossReleaseApk`, `checkReleaseApk`) fail on `walletMarkers` (absent in release, required with `-PvettidWalletInRelease=true`) |
+| `:core:wallet` | Wallet W1c (ANDROID-PLAN §4 "Wallet"; VAULT-MESSAGING §10.18): the vault's wallets in memory only (`WalletsManager`: `wallet.list` once per unlock, cleared when the vault is locked or held and at a wipe, `sync.event wallet.*`), create (`wallet.create`, then `item.reveal` of the new item with the same password; `RevealedPhrase` in a `CharArray`), delete (`item.delete`), receive (the newest issued unused address, else `wallet.address.new`), and the look-up: the app's own derivation checked against `wallet.address.list` first (`AddressCheck`; any difference stops it), both accounts' receive and change chains to the vault's next index or the last used one plus a gap of 20, totals from the chain server (`ChainSource` over `ChainServers.access`), funded addresses reported with `wallet.address.used` (256 per request). The backed-up flags and the legacy `testnet` labels in the encrypted `wallet-flags.bin` (`WalletFlags`). Its vault requests are `WalletApi.kt` in `:core:vault`; `:core:data` knows only `WalletAccess` (`NoWalletAccess` in production, `app/src/noWallet`); wired by `app/src/wallet` `WalletModule`, including the `WipeHook`s (`WalletWipe`: a wipe moves the generation, so a write in flight writes nothing). **Not in production builds**: linked like `:core:chain`; `checkFossReleaseApk` fails on `walletMarkers` (absent in release, required with `-PvettidWalletInRelease=true`) |
 | `:core:testing` | TEST ONLY: dev-stack helpers and the A2 exit scenario (test configurations and `devStack` only) |
 | `:feature:*` | onboarding, messages, connections, approvals, items, credential, settings; `:feature:calls` (the call screens and the test screen; like `:core:calls`, in every build) |
 

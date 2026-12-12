@@ -97,10 +97,18 @@ jobs:
           grep -qF "ReleaseLogPinned.PRODUCTION is not set" gate.log
       - name: release builds depend on the release log gate
         run: |
-          # The production release (`foss`), and the `full` one that is not made but must not be made unpinned either.
-          for t in :app:assembleRelease :app:assembleFossRelease :app:bundleFossRelease :app:testFossReleaseUnitTest :app:assembleFullRelease :app:bundleFullRelease; do
+          for t in :app:assembleRelease :app:bundleRelease :app:testReleaseUnitTest :app:assembleFossRelease :app:bundleFossRelease :app:testFossReleaseUnitTest; do
             ./gradlew --dry-run "$t" > plan.txt
             grep -qx ":app:checkReleaseLogPinned SKIPPED" plan.txt || { echo "$t does not run :app:checkReleaseLogPinned"; exit 1; }
+          done
+      - name: there is no full release variant
+        # Production ships the `foss` release alone (owner decision 2026-12-12): the `full` release is not a variant, so
+        # an APK of it (Firebase, the production application id) cannot be built or signed by mistake. Each task must be
+        # unknown: a build, or any other failure, fails CI.
+        run: |
+          for t in :app:assembleFullRelease :app:bundleFullRelease :app:checkReleaseApk; do
+            if ./gradlew --dry-run "$t" > absent.log 2>&1; then echo "$t exists"; exit 1; fi
+            grep -qF "Cannot locate tasks that match '$t'" absent.log || { cat absent.log; echo "$t failed for another reason"; exit 1; }
           done
       - name: reports
         if: always()
