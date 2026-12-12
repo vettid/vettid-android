@@ -8,9 +8,9 @@
 # To fill in before a merge request to fdroiddata (marked TODO):
 # - the first release that has the `foss` distribution: its tag, commit, versionName and versionCode;
 # - AllowedAPKSigningKeys is set: VettID's own signing certificate, which signs the F-Droid APK and direct
-#   builds and which production vault releases pin. Google never holds this key: Google Play installs carry a
-#   different, Google-held certificate (owner decision 2026-10-11), so a Play install and an F-Droid install
-#   cannot update each other. Check it against the published APK before submitting
+#   builds and which production vault releases pin. Google never holds this key. Production ships this one APK
+#   (owner decision 2026-12-12): the direct download is the same signed foss APK, so a direct install and an
+#   F-Droid install update each other. Check it against the published APK before submitting
 #   (`apksigner verify --print-certs`);
 # - the signed foss APK published at the `Binaries` URL for that tag, signed with `apksigner sign --alignment-preserved
 #   --v1-signing-enabled false` and checked with `apksigcopier compare` first (README "F-Droid build");
@@ -40,7 +40,7 @@ Repo: https://github.com/vettid/vettid-android.git
 Binaries: https://github.com/vettid/vettid-android/releases/download/v%v/vettid-%v-foss.apk
 
 Builds:
-  - versionName: TODO          # e.g. 2.0.0 (no suffix: the same name as the Google Play build of that release)
+  - versionName: TODO          # e.g. 2.0.0 (no suffix: the same name as the direct download of that release)
     versionCode: TODO          # e.g. 200
     commit: TODO               # the full commit hash of tag v<versionName>
     subdir: app

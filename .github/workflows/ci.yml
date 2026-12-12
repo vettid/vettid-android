@@ -14,10 +14,10 @@ concurrency:
 
 jobs:
   android:
-    # Build (debug + R8 release of both distributions and staging), unit tests, Android lint and detekt. Touches no
+    # Build (debug, the R8 production release (`foss`) and staging), unit tests, Android lint and detekt. Touches no
     # signing secrets: the release and staging APKs are built unsigned.
     runs-on: ubuntu-26.04
-    # 75, not 45: the same work (the build step's 1660 tasks, 892 run) takes 27 minutes on some runners and over 45 on
+    # 75, not 45: the same work (the build step's 1660 tasks, 892 run, when it also built the `full` release) took 27 minutes on some runners and over 45 on
     # others (master at 8780603e, run 41256576567). A cancelled run on master also saves no Gradle cache, so the next
     # runs start colder and are slower again.
     timeout-minutes: 75
@@ -40,27 +40,31 @@ jobs:
         run: ./gradlew testDebugUnitTest :core:crypto:test :core:relay:test
       - name: the call gate under the release variant
         # Calls are in every build, release included (owner decision 2026-11-14): what members see is gated at run time
-        # by the vault's answer to the call.list probe. These tests pin that gate, built as a release is.
-        run: ./gradlew :app:testFullReleaseUnitTest -PvettidAllowUnpinnedProduction=true
+        # by the vault's answer to the call.list probe. These tests pin that gate, built as the production release is
+        # (`foss`: production ships it alone, owner decision 2026-12-12).
+        run: ./gradlew :app:testFossReleaseUnitTest -PvettidAllowUnpinnedProduction=true
       - name: instrumented test sources compile (no device)
         # The instrumented tests run on a phone, not here, so nothing else builds their sources (#326). The libraries'
         # run against debug; the app's only against devStack (its tests use :core:testing's DevStack, devstack/README.md).
         run: ./gradlew compileDebugAndroidTestKotlin :app:compileFullDevStackAndroidTestKotlin -PvettidTestBuildType=devStack
       - name: Android lint
         run: ./gradlew :app:lintDebug
-      - name: build (debug, devStack, release of both distributions, staging)
-        # The staging APK is built unsigned here (its signing file is outside the repo). assembleRelease builds the
-        # `full` release and the `foss` release (F-Droid, README "F-Droid build"); `foss` has no other build type.
-        run: ./gradlew :app:assembleDebug :app:assembleDevStack :app:assembleRelease :app:assembleStaging -PvettidAllowUnpinnedProduction=true
-      - name: APK contents (release has no staging or dev code, staging no production pins or dev code)
-        run: ./gradlew :app:checkReleaseApk :app:checkStagingApk -PvettidAllowUnpinnedProduction=true
-      - name: F-Droid APK (the foss release carries no Google proprietary code)
-        run: ./gradlew :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true
+      - name: build (debug, devStack, the production release, staging)
+        # The staging APK is built unsigned here (its signing file is outside the repo). Production ships the `foss`
+        # release alone (owner decision 2026-12-12; F-Droid and the direct download, README "F-Droid build"); the
+        # `full` distribution is built for debug, devStack and staging, and its release is not made.
+        run: ./gradlew :app:assembleDebug :app:assembleDevStack :app:assembleFossRelease :app:assembleStaging -PvettidAllowUnpinnedProduction=true
+      - name: APK contents (staging has no production pins or dev code)
+        run: ./gradlew :app:checkStagingApk -PvettidAllowUnpinnedProduction=true
+      - name: production APK (no staging or dev code, and no Google proprietary code)
+        # checkFossReleaseApkContents is every check of a release APK; checkFossReleaseApk is the no-Google one. Both are
+        # named, so that neither rests on the dependency between them.
+        run: ./gradlew :app:checkFossReleaseApkContents :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true
       # The wallet (:core:chain, bitcoin-kmp, W1) is not in production builds yet, so nothing above builds the F-Droid
       # distribution with it. This step does (no Google code, the library's native code as pinned, WalletApkCheck); it
       # replaces the fossRelease APK built above. (Calls are in every build since 2026-11-14: the steps above check them.)
       - name: F-Droid APK with the wallet (bitcoin-kmp in the foss release, as it will be when the wallet is promoted)
-        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApk -PvettidWalletInRelease=true -PvettidAllowUnpinnedProduction=true
+        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApkContents :app:checkFossReleaseApk -PvettidWalletInRelease=true -PvettidAllowUnpinnedProduction=true
       # The release log gate (README "Release log pins"). Every production release build depends on
       # :app:checkReleaseLogPinned; the steps above alone skip it, with -PvettidAllowUnpinnedProduction=true. Production
       # carries no pins yet, so the task must run and fail, naming the missing value: a success, a missing task or any
@@ -93,7 +97,8 @@ jobs:
           grep -qF "ReleaseLogPinned.PRODUCTION is not set" gate.log
       - name: release builds depend on the release log gate
         run: |
-          for t in :app:assembleRelease :app:assembleFullRelease :app:assembleFossRelease :app:bundleFullRelease :app:testFullReleaseUnitTest; do
+          # The production release (`foss`), and the `full` one that is not made but must not be made unpinned either.
+          for t in :app:assembleRelease :app:assembleFossRelease :app:bundleFossRelease :app:testFossReleaseUnitTest :app:assembleFullRelease :app:bundleFullRelease; do
             ./gradlew --dry-run "$t" > plan.txt
             grep -qx ":app:checkReleaseLogPinned SKIPPED" plan.txt || { echo "$t does not run :app:checkReleaseLogPinned"; exit 1; }
           done

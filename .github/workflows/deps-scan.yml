@@ -3,9 +3,10 @@ name: deps-scan
 # Dependency vulnerability scan. It reports; it never changes a dependency.
 #
 # osv-scanner over app/gradle.lockfile: the locked runtime classpaths of
-# what reaches phones, both distributions' releases and staging
-# (fullReleaseRuntimeClasspath, fossReleaseRuntimeClasspath,
-# fullStagingRuntimeClasspath; app/build.gradle.kts "Dependency locking").
+# the release-like builds: the production release (`foss`), staging, and the
+# `full` release, which is not shipped but stays locked and scanned
+# (fossReleaseRuntimeClasspath, fullStagingRuntimeClasspath,
+# fullReleaseRuntimeClasspath; app/build.gradle.kts "Dependency locking").
 # A finding there fails the job.
 #
 # The listing job scans every dependency (the locked ones again, the
