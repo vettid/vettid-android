@@ -524,7 +524,10 @@ pinned yet, so no build runs the check, and:
   to check it, every address they open already serves a newer build (same
   application id and signer, higher `versionCode`) that can.
 
-The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
+The listing texts and five phone screenshots are in `fastlane/metadata/android/en-US/`, drafted and
+awaiting owner approval. The screenshots are the debug app's screen catalog (`--es vettid.start
+screen:<name>`, sample data only, light theme, the status bar in demo mode): `messages.conversation`,
+`connections.detail`, `items`, `approvals.critical`, `calls.in_call`.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at
 most 80 characters, `full_description.txt`, `images/icon.png`,
 `images/phoneScreenshots/`, `changelogs/<versionCode>.txt`).
