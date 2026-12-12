@@ -121,7 +121,7 @@ android {
             if (providers.gradleProperty("vettidWalletInRelease").orNull == "true") {
                 applicationIdSuffix = ".walletcheck"
             }
-            // ARM only (owner decision 2026-11-05), both distributions and the wallet check build: x86 is for emulators.
+            // ARM only (owner decision 2026-11-05): the `foss` release and the wallet check build: x86 is for emulators.
             // Debug, devStack and staging keep every ABI (`check<Variant>Calls` pins staging's libraries for all four).
             ndk { abiFilters += AbiRules.RELEASE }
             isMinifyEnabled = true
@@ -174,7 +174,7 @@ android {
 
     // Two distributions of the same app (README "F-Droid build"; same application id and version). Production ships
     // the `foss` release alone, signed by VettID, on F-Droid and as the direct download (owner decision 2026-12-12):
-    // - `full`: debug, devStack and staging builds (its release variant exists but is not shipped). Google push
+    // - `full`: debug, devStack and staging builds (no release variant: beforeVariants, below). Google push
     //   (Firebase Cloud Messaging, :core:push-fcm) is linked, and off unless the Gradle properties supply the options.
     // - `foss`: production. No Google proprietary code at all: no Firebase, no Google Play services, no WorkManager.
     //   The on-phone service is the notification path; "Google push" is shown as not available in this build.
@@ -243,8 +243,7 @@ android {
 /**
  * Fails if a release-like APK's dex or resources carry another environment's
  * endpoints or pins, or dev-stack / debug-tools code, or miss their own.
- * `checkFossReleaseApk` (through `checkFossReleaseApkContents`) and `checkStagingApk` run it in CI after the R8 builds;
- * `checkReleaseApk` is the same check of the unshipped `full` release.
+ * `checkFossReleaseApk` (through `checkFossReleaseApkContents`) and `checkStagingApk` run it in CI after the R8 builds.
  */
 abstract class ApkContentCheck : DefaultTask() {
     @get:InputFiles
@@ -281,7 +280,7 @@ abstract class ApkContentCheck : DefaultTask() {
  * (padded and not), base64url and hex (lower and upper case), and as PEM text (the file and each of its lines). A
  * backstop: the real control is the positive pins. Before it scans, it finds its patterns in the synthetic files
  * themselves, so it is seen to see what it looks for.
- * `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` run it.
+ * `checkFossReleaseApk` and `checkStagingApk` run it.
  */
 abstract class ReleaseLogSyntheticCheck : DefaultTask() {
     @get:InputFiles
@@ -404,8 +403,8 @@ object ReleaseLogGate {
 /**
  * Fails while production does not carry its release log pins ([ReleaseLogGate]: `ReleaseLogPinned.PRODUCTION`, serial 1,
  * `PRODUCTION_PINNED`, and production's TrustedRoot packaged, listing production's log), naming what is missing. Every
- * release build (`fossRelease`, which production ships, and the unshipped `fullRelease`: their `pre…Build`, so
- * assemble, bundle and the release unit tests) depends on it, so a local or F-Droid build of an unpinned production fails on
+ * release build (`fossRelease`, the only one: its `pre…Build`, so assemble, bundle and the release unit tests)
+ * depends on it, so a local or F-Droid build of an unpinned production fails on
  * its own; only CI drops the dependency, with
  * `-PvettidAllowUnpinnedProduction=true` (never in gradle.properties, the README or the F-Droid recipe). CI also runs this
  * task alone and requires that it fails with this message until production is pinned (README "Release log pins"). Its
@@ -491,7 +490,7 @@ abstract class ReleaseLogGateSelfTest : DefaultTask() {
  *   share an authority, nor declare one permission under different signatures);
  * - its verified App Links (`autoVerify`) miss [requiredHosts] or name one of [forbiddenHosts]: a build claims its
  *   own environment's account site only.
- * `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk` run it.
+ * `checkFossReleaseApk` and `checkStagingApk` run it.
  */
 abstract class ApplicationIdCheck : DefaultTask() {
     @get:InputFile
@@ -619,7 +618,7 @@ abstract class MediaPermissionCheck : DefaultTask() {
  * initialiser, a Google permission other than the one that receives pushes, an advertising-id permission, a Google
  * component or Firebase registrar that Messaging does not need (Analytics, Crashlytics, …), automatic token creation
  * or metrics export left on, or push components enabled in a build without the Firebase options (or disabled in one
- * with them). `checkFossReleaseApk`, `checkStagingApk` and `checkReleaseApk` run it for their builds.
+ * with them). `checkFossReleaseApk` and `checkStagingApk` run it for their builds.
  */
 abstract class PushManifestCheck : DefaultTask() {
     @get:InputFile
@@ -899,7 +898,7 @@ abstract class WalletApkCheck : DefaultTask() {
 
 /**
  * Calls are in every build, release included (owner decision 2026-11-14). `check<Variant>Calls`, run by
- * `checkReleaseApk`, `checkFossReleaseApk` and `checkStagingApk`: the media stack's native library is there for each
+ * `checkFossReleaseApk` and `checkStagingApk`: the media stack's native library is there for each
  * of the build's ABIs (all four in staging, no split or filter, owner decision 2026-10-12; ARM only in a release,
  * owner decision 2026-11-05) and no other, each byte for byte the one in the pinned artifact (nothing stripped or
  * rebuilt it); the dex has the stack and `:core:calls`; and the merged manifest asks for the permissions calls need
@@ -1025,8 +1024,7 @@ abstract class CallsApkCheck : DefaultTask() {
  * - a signed test build is signed with the automation key and no other ([TEST_SIGNERS]: the signer the staging
  *   vaults pin as class `development`): never with a key whose builds members get. The signing certificate is read
  *   from the APK's signing block (public; no keystore and no password is touched). Unsigned (CI) is fine.
- * A release APK never has the marker (it is among the release APK checks' forbidden strings: `checkFossReleaseApk`,
- * `checkReleaseApk`).
+ * A release APK never has the marker (it is among `checkFossReleaseApk`'s forbidden strings).
  */
 abstract class CallsTestCheck : DefaultTask() {
     @get:InputFiles
@@ -1142,14 +1140,14 @@ abstract class CallsTestCheck : DefaultTask() {
 val walletInRelease = providers.gradleProperty("vettidWalletInRelease").orNull == "true"
 
 /*
- * Dependency locking: the runtime classpaths of the release-like builds (the production `foss` release, staging, which
- * carries the wallet, and the unshipped `full` release) are locked in app/gradle.lockfile, which the dependency scan
- * reads (.github/workflows/deps-scan.yml) and which pins those builds. A dependency change updates it (one command,
- * which writes all three):
+ * Dependency locking: the runtime classpaths of the release-like builds (the production `foss` release, and staging,
+ * which carries the wallet) are locked in app/gradle.lockfile, which the dependency scan reads
+ * (.github/workflows/deps-scan.yml) and which pins those builds. A dependency change updates it (one command, which
+ * writes both):
  *   ./gradlew :app:dependencies --write-locks
  * Not in the wallet-in-release check build: its classpath (the wallet linked in a release) is never shipped.
  */
-val lockedClasspaths = setOf("fullReleaseRuntimeClasspath", "fossReleaseRuntimeClasspath", "fullStagingRuntimeClasspath")
+val lockedClasspaths = setOf("fossReleaseRuntimeClasspath", "fullStagingRuntimeClasspath")
 if (!walletInRelease) {
     configurations.matching { it.name in lockedClasspaths }.configureEach {
         resolutionStrategy.activateDependencyLocking()
@@ -1260,9 +1258,12 @@ tasks.register<ReleaseLogPinnedCheck>("checkReleaseLogPinned") {
 }
 
 androidComponents {
-    // The `foss` distribution is built for release only (F-Droid); every other build type is `full`, as before
-    // the distributions existed: no variant is built or tested twice.
+    // The `foss` distribution is built for release only (production: F-Droid and the direct download); every other
+    // build type is `full`, as before the distributions existed: no variant is built or tested twice. There is no
+    // `full` release (owner decision 2026-12-12): nothing ships it, and an APK that cannot be built cannot be signed
+    // by mistake. CI checks that `:app:assembleFullRelease` is no task.
     beforeVariants(selector().withFlavor("distribution" to "foss")) { it.enable = it.buildType == "release" }
+    beforeVariants(selector().withFlavor("distribution" to "full").withBuildType("release")) { it.enable = false }
     // Unit tests of the production release too (AGP makes them for debug only), the `foss` one: production ships
     // `foss` only (owner decision 2026-12-12). `src/testRelease` holds what must hold in the release's own
     // configuration (ReleaseCallGateTest: calls are in every build, owner decision 2026-11-14). Only the package
@@ -1282,9 +1283,9 @@ androidComponents {
 
     onVariants { v ->
         val foss = v.flavorName == "foss"
-        // The task names of the `full` distribution are the ones from before the distributions:
-        // checkReleasePushManifest, checkReleaseApplicationId, checkReleaseApk, checkStagingApk. `foss`:
-        // checkFossReleasePushManifest, checkFossReleaseApplicationId, checkFossReleaseApk.
+        // The task names of the `full` distribution are the ones from before the distributions (checkStagingApk,
+        // checkStagingPushManifest, …). `foss`, the release: checkFossReleasePushManifest, checkFossReleaseApplicationId,
+        // checkFossReleaseApk.
         val name = if (foss) v.name.cap() else v.buildType!!.cap()
         val media = tasks.register<MediaPermissionCheck>("check${v.name.cap()}MediaPermissions") {
             manifest.set(v.artifacts.get(SingleArtifact.MERGED_MANIFEST))
@@ -1353,8 +1354,9 @@ androidComponents {
         }
         when (v.buildType) {
             "release" -> {
+                check(foss) { "the release is the foss distribution's only (beforeVariants above)" }
                 tasks.register<ReleaseAbiCheck>("check${name}Abi") { apkDir.set(v.artifacts.get(SingleArtifact.APK)) }
-                val contents = tasks.register<ApkContentCheck>(if (foss) "checkFossReleaseApkContents" else "checkReleaseApk") {
+                val contents = tasks.register<ApkContentCheck>("checkFossReleaseApkContents") {
                     dependsOn(
                         "check${name}PushManifest", "check${name}ApplicationId", "check${name}Calls", "check${name}Wallet", "check${name}Abi",
                         "check${name}ReleaseLogSynthetic",
@@ -1367,13 +1369,11 @@ androidComponents {
                     )
                     required.set(productionPins + callsMarkers + (if (walletInRelease) walletMarkersReached else emptyList()))
                 }
-                if (foss) {
-                    val runtime = configurations.named("${v.name}RuntimeClasspath")
-                    tasks.register<NoGoogleCheck>("checkFossReleaseApk") {
-                        dependsOn(contents)
-                        graph.set(runtime.flatMap { it.incoming.resolutionResult.rootComponent })
-                        apkDir.set(v.artifacts.get(SingleArtifact.APK))
-                    }
+                val runtime = configurations.named("${v.name}RuntimeClasspath")
+                tasks.register<NoGoogleCheck>("checkFossReleaseApk") {
+                    dependsOn(contents)
+                    graph.set(runtime.flatMap { it.incoming.resolutionResult.rootComponent })
+                    apkDir.set(v.artifacts.get(SingleArtifact.APK))
                 }
             }
             "staging" -> tasks.register<ApkContentCheck>("checkStagingApk") {
@@ -1401,14 +1401,14 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().matching { it.
 
 // The `full` distribution's per-variant tasks keep the names they had before the distributions (CI, the READMEs and
 // devstack/README.md use them): `:app:testDebugUnitTest` is `:app:testFullDebugUnitTest`, and so on. Without these,
-// a root `./gradlew testDebugUnitTest` would silently skip the app's own tests. The release's unit tests are the
-// production release's, `foss` (above): `testReleaseUnitTest` runs `testFossReleaseUnitTest`.
+// a root `./gradlew testDebugUnitTest` would silently skip the app's own tests. The release is `foss` alone (above):
+// `testReleaseUnitTest` runs `testFossReleaseUnitTest`, and `lintRelease` `lintFossRelease`.
 afterEvaluate {
     for (type in listOf("debug", "devStack", "staging", "release")) {
         val t = type.cap()
         for ((alias, target) in listOf(
             "test${t}UnitTest" to (if (type == "release") "testFossReleaseUnitTest" else "testFull${t}UnitTest"),
-            "lint$t" to "lintFull$t",
+            "lint$t" to (if (type == "release") "lintFossRelease" else "lintFull$t"),
             "install$t" to "installFull$t",
             "uninstall$t" to "uninstallFull$t",
             "connected${t}AndroidTest" to "connectedFull${t}AndroidTest",
