@@ -12,7 +12,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 
-/** The `full` distribution (Google Play, VettID's own releases): Google push through `:core:push-fcm`. */
+/** The `full` distribution (staging and test builds; production ships `foss`): Google push through `:core:push-fcm`. */
 @Module
 @InstallIn(SingletonComponent::class)
 object DistributionModule {

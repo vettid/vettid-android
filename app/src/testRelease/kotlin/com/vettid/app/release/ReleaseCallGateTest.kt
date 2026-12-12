@@ -30,8 +30,8 @@ import org.junit.Test
 
 /**
  * The release's own configuration (owner decision 2026-11-14: calls in every build, release included): its BuildConfig
- * and its classpath, before R8 (the APK itself is `checkReleaseApk`'s). Only this variant compiles it
- * (`src/testRelease`), and CI runs it (`:app:testFullReleaseUnitTest`):
+ * and its classpath, before R8 (the APK itself is `checkFossReleaseApk`'s). Only this variant compiles it
+ * (`src/testRelease`), and CI runs it (`:app:testFossReleaseUnitTest`):
  * - the release binds `:core:calls`' controller (the reference below does not compile without `src/calls`);
  * - nothing of the call tests is on: `CALLS_TEST` is false and the media config is the known-good default;
  * - what a member sees follows whether the vault is open on this phone alone: the conversation's button, Call and the

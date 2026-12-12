@@ -16,7 +16,7 @@ import org.junit.Test
 /**
  * Calls are in every build, release included (owner decision 2026-11-14), and every vault the app opens has them, so
  * the button follows whether the vault is open alone (READY, or a call going on). A closed vault and a build without
- * calls show nothing. (`:app:testFullReleaseUnitTest` checks the same
+ * calls show nothing. (`:app:testFossReleaseUnitTest` checks the same
  * table in the release's configuration: ReleaseCallGateTest.)
  */
 @OptIn(ExperimentalCoroutinesApi::class)

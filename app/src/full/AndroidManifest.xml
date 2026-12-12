@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The `full` distribution (Google Play, VettID's own releases): what Google push adds to the app's manifest. -->
+<!-- The `full` distribution (staging and test builds; production ships `foss`): what Google push adds to the app's manifest. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
