@@ -383,8 +383,8 @@ How the two are kept apart:
   (`:app:testDebugUnitTest`, `:app:lintDebug`, `:app:installStaging`,
   `:app:connectedDevStackAndroidTest`, …), and `checkStagingApk` is the `full`
   check as before. There is no `full` release (owner decision 2026-12-12):
-  production ships `foss` alone, and CI checks that `:app:assembleFullRelease`
-  is no task.
+  production ships `foss` alone, and CI checks that no task of the `full`
+  release exists (`:app:assembleFullRelease` is not found).
 
 **Reproducible builds.** F-Droid is to publish the APK that VettID signs,
 after building the same commit itself and finding its own APK identical apart

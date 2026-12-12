@@ -104,12 +104,17 @@ jobs:
       - name: there is no full release variant
         # Production ships the `foss` release alone (owner decision 2026-12-12): the `full` release is not a variant, so
         # an APK of it (Firebase, the production application id) cannot be built or signed by mistake. Each task must be
-        # unknown: a build, or any other failure, fails CI.
+        # not found: a build, an ambiguous name or any other failure fails CI. The app's task list must then hold no
+        # task of the `full` release and no `checkReleaseApk` (a name Gradle reports as ambiguous, not as not found).
         run: |
-          for t in :app:assembleFullRelease :app:bundleFullRelease :app:checkReleaseApk; do
+          for t in :app:assembleFullRelease :app:bundleFullRelease; do
             if ./gradlew --dry-run "$t" > absent.log 2>&1; then echo "$t exists"; exit 1; fi
-            grep -qF "Cannot locate tasks that match '$t'" absent.log || { cat absent.log; echo "$t failed for another reason"; exit 1; }
+            grep -qF "as task '${t##*:}' not found in project ':app'" absent.log || { cat absent.log; echo "$t failed for another reason"; exit 1; }
           done
+          ./gradlew -q :app:tasks --all > tasks.txt
+          grep -qE '^assembleFossRelease( |$)' tasks.txt || { cat tasks.txt; echo "the task list does not read"; exit 1; }
+          rc=0; grep -E '^([A-Za-z0-9_.-]*[Ff]ullRelease[A-Za-z0-9_.-]*|checkReleaseApk)( |$)' tasks.txt || rc=$?
+          [ "$rc" -eq 1 ] || { echo "a task of the full release exists, or the task list could not be read"; exit 1; }
       - name: reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
