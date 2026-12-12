@@ -2,16 +2,16 @@ package com.vettid.feature.onboarding
 
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.OwnerCheckState
 import com.vettid.core.data.vault.OwnerCheckView
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -100,8 +100,12 @@ class OwnerCheckFailedDuringWaitTest {
     @Test
     fun theFailureIsAnnounced() {
         show(OwnerCheckMessage.Failed(FailureKind.NETWORK, null), waitSeconds = 30)
-        rule.onNodeWithTag("owner_check_failed")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive))
+        rule.onNodeWithTag("owner_check_failed").assertExists()
+        // The live region is the card's text column, a child of the tagged card.
+        val card = rule.onAllNodesWithTag("owner_check_failed", useUnmergedTree = true).fetchSemanticsNodes().first()
+        val regions = generateSequence(listOf(card)) { level -> level.flatMap { it.children }.takeIf { it.isNotEmpty() } }
+            .flatten().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Assertive }.toList()
+        assertTrue(regions.isNotEmpty())
     }
 
     @Test

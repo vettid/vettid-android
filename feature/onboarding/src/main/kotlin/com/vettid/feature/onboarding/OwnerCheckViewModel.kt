@@ -307,6 +307,8 @@ class OwnerCheckViewModel @Inject constructor(
         val s = state.value
         if (!s.submitAllowed) return
         val holdOff = holdOffOf(s, Instant.now())
+        // A new check's answer replaces the unlock's: that check's re-read must not write its message over this one's.
+        followUpJob?.cancel()
         // §3.6.5: the entries are not kept past the send (the unlock's kept PIN stays for another password-only try).
         state.update { it.copy(busy = true, message = null, password = "", pin = if (it.pinKept) it.pin else "") }
         // The app leaving and coming back while the request runs keeps no PIN (the generation counts the departures).

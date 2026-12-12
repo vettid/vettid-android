@@ -139,7 +139,7 @@ class OwnerCheckFieldsInViewTest {
         rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
-        rule.onNodeWithTag("owner_check_idle_lock_at").performScrollTo()
+        rule.onNodeWithTag("owner_check_waiting").performScrollTo() // the top of the screen
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_failed").assertIsNotDisplayed()
         state = state.copy(waitSeconds = 29) // a tick of the wait brings nothing
@@ -173,6 +173,10 @@ class OwnerCheckFieldsInViewTest {
         rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
+        // At the top of the screen the card is below the fold: it was in view above because it was brought.
+        rule.onNodeWithTag("owner_check_waiting").performScrollTo()
+        rule.waitForIdle()
+        rule.onNodeWithTag("owner_check_failed").assertIsNotDisplayed()
     }
 
     /** With checks already failed, the "checks left" line under the fields is the group's last: it is brought into view too. */

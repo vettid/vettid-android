@@ -251,6 +251,31 @@ class ProbablyLockedTest {
         assertEquals(OwnerCheckMessage.MaybeCounted(4), vm.screen().message)
     }
 
+    /**
+     * The unlock's re-read is still out when the member sends a check that leaves the vault probably locked: its message
+     * never lands on the new screen, so a read that then finds the vault open shows no stale failure.
+     */
+    @Test
+    fun aNewCheckEndsTheUnlocksReread() = runTest {
+        vault.ownerCheck.value = held(failures = 5)
+        vault.unlockCheckOutcome.value = OwnerCheckOutcome.Failed(FailureKind.NETWORK, null, estimatedLeft = 4)
+        vault.probeTakes = 10_000
+        repeat(2) { vault.probeResults.add(VaultProbe.OPEN) }
+        val vm = OwnerCheckViewModel(vault, vault)
+        vm.start(OwnerCheckMode.GATED)
+        runCurrent()
+        vault.checkResults.add(estimatedZero)
+        vm.setPin("40281795")
+        vm.setPassword("nope")
+        vm.submit()
+        runCurrent()
+        assertEquals(LockWatch.CHECKING, vm.screen().watch)
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(LockWatch.NONE, vm.screen().watch)
+        assertEquals(null, vm.screen().message)
+    }
+
     @Test
     fun theUnlockPathWithTheEstimateAtZeroIsProbablyLocked() = runTest {
         vault.ownerCheck.value = held()
