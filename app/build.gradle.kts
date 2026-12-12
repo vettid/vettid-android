@@ -1401,12 +1401,13 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().matching { it.
 
 // The `full` distribution's per-variant tasks keep the names they had before the distributions (CI, the READMEs and
 // devstack/README.md use them): `:app:testDebugUnitTest` is `:app:testFullDebugUnitTest`, and so on. Without these,
-// a root `./gradlew testDebugUnitTest` would silently skip the app's own tests.
+// a root `./gradlew testDebugUnitTest` would silently skip the app's own tests. The release's unit tests are the
+// production release's, `foss` (above): `testReleaseUnitTest` runs `testFossReleaseUnitTest`.
 afterEvaluate {
     for (type in listOf("debug", "devStack", "staging", "release")) {
         val t = type.cap()
         for ((alias, target) in listOf(
-            "test${t}UnitTest" to "testFull${t}UnitTest",
+            "test${t}UnitTest" to (if (type == "release") "testFossReleaseUnitTest" else "testFull${t}UnitTest"),
             "lint$t" to "lintFull$t",
             "install$t" to "installFull$t",
             "uninstall$t" to "uninstallFull$t",

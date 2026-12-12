@@ -57,13 +57,14 @@ jobs:
       - name: APK contents (staging has no production pins or dev code)
         run: ./gradlew :app:checkStagingApk -PvettidAllowUnpinnedProduction=true
       - name: production APK (no staging or dev code, and no Google proprietary code)
-        # checkFossReleaseApk runs every check of a release APK (checkFossReleaseApkContents) and then the no-Google one.
-        run: ./gradlew :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true
+        # checkFossReleaseApkContents is every check of a release APK; checkFossReleaseApk is the no-Google one. Both are
+        # named, so that neither rests on the dependency between them.
+        run: ./gradlew :app:checkFossReleaseApkContents :app:checkFossReleaseApk -PvettidAllowUnpinnedProduction=true
       # The wallet (:core:chain, bitcoin-kmp, W1) is not in production builds yet, so nothing above builds the F-Droid
       # distribution with it. This step does (no Google code, the library's native code as pinned, WalletApkCheck); it
       # replaces the fossRelease APK built above. (Calls are in every build since 2026-11-14: the steps above check them.)
       - name: F-Droid APK with the wallet (bitcoin-kmp in the foss release, as it will be when the wallet is promoted)
-        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApk -PvettidWalletInRelease=true -PvettidAllowUnpinnedProduction=true
+        run: ./gradlew :app:assembleFossRelease :app:checkFossReleaseApkContents :app:checkFossReleaseApk -PvettidWalletInRelease=true -PvettidAllowUnpinnedProduction=true
       # The release log gate (README "Release log pins"). Every production release build depends on
       # :app:checkReleaseLogPinned; the steps above alone skip it, with -PvettidAllowUnpinnedProduction=true. Production
       # carries no pins yet, so the task must run and fail, naming the missing value: a success, a missing task or any
@@ -97,7 +98,7 @@ jobs:
       - name: release builds depend on the release log gate
         run: |
           # The production release (`foss`), and the `full` one that is not made but must not be made unpinned either.
-          for t in :app:assembleRelease :app:assembleFossRelease :app:testFossReleaseUnitTest :app:assembleFullRelease :app:bundleFullRelease; do
+          for t in :app:assembleRelease :app:assembleFossRelease :app:bundleFossRelease :app:testFossReleaseUnitTest :app:assembleFullRelease :app:bundleFullRelease; do
             ./gradlew --dry-run "$t" > plan.txt
             grep -qx ":app:checkReleaseLogPinned SKIPPED" plan.txt || { echo "$t does not run :app:checkReleaseLogPinned"; exit 1; }
           done
