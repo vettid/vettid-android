@@ -13,6 +13,8 @@ import com.vettid.core.vault.VaultMessage
 import com.vettid.core.vault.VaultOpException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -421,6 +423,8 @@ class OwnerCheckManager(
         val answered = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { attempt { readStatus() }.isSuccess } == true
         // The member API's `unlocked` is not an answer (the host saw a lease, not the enclave); only `locked` is taken.
         val api = if (answered) null else attempt { memberState() }.getOrNull()
+        // Cancelled during a read (a reader may have taken the cancellation for no answer): no result, and no lock applied.
+        currentCoroutineContext().ensureActive()
         val apiAnswered = api != null
         return when {
             // The member locked the vault, or it was wiped or unlocked, during the read: the result is stale and dropped.

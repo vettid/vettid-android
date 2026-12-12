@@ -297,8 +297,9 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
             val messageInView = remember { BringIntoViewRequester() }
             val bringFields = fields && state.mode != OwnerCheckMode.HOLD_OFF
             // A failure is brought into view whenever it shows, a wait running or the vault probably locked (no fields), once
-            // per failed Lock vault (lockFailures), not again at each second of a wait.
-            val bringFailed = m is OwnerCheckMessage.Failed && state.mode != OwnerCheckMode.HOLD_OFF
+            // per failed Lock vault (lockFailures), not again at each second of a wait. Holding off, only a failed Lock vault
+            // (the member's own tap): the warning stays where the member reads it first when the screen opens.
+            val bringFailed = m is OwnerCheckMessage.Failed && (state.mode != OwnerCheckMode.HOLD_OFF || state.lockFailures > 0)
             var fieldsBrought by remember { mutableStateOf(false) }
             LaunchedEffect(bringFields, bringFailed, m?.let { it::class }, state.lockFailures) {
                 if (bringFailed) {

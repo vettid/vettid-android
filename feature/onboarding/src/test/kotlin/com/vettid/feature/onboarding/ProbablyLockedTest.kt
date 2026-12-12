@@ -276,6 +276,29 @@ class ProbablyLockedTest {
         assertEquals(null, vm.screen().message)
     }
 
+    /**
+     * The re-read ended by a new check answers anyway (a reader that took the cancellation for no answer): its message never
+     * replaces the new check's answer.
+     */
+    @Test
+    fun anEndedRereadThatAnswersAnywayIsDropped() = runTest {
+        vault.ownerCheck.value = held(failures = 5)
+        vault.unlockCheckOutcome.value = OwnerCheckOutcome.Failed(FailureKind.NETWORK, null, estimatedLeft = 4)
+        vault.probeTakes = 10_000
+        vault.probeSwallowsCancel = true
+        val vm = OwnerCheckViewModel(vault, vault)
+        vm.start(OwnerCheckMode.GATED)
+        runCurrent()
+        vault.checkResults.add(OwnerCheckOutcome.BadPassword(3))
+        vm.setPin("40281795")
+        vm.setPassword("nope")
+        vm.submit()
+        runCurrent()
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(OwnerCheckMessage.BadPassword(3), vm.screen().message)
+    }
+
     @Test
     fun theUnlockPathWithTheEstimateAtZeroIsProbablyLocked() = runTest {
         vault.ownerCheck.value = held()

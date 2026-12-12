@@ -165,17 +165,42 @@ class OwnerCheckFieldsInViewTest {
     }
 
     /**
-     * While the vault is probably locked there are no fields: a failed Lock vault still shows and is brought into view. (Here
-     * the whole screen fits without the fields, so this holds the card on screen; the scroll itself is the other tests'.)
+     * While the vault is probably locked there are no fields: a failed Lock vault still shows. (The whole screen fits without
+     * the fields here, so this checks only that the card is on screen; whether it is scrolled to is the other tests'.)
      */
     @Test
-    fun aFailedLockWhileProbablyLockedIsBroughtIntoView() {
+    fun aFailedLockWhileProbablyLockedIsShown() {
         val state = OwnerCheckUiState(
             mode = OwnerCheckMode.GATED, view = longView(), message = failed, watch = LockWatch.CHECKING, lockFailures = 1,
         )
         rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
+    }
+
+    /** Holding off, a Lock vault the member tapped that failed is brought into view, below the warning and its choices. */
+    @Test
+    fun holdingOffAFailedLockIsBroughtIntoView() {
+        var state by mutableStateOf(OwnerCheckUiState(mode = OwnerCheckMode.HOLD_OFF, view = longView()))
+        rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("hold_off_warning").assertIsDisplayed()
+        state = state.copy(message = failed, lockFailures = 1)
+        rule.waitForIdle()
+        rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
+        // At the top of the screen the card is below the fold: it was in view above because it was brought.
+        rule.onNodeWithTag("hold_off_warning").performScrollTo()
+        rule.waitForIdle()
+        rule.onNodeWithTag("owner_check_failed").assertIsNotDisplayed()
+    }
+
+    /** Holding off, a failure shown as the screen opens (no tap of the member's) leaves the warning in view. */
+    @Test
+    fun holdingOffAFailureAtTheOpeningKeepsTheWarningInView() {
+        val state = OwnerCheckUiState(mode = OwnerCheckMode.HOLD_OFF, view = longView(), message = failed)
+        rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("hold_off_warning").assertIsDisplayed()
     }
 
     /** With checks already failed, the "checks left" line under the fields is the group's last: it is brought into view too. */

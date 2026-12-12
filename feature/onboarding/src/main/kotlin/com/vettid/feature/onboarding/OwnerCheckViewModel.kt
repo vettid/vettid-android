@@ -15,6 +15,7 @@ import com.vettid.core.data.vault.VaultRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -369,6 +370,7 @@ class OwnerCheckViewModel @Inject constructor(
         } else if (needsReread(r)) {
             followUpJob = viewModelScope.launch {
                 val probe = repo.probeVault(lockCauseKnown = false) // a lock found here has no known cause
+                ensureActive() // ended by a new check: its answer is the screen's, not this re-read's
                 state.update { it.copy(message = messageAfter(r, probe)) }
             }
         }
