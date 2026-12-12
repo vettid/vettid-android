@@ -15,6 +15,7 @@ import com.vettid.core.data.vault.VaultRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -129,6 +130,8 @@ data class OwnerCheckUiState(
     val lockCauseUnknown: Boolean = false,
     /** (ANDROID-PLAN 0.1.95) The vault has probably locked itself and the app is checking. */
     val watch: LockWatch = LockWatch.NONE,
+    /** The member's Lock vaults that failed on this screen: each failure is brought into view once, even an equal one. */
+    val lockFailures: Int = 0,
 ) {
     val submitAllowed: Boolean
         get() = !busy && !locking && !locked && watch == LockWatch.NONE && waitSeconds == 0L && PinPolicy.wellFormed(pin) &&
@@ -232,7 +235,9 @@ class OwnerCheckViewModel @Inject constructor(
                         it.copy(
                             locked = true, watch = LockWatch.NONE, pin = "", password = "", pinKept = false, unlockedWrong = null,
                             unlockedOpen = false,
-                            waitSeconds = 0L, message = it.message.takeUnless { m -> m is OwnerCheckMessage.Backoff },
+                            // A failed lock's notice goes too: the vault is locked now.
+                            waitSeconds = 0L,
+                            message = it.message.takeUnless { m -> m is OwnerCheckMessage.Backoff || m is OwnerCheckMessage.Failed },
                         )
                     } else {
                         it.copy(locked = false)
@@ -303,6 +308,8 @@ class OwnerCheckViewModel @Inject constructor(
         val s = state.value
         if (!s.submitAllowed) return
         val holdOff = holdOffOf(s, Instant.now())
+        // A new check's answer replaces the unlock's: that check's re-read must not write its message over this one's.
+        followUpJob?.cancel()
         // §3.6.5: the entries are not kept past the send (the unlock's kept PIN stays for another password-only try).
         state.update { it.copy(busy = true, message = null, password = "", pin = if (it.pinKept) it.pin else "") }
         // The app leaving and coming back while the request runs keeps no PIN (the generation counts the departures).
@@ -363,6 +370,7 @@ class OwnerCheckViewModel @Inject constructor(
         } else if (needsReread(r)) {
             followUpJob = viewModelScope.launch {
                 val probe = repo.probeVault(lockCauseKnown = false) // a lock found here has no known cause
+                ensureActive() // ended by a new check: its answer is the screen's, not this re-read's
                 state.update { it.copy(message = messageAfter(r, probe)) }
             }
         }
@@ -440,7 +448,12 @@ class OwnerCheckViewModel @Inject constructor(
     private suspend fun readOnce(): Boolean = readLock.withLock {
         if (state.value.watch == LockWatch.NONE) return@withLock true
         when (repo.probeVault(lockCauseKnown = true)) {
-            VaultProbe.OPEN, VaultProbe.LOCKED -> {
+            VaultProbe.OPEN -> {
+                // The vault is open: a failed Lock vault's notice still says so, and stays.
+                state.update { it.copy(watch = LockWatch.NONE, message = it.message.takeIf { m -> m is OwnerCheckMessage.Failed }) }
+                true
+            }
+            VaultProbe.LOCKED -> {
                 state.update { it.copy(watch = LockWatch.NONE, message = null) }
                 true
             }
@@ -487,8 +500,12 @@ class OwnerCheckViewModel @Inject constructor(
         // comes, is dropped (the member chose to lock).
         checkSeq++
         // The kept PIN goes with the fields: a lock that fails leaves the ordinary check (both fields), not a hidden PIN field.
+        // An earlier lock's failure goes: this lock's own answer replaces it.
         state.update {
-            it.copy(locking = true, busy = false, pin = "", password = "", pinKept = false, unlockedWrong = null, unlockedOpen = false)
+            it.copy(
+                locking = true, busy = false, pin = "", password = "", pinKept = false, unlockedWrong = null, unlockedOpen = false,
+                message = it.message.takeUnless { m -> m is OwnerCheckMessage.Failed },
+            )
         }
         // The member's lock ends the reads: a result that came after it must not say the vault locked for another reason.
         stopReads()
@@ -499,7 +516,10 @@ class OwnerCheckViewModel @Inject constructor(
                 // Not expected (an unconfirmed lock stays pending and is retried), but never silent.
                 // A check still out (its answer dropped) holds back a second one until it returns.
                 state.update {
-                    it.copy(locking = false, message = OwnerCheckMessage.Failed(e.kind, e.code, e.shownCode), awaitingDropped = checkOut)
+                    it.copy(
+                        locking = false, message = OwnerCheckMessage.Failed(e.kind, e.code, e.shownCode), awaitingDropped = checkOut,
+                        lockFailures = it.lockFailures + 1,
+                    )
                 }
                 if (state.value.watch != LockWatch.NONE) runReads() // still probably locked: the reads go on
             }

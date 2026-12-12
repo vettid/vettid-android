@@ -1237,7 +1237,8 @@ class VaultManager(
             acceptsTimeScale = { t -> TimeScales.accepted(t, session?.alt?.let { a -> a::acceptsTimeScale }) },
             storedTimeScale = { local.timeScale },
             // (ANDROID-PLAN 0.1.95) "Probably locked, checking": the member API's word on the vault, and the lock it finds.
-            memberState = { lockSession()?.let { runCatching { guard { vaultStatus(it) } }.getOrNull()?.state } },
+            // A cancelled read ends (it is no answer): the screen that cancelled it must not get its result.
+            memberState = { lockSession()?.let { orNullUnlessCancelled { guard { vaultStatus(it) } }?.state } },
             onFoundLocked = { lockedByNotice() },
         )
     }
@@ -1794,7 +1795,17 @@ class VaultManager(
      * deleted"), and the next try opens the mailbox one.
      */
     private suspend fun lockSession(): Session? =
-        if (enrolledOnThisPhone) runCatching { session(mailboxOnly = sessionGuard.lockMailboxOnly()) }.getOrNull() else null
+        if (enrolledOnThisPhone) orNullUnlessCancelled { session(mailboxOnly = sessionGuard.lockMailboxOnly()) } else null
+
+    /** [runCatching]`.getOrNull()` that lets a cancellation through: a cancelled read ends, it is not "no answer". */
+    @Suppress("TooGenericExceptionCaught", "SwallowedException") // a read that fails for any other reason is no answer
+    private inline fun <T> orNullUnlessCancelled(block: () -> T): T? = try {
+        block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 
     /** This phone's vault for the deletion's checks and markers ([VaultDeletion.heldVaultId]); empty: none. */
     private fun heldVaultId(): String = VaultDeletion.heldVaultId(session?.device?.vaultId, local.vaultId)

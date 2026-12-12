@@ -130,6 +130,9 @@ class OwnerCheckManagerTest {
     /** When set, the member API's answer waits for it (a read that is still running when something else happens). */
     private var memberGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
+    /** The member API's read takes a cancellation for no answer and returns [memberState] (as a `runCatching` would). */
+    private var memberSwallows = false
+
     /** Completed when a probe reaches the member API's read (no sleep to wait for it). */
     private val memberAsked = kotlinx.coroutines.CompletableDeferred<Unit>()
     private var foundLocked = 0
@@ -150,7 +153,7 @@ class OwnerCheckManagerTest {
         now = { nowHook?.also { nowHook = null }?.invoke(); now },
         memberState = {
             memberAsked.complete(Unit)
-            memberGate?.await()
+            if (memberSwallows) runCatching { memberGate?.await() } else memberGate?.await()
             memberState
         },
         onFoundLocked = { foundLocked++ },
@@ -1327,6 +1330,43 @@ class OwnerCheckManagerTest {
         ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
         m.afterCancelledRecovery("975310", "pw")
         assertEquals(0, (m.unlockCheckOutcome.value as OwnerCheckOutcome.Failed).estimatedLeft)
+    }
+
+    /**
+     * A probe cancelled during the member API's read (the screen's re-read ended by a new check) has no result and applies no
+     * lock, even when the read took the cancellation for an answer.
+     */
+    @Test
+    fun aProbeCancelledDuringTheApiReadEndsWithNoLock() = runTest {
+        val ops = opsAt(1).apply { failStatus = true }
+        val m = manager(ops)
+        memberState = "locked"
+        memberSwallows = true
+        memberGate = kotlinx.coroutines.CompletableDeferred()
+        val late = this.async(Dispatchers.Default) { m.probeVault(lockCauseKnown = false) }
+        kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.withTimeout(10_000) { memberAsked.await() } }
+        late.cancel()
+        kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.withTimeout(10_000) { late.join() } }
+        assertTrue(late.isCancelled)
+        assertFalse(m.lockedByOwnerCheck.value)
+        assertEquals(0, foundLocked)
+    }
+
+    /** A probe cancelled during the relay's `vault.status` read ends there: no member API read, no result. */
+    @Test
+    fun aProbeCancelledDuringTheRelayReadEnds() = runTest {
+        val ops = opsAt(1)
+        val m = manager(ops)
+        memberState = "locked"
+        ops.statusGate = kotlinx.coroutines.CompletableDeferred()
+        val before = ops.reads
+        val late = this.async(Dispatchers.Default) { m.probeVault(lockCauseKnown = false) }
+        awaitReads(ops, before + 1)
+        late.cancel()
+        kotlinx.coroutines.withContext(Dispatchers.Default) { kotlinx.coroutines.withTimeout(10_000) { late.join() } }
+        assertTrue(late.isCancelled)
+        assertFalse(memberAsked.isCompleted)
+        assertFalse(m.lockedByOwnerCheck.value)
     }
 
     /** (ANDROID-PLAN 0.1.96) A `vault.locking` of any reason drops a probe that finishes after it, not only the member's own. */

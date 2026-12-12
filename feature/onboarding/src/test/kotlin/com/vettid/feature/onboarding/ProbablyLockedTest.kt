@@ -251,6 +251,55 @@ class ProbablyLockedTest {
         assertEquals(OwnerCheckMessage.MaybeCounted(4), vm.screen().message)
     }
 
+    /**
+     * The unlock's re-read is still out when the member sends a check that leaves the vault probably locked: its message
+     * never lands on the new screen, so a read that then finds the vault open shows no stale failure.
+     */
+    @Test
+    fun aNewCheckEndsTheUnlocksReread() = runTest {
+        vault.ownerCheck.value = held(failures = 5)
+        vault.unlockCheckOutcome.value = OwnerCheckOutcome.Failed(FailureKind.NETWORK, null, estimatedLeft = 4)
+        vault.probeTakes = 10_000
+        repeat(2) { vault.probeResults.add(VaultProbe.OPEN) }
+        val vm = OwnerCheckViewModel(vault, vault)
+        vm.start(OwnerCheckMode.GATED)
+        runCurrent()
+        vault.checkResults.add(estimatedZero)
+        vm.setPin("40281795")
+        vm.setPassword("nope")
+        vm.submit()
+        runCurrent()
+        assertEquals(LockWatch.CHECKING, vm.screen().watch)
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(LockWatch.NONE, vm.screen().watch)
+        assertEquals(null, vm.screen().message)
+    }
+
+    /**
+     * The re-read ended by a new check answers anyway (a reader that took the cancellation for no answer): its message never
+     * replaces the new check's answer.
+     */
+    @Test
+    fun anEndedRereadThatAnswersAnywayIsDropped() = runTest {
+        vault.ownerCheck.value = held(failures = 5)
+        vault.unlockCheckOutcome.value = OwnerCheckOutcome.Failed(FailureKind.NETWORK, null, estimatedLeft = 4)
+        vault.probeTakes = 10_000
+        vault.probeSwallowsCancel = true
+        val vm = OwnerCheckViewModel(vault, vault)
+        vm.start(OwnerCheckMode.GATED)
+        runCurrent()
+        vault.checkResults.add(OwnerCheckOutcome.BadPassword(3))
+        vm.setPin("40281795")
+        vm.setPassword("nope")
+        vm.submit()
+        runCurrent()
+        assertEquals("setup: the check's answer is in first", OwnerCheckMessage.BadPassword(3), vm.screen().message)
+        advanceTimeBy(21_000) // the ended re-read answers after it
+        runCurrent()
+        assertEquals(OwnerCheckMessage.BadPassword(3), vm.screen().message)
+    }
+
     @Test
     fun theUnlockPathWithTheEstimateAtZeroIsProbablyLocked() = runTest {
         vault.ownerCheck.value = held()

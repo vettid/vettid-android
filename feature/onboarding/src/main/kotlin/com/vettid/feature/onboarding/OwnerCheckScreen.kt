@@ -296,16 +296,26 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
             val fieldsInView = remember { BringIntoViewRequester() }
             val messageInView = remember { BringIntoViewRequester() }
             val bringFields = fields && state.mode != OwnerCheckMode.HOLD_OFF
+            // A failure is brought into view whenever it shows, a wait running or the vault probably locked (no fields), once
+            // per failed Lock vault (lockFailures), not again at each second of a wait. Holding off, only a failed Lock vault
+            // (the member's own tap): the warning stays where the member reads it first when the screen opens.
+            val bringFailed = m is OwnerCheckMessage.Failed && (state.mode != OwnerCheckMode.HOLD_OFF || state.lockFailures > 0)
             var fieldsBrought by remember { mutableStateOf(false) }
-            LaunchedEffect(bringFields, m?.let { it::class }) {
+            LaunchedEffect(bringFields, bringFailed, m?.let { it::class }, state.lockFailures) {
+                if (bringFailed) {
+                    withFrameNanos { }
+                    messageInView.bringIntoView()
+                    fieldsBrought = bringFields
+                    return@LaunchedEffect
+                }
                 if (!bringFields) {
                     fieldsBrought = false
                     return@LaunchedEffect
                 }
                 if (m == null && fieldsBrought) return@LaunchedEffect
                 withFrameNanos { }
-                // The wait line takes the message line's place during a backoff: then the fields are brought instead.
-                if ((m is OwnerCheckMessage.MaybeCounted || m is OwnerCheckMessage.Failed) && state.waitSeconds == 0L) {
+                // The wait line takes the "maybe counted" line's place during a backoff: then the fields are brought instead.
+                if (m is OwnerCheckMessage.MaybeCounted && state.waitSeconds == 0L) {
                     messageInView.bringIntoView()
                 } else {
                     fieldsInView.bringIntoView()
@@ -342,12 +352,26 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                     modifier = Modifier.testTag("owner_check_left").bringIntoViewRequester(fieldsInView),
                 )
             }
-            when {
-                state.waitSeconds > 0 -> Text(
+            // A running backoff's wait takes the place of the backoff and "maybe counted" lines, never of a failure: the
+            // member's Lock vault may fail during the wait, and that shows at once (as iOS, vettid-ios#399).
+            if (state.waitSeconds > 0) {
+                Text(
                     stringResource(R.string.ownercheck_backoff_wait, formatWait(state.waitSeconds)),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("owner_check_wait"),
                 )
+            }
+            when {
+                m is OwnerCheckMessage.Failed -> NoticeCard(
+                    NoticeKind.URGENT,
+                    // (ANDROID-PLAN 0.1.57) "Not the holder" under "Your vault moved to a new phone"; an unmapped code named.
+                    if (m.kind == FailureKind.NOT_HOLDER) stringResource(m.kind.titleRes(0)) else title,
+                    failureText(m.kind.messageRes(), m.kind.vaultCode(m.shownCode)),
+                    modifier = Modifier.testTag("owner_check_failed").bringIntoViewRequester(messageInView),
+                    // Read out when it appears: a failure is never silent, on the screen or to a screen reader.
+                    announce = LiveRegionMode.Assertive,
+                )
+                state.waitSeconds > 0 -> Unit
                 m is OwnerCheckMessage.MaybeCounted -> Text(
                     pluralStringResource(R.plurals.unlock_check_maybe_counted, m.atLeast, m.atLeast),
                     style = MaterialTheme.typography.bodyMedium,
@@ -356,13 +380,6 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                 )
                 m is OwnerCheckMessage.Backoff ->
                     Text(stringResource(R.string.ownercheck_backoff), style = MaterialTheme.typography.bodyMedium)
-                // (ANDROID-PLAN 0.1.57) "Not the holder" under "Your vault moved to a new phone"; an unmapped code named.
-                m is OwnerCheckMessage.Failed -> NoticeCard(
-                    NoticeKind.URGENT,
-                    if (m.kind == FailureKind.NOT_HOLDER) stringResource(m.kind.titleRes(0)) else title,
-                    failureText(m.kind.messageRes(), m.kind.vaultCode(m.shownCode)),
-                    modifier = Modifier.testTag("owner_check_failed").bringIntoViewRequester(messageInView),
-                )
                 else -> Unit
             }
         }
