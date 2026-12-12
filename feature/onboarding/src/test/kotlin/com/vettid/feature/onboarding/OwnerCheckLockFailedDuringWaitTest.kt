@@ -85,11 +85,11 @@ class OwnerCheckLockFailedDuringWaitTest {
         runCurrent()
         assertEquals(network, vm.uiState.value.message)
         assertEquals(1, vm.uiState.value.lockFailures)
+        vault.fail["lock"] = VaultFailure(FailureKind.NETWORK) // a scripted failure is used once
         vm.lockVault()
         runCurrent()
         assertEquals(network, vm.uiState.value.message)
         assertEquals(2, vm.uiState.value.lockFailures)
-        vault.fail.remove("lock")
         vm.lockVault()
         runCurrent()
         assertNull("a lock that went through leaves no earlier failure", vm.uiState.value.message)

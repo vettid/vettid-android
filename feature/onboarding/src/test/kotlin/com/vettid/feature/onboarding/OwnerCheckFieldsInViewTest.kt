@@ -164,7 +164,10 @@ class OwnerCheckFieldsInViewTest {
         rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
     }
 
-    /** While the vault is probably locked there are no fields: a failed Lock vault is still brought into view. */
+    /**
+     * While the vault is probably locked there are no fields: a failed Lock vault still shows and is brought into view. (Here
+     * the whole screen fits without the fields, so this holds the card on screen; the scroll itself is the other tests'.)
+     */
     @Test
     fun aFailedLockWhileProbablyLockedIsBroughtIntoView() {
         val state = OwnerCheckUiState(
@@ -173,10 +176,6 @@ class OwnerCheckFieldsInViewTest {
         rule.setContent { OwnerCheckContent(state, actions, onCancel = {}) }
         rule.waitForIdle()
         rule.onNodeWithTag("owner_check_failed").assertIsDisplayed()
-        // At the top of the screen the card is below the fold: it was in view above because it was brought.
-        rule.onNodeWithTag("owner_check_waiting").performScrollTo()
-        rule.waitForIdle()
-        rule.onNodeWithTag("owner_check_failed").assertIsNotDisplayed()
     }
 
     /** With checks already failed, the "checks left" line under the fields is the group's last: it is brought into view too. */
