@@ -16,7 +16,12 @@
 #   --v1-signing-enabled false` and checked with `apksigcopier compare` first (README "F-Droid build");
 # - `./gradlew :app:checkReleaseLogPinned` passes on that commit (README "Release log pins"): the foss release
 #   build depends on it, so the build below fails on an unpinned commit, and VettID signs the foss APK only then;
-# - store listing text and images in this repository (fastlane/metadata/android/en-US/), or Summary/Description here.
+# - store listing text and images in this repository (fastlane/metadata/android/en-US/), or Summary/Description here;
+# - the anti-features below, as the owner approves them (the listing is public).
+#
+# Tested on 2026-12-12 (README "F-Droid build"): `fdroid build --on-server` of this recipe, run as fdroiddata's CI
+# runs it (its buildserver image and pinned fdroidserver), built the foss release, scanner included, byte for byte
+# the same as a local build; the local build, signed as above, passed `apksigcopier compare` against it.
 
 Categories:
   - Security
@@ -50,6 +55,14 @@ Builds:
     # coordinate in the tree that is built; settings.gradle.kts includes it only when the directory exists.
     rm:
       - core/push-fcm
+
+# TetheredNet: the app works only with VettID's own instance of its services (relay, vault, account site): the
+# addresses are built in and a vault must run a release VettID signed, which the app checks. Their software is
+# free (AGPL-3.0: vettid-relay, vettid-vault, vettid.org), so NonFreeNet would not apply on that ground; the
+# services run on AWS (Nitro Enclaves, KMS, Cognito), which an F-Droid reviewer might count. Owner's call.
+AntiFeatures:
+  TetheredNet:
+    en-US: Works only with VettID's own relay, vault and account service.
 
 # The certificate of the APK at `Binaries` (and of every later one).
 AllowedAPKSigningKeys: 31a19613aa10f209e08945f947f94f7ce3e6e5ac342457ff9969a67986928e65
