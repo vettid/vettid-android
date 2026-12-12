@@ -342,12 +342,24 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                     modifier = Modifier.testTag("owner_check_left").bringIntoViewRequester(fieldsInView),
                 )
             }
-            when {
-                state.waitSeconds > 0 -> Text(
+            // A running backoff's wait takes the place of the backoff and "maybe counted" lines, never of a failure: the
+            // member's Lock vault may fail during the wait, and that shows at once (as iOS, vettid-ios#399).
+            if (state.waitSeconds > 0) {
+                Text(
                     stringResource(R.string.ownercheck_backoff_wait, formatWait(state.waitSeconds)),
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("owner_check_wait"),
                 )
+            }
+            when {
+                m is OwnerCheckMessage.Failed -> NoticeCard(
+                    NoticeKind.URGENT,
+                    // (ANDROID-PLAN 0.1.57) "Not the holder" under "Your vault moved to a new phone"; an unmapped code named.
+                    if (m.kind == FailureKind.NOT_HOLDER) stringResource(m.kind.titleRes(0)) else title,
+                    failureText(m.kind.messageRes(), m.kind.vaultCode(m.shownCode)),
+                    modifier = Modifier.testTag("owner_check_failed").bringIntoViewRequester(messageInView),
+                )
+                state.waitSeconds > 0 -> Unit
                 m is OwnerCheckMessage.MaybeCounted -> Text(
                     pluralStringResource(R.plurals.unlock_check_maybe_counted, m.atLeast, m.atLeast),
                     style = MaterialTheme.typography.bodyMedium,
@@ -356,13 +368,6 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                 )
                 m is OwnerCheckMessage.Backoff ->
                     Text(stringResource(R.string.ownercheck_backoff), style = MaterialTheme.typography.bodyMedium)
-                // (ANDROID-PLAN 0.1.57) "Not the holder" under "Your vault moved to a new phone"; an unmapped code named.
-                m is OwnerCheckMessage.Failed -> NoticeCard(
-                    NoticeKind.URGENT,
-                    if (m.kind == FailureKind.NOT_HOLDER) stringResource(m.kind.titleRes(0)) else title,
-                    failureText(m.kind.messageRes(), m.kind.vaultCode(m.shownCode)),
-                    modifier = Modifier.testTag("owner_check_failed").bringIntoViewRequester(messageInView),
-                )
                 else -> Unit
             }
         }
