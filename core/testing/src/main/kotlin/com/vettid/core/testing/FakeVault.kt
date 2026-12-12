@@ -870,27 +870,34 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
      */
     var probeSwallowsCancel = false
 
+    /** Waits [probeTakes]; true: it was cancelled and [probeSwallowsCancel] took that for no answer, after [probeTakes] more. */
+    @Suppress("SwallowedException") // the point: a reader that takes a cancellation for no answer
+    private suspend fun probeWait(): Boolean = when {
+        probeTakes <= 0 -> false
+        !probeSwallowsCancel -> {
+            kotlinx.coroutines.delay(probeTakes)
+            false
+        }
+        else -> try {
+            kotlinx.coroutines.delay(probeTakes)
+            false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { kotlinx.coroutines.delay(probeTakes) }
+            true
+        }
+    }
+
     override suspend fun probeVault(lockCauseKnown: Boolean): VaultProbe {
         call("probeVault")
         onProbe()
         probing++
         maxConcurrentProbes = maxOf(maxConcurrentProbes, probing)
-        try {
-            if (probeTakes > 0) {
-                if (probeSwallowsCancel) {
-                    try {
-                        kotlinx.coroutines.delay(probeTakes)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { kotlinx.coroutines.delay(probeTakes) }
-                        return VaultProbe.NO_ANSWER
-                    }
-                } else {
-                    kotlinx.coroutines.delay(probeTakes)
-                }
-            }
+        val swallowed = try {
+            probeWait()
         } finally {
             probing--
         }
+        if (swallowed) return VaultProbe.NO_ANSWER
         val r = probeResults.removeFirstOrNull() ?: VaultProbe.NO_ANSWER
         if (r == VaultProbe.LOCKED) {
             lockCauseUnknown.value = !lockCauseKnown
