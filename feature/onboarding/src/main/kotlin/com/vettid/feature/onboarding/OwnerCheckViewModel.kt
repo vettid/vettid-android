@@ -129,6 +129,8 @@ data class OwnerCheckUiState(
     val lockCauseUnknown: Boolean = false,
     /** (ANDROID-PLAN 0.1.95) The vault has probably locked itself and the app is checking. */
     val watch: LockWatch = LockWatch.NONE,
+    /** The member's Lock vaults that failed on this screen: each failure is brought into view once, even an equal one. */
+    val lockFailures: Int = 0,
 ) {
     val submitAllowed: Boolean
         get() = !busy && !locking && !locked && watch == LockWatch.NONE && waitSeconds == 0L && PinPolicy.wellFormed(pin) &&
@@ -232,7 +234,9 @@ class OwnerCheckViewModel @Inject constructor(
                         it.copy(
                             locked = true, watch = LockWatch.NONE, pin = "", password = "", pinKept = false, unlockedWrong = null,
                             unlockedOpen = false,
-                            waitSeconds = 0L, message = it.message.takeUnless { m -> m is OwnerCheckMessage.Backoff },
+                            // A failed lock's notice goes too: the vault is locked now.
+                            waitSeconds = 0L,
+                            message = it.message.takeUnless { m -> m is OwnerCheckMessage.Backoff || m is OwnerCheckMessage.Failed },
                         )
                     } else {
                         it.copy(locked = false)
@@ -440,7 +444,12 @@ class OwnerCheckViewModel @Inject constructor(
     private suspend fun readOnce(): Boolean = readLock.withLock {
         if (state.value.watch == LockWatch.NONE) return@withLock true
         when (repo.probeVault(lockCauseKnown = true)) {
-            VaultProbe.OPEN, VaultProbe.LOCKED -> {
+            VaultProbe.OPEN -> {
+                // The vault is open: a failed Lock vault's notice still says so, and stays.
+                state.update { it.copy(watch = LockWatch.NONE, message = it.message.takeIf { m -> m is OwnerCheckMessage.Failed }) }
+                true
+            }
+            VaultProbe.LOCKED -> {
                 state.update { it.copy(watch = LockWatch.NONE, message = null) }
                 true
             }
@@ -487,8 +496,12 @@ class OwnerCheckViewModel @Inject constructor(
         // comes, is dropped (the member chose to lock).
         checkSeq++
         // The kept PIN goes with the fields: a lock that fails leaves the ordinary check (both fields), not a hidden PIN field.
+        // An earlier lock's failure goes: this lock's own answer replaces it.
         state.update {
-            it.copy(locking = true, busy = false, pin = "", password = "", pinKept = false, unlockedWrong = null, unlockedOpen = false)
+            it.copy(
+                locking = true, busy = false, pin = "", password = "", pinKept = false, unlockedWrong = null, unlockedOpen = false,
+                message = it.message.takeUnless { m -> m is OwnerCheckMessage.Failed },
+            )
         }
         // The member's lock ends the reads: a result that came after it must not say the vault locked for another reason.
         stopReads()
@@ -499,7 +512,10 @@ class OwnerCheckViewModel @Inject constructor(
                 // Not expected (an unconfirmed lock stays pending and is retried), but never silent.
                 // A check still out (its answer dropped) holds back a second one until it returns.
                 state.update {
-                    it.copy(locking = false, message = OwnerCheckMessage.Failed(e.kind, e.code, e.shownCode), awaitingDropped = checkOut)
+                    it.copy(
+                        locking = false, message = OwnerCheckMessage.Failed(e.kind, e.code, e.shownCode), awaitingDropped = checkOut,
+                        lockFailures = it.lockFailures + 1,
+                    )
                 }
                 if (state.value.watch != LockWatch.NONE) runReads() // still probably locked: the reads go on
             }

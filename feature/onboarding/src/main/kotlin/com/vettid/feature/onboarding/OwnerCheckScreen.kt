@@ -296,8 +296,17 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
             val fieldsInView = remember { BringIntoViewRequester() }
             val messageInView = remember { BringIntoViewRequester() }
             val bringFields = fields && state.mode != OwnerCheckMode.HOLD_OFF
+            // A failure is brought into view whenever it shows, a wait running or the vault probably locked (no fields), once
+            // per failed Lock vault (lockFailures), not again at each second of a wait.
+            val bringFailed = m is OwnerCheckMessage.Failed && state.mode != OwnerCheckMode.HOLD_OFF
             var fieldsBrought by remember { mutableStateOf(false) }
-            LaunchedEffect(bringFields, m?.let { it::class }) {
+            LaunchedEffect(bringFields, bringFailed, m?.let { it::class }, state.lockFailures) {
+                if (bringFailed) {
+                    withFrameNanos { }
+                    messageInView.bringIntoView()
+                    fieldsBrought = bringFields
+                    return@LaunchedEffect
+                }
                 if (!bringFields) {
                     fieldsBrought = false
                     return@LaunchedEffect
@@ -305,8 +314,7 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                 if (m == null && fieldsBrought) return@LaunchedEffect
                 withFrameNanos { }
                 // The wait line takes the "maybe counted" line's place during a backoff: then the fields are brought instead.
-                // A failure shows beside the wait, so it is brought whether or not a wait runs.
-                if (m is OwnerCheckMessage.Failed || (m is OwnerCheckMessage.MaybeCounted && state.waitSeconds == 0L)) {
+                if (m is OwnerCheckMessage.MaybeCounted && state.waitSeconds == 0L) {
                     messageInView.bringIntoView()
                 } else {
                     fieldsInView.bringIntoView()
@@ -359,6 +367,8 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                     if (m.kind == FailureKind.NOT_HOLDER) stringResource(m.kind.titleRes(0)) else title,
                     failureText(m.kind.messageRes(), m.kind.vaultCode(m.shownCode)),
                     modifier = Modifier.testTag("owner_check_failed").bringIntoViewRequester(messageInView),
+                    // Read out when it appears: a failure is never silent, on the screen or to a screen reader.
+                    announce = LiveRegionMode.Assertive,
                 )
                 state.waitSeconds > 0 -> Unit
                 m is OwnerCheckMessage.MaybeCounted -> Text(

@@ -1,5 +1,11 @@
 package com.vettid.feature.onboarding
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -68,6 +74,34 @@ class OwnerCheckFailedDuringWaitTest {
         show(OwnerCheckMessage.MaybeCounted(2), waitSeconds = 30)
         rule.onNodeWithTag("owner_check_wait").assertExists()
         rule.onNodeWithTag("owner_check_maybe_counted").assertDoesNotExist()
+    }
+
+    /** During a wait with a failure shown: Check and both fields are off, and Lock vault is on. */
+    @Test
+    fun duringAWaitWithAFailureOnlyLockVaultIsOffered() {
+        rule.setContent {
+            OwnerCheckContent(
+                OwnerCheckUiState(
+                    mode = OwnerCheckMode.GATED, view = view, message = OwnerCheckMessage.Failed(FailureKind.NETWORK, null),
+                    waitSeconds = 30, pin = "40281795", password = "correct horse",
+                ),
+                actions,
+                onCancel = {},
+            )
+        }
+        rule.onNodeWithTag("owner_check_failed").assertExists()
+        rule.onNodeWithText(ctx.getString(R.string.ownercheck_submit)).assertIsNotEnabled()
+        rule.onNodeWithTag("owner_check_pin").assertIsNotEnabled()
+        rule.onNodeWithTag("owner_check_password").assertIsNotEnabled()
+        rule.onNodeWithText(ctx.getString(R.string.ownercheck_lock)).assertIsEnabled()
+    }
+
+    /** The failure card is a live region: read out by a screen reader when it appears. */
+    @Test
+    fun theFailureIsAnnounced() {
+        show(OwnerCheckMessage.Failed(FailureKind.NETWORK, null), waitSeconds = 30)
+        rule.onNodeWithTag("owner_check_failed")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive))
     }
 
     @Test
