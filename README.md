@@ -433,6 +433,19 @@ a recovery, not an update (owner decision 2026-10-11). For that:
   unsigned APK (sha256 `7e2cc3f313e3ce32f66dbc86d5d39d7bfd6eff0f94dd0a7fd8095caae505d52b`). A copy signed with a throwaway key
   using the command above passed `apksigcopier compare` against the other build;
   signed with `apksigner`'s defaults it did not.
+- **Checked in F-Droid's build environment on 2026-12-12 at `4f413db3`:** the
+  draft recipe, run as fdroiddata's CI runs `fdroid build` (its
+  `buildserver-trixie` image, fdroidserver at the commit that CI pins,
+  `fdroid build --test --refresh-scanner --on-server`), built the foss release
+  and passed the scanner. Its unsigned APK and a local build of the same
+  commit (`rm -rf core/push-fcm`, Temurin 21.0.12; the image has Debian's
+  21.0.13) were the same bytes (sha256
+  `5d9829eb9b4f677167cd426928e1628b7e2a45f34c7827d91c131ce1af4a3669`), and the
+  local build signed with a throwaway key as above passed `apksigcopier compare`
+  against F-Droid's. Production's release log is not pinned yet, so for this
+  test only the commit had the release builds' dependency on
+  `checkReleaseLogPinned` removed; nothing else changed. Once production is
+  pinned, the recipe builds the release commit as it is.
 - The draft F-Droid metadata is [docs/fdroid/com.vettid.app.yml](docs/fdroid/com.vettid.app.yml)
   (`Binaries`, `AllowedAPKSigningKeys`); it has not been submitted.
 
@@ -511,7 +524,10 @@ pinned yet, so no build runs the check, and:
   to check it, every address they open already serves a newer build (same
   application id and signer, higher `versionCode`) that can.
 
-The listing texts are in `fastlane/metadata/android/en-US/`, drafted and awaiting owner approval.
+The listing texts and five phone screenshots are in `fastlane/metadata/android/en-US/`, drafted and
+awaiting owner approval. The screenshots are the debug app's screen catalog (`--es vettid.start
+screen:<name>`, sample data only, light theme, the status bar in demo mode): `messages.conversation`,
+`connections.detail`, `items`, `approvals.critical`, `calls.in_call`.
 F-Droid reads the listing from that directory (`title.txt`, `short_description.txt` of at
 most 80 characters, `full_description.txt`, `images/icon.png`,
 `images/phoneScreenshots/`, `changelogs/<versionCode>.txt`).
