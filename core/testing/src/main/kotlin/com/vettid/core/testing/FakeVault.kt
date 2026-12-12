@@ -864,7 +864,10 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     var onProbe: () -> Unit = {}
     private var probing = 0
 
-    /** A [probeVault] cancelled while it takes [probeTakes] answers no answer instead of ending (a reader that swallowed it). */
+    /**
+     * A [probeVault] cancelled while it takes [probeTakes] goes on for [probeTakes] more and answers no answer instead of
+     * ending (a reader that swallowed the cancellation and finished its read).
+     */
     var probeSwallowsCancel = false
 
     override suspend fun probeVault(lockCauseKnown: Boolean): VaultProbe {
@@ -878,6 +881,7 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
                     try {
                         kotlinx.coroutines.delay(probeTakes)
                     } catch (e: kotlinx.coroutines.CancellationException) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { kotlinx.coroutines.delay(probeTakes) }
                         return VaultProbe.NO_ANSWER
                     }
                 } else {

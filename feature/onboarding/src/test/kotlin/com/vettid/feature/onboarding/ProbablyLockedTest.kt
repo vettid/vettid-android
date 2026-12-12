@@ -294,7 +294,8 @@ class ProbablyLockedTest {
         vm.setPassword("nope")
         vm.submit()
         runCurrent()
-        advanceTimeBy(11_000)
+        assertEquals("setup: the check's answer is in first", OwnerCheckMessage.BadPassword(3), vm.screen().message)
+        advanceTimeBy(21_000) // the ended re-read answers after it
         runCurrent()
         assertEquals(OwnerCheckMessage.BadPassword(3), vm.screen().message)
     }
