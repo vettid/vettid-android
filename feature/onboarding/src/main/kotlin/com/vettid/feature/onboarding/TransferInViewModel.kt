@@ -239,7 +239,8 @@ class TransferInViewModel @Inject constructor(
 
     /**
      * The input attempt: taken by a code as it is submitted or scanned ([start]), and bumped by [again], Back from a first
-     * step and a new scan or paste. A code check (and [begin]'s refusal) writes its text only while its attempt is current;
+     * step, a new scan or paste, a change to the pasted text ([setInput]) and a dropped connection ([drop]). A code check
+     * (and [begin]'s refusal) writes its text only while its attempt is current;
      * one whose attempt has passed is a check whose screen was left ([leftMeanwhile]): a waiting transfer it saw is still
      * waited for, since that is about the transfer, not the input.
      */
@@ -336,14 +337,14 @@ class TransferInViewModel @Inject constructor(
         return step == TransferInStep.INTRO || step == TransferInStep.SCAN || step == TransferInStep.PASTE
     }
 
-    override fun scan() {
-        inputAttempt++
-        state.update { it.copy(step = TransferInStep.SCAN, inputProblem = null, error = null) }
-    }
+    override fun scan() = newInput(TransferInStep.SCAN)
 
-    override fun paste() {
+    override fun paste() = newInput(TransferInStep.PASTE)
+
+    /** A new scan or paste: a new input attempt. */
+    private fun newInput(step: TransferInStep) {
         inputAttempt++
-        state.update { it.copy(step = TransferInStep.PASTE, inputProblem = null, error = null) }
+        state.update { it.copy(step = step, inputProblem = null, error = null) }
     }
 
     /** No cancel, Back or new code while the settlement window runs. */
@@ -376,7 +377,11 @@ class TransferInViewModel @Inject constructor(
 
     private fun backFromAFirstStep() {
         inputAttempt++
-        if (!readBackSkipped) return state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null) }
+        if (!readBackSkipped) {
+            state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null) }
+            // A stopped move a stale check left to this input is told now, unless a check is still running (it tells it).
+            return if (state.value.busy) Unit else madeUpStoppedMove()
+        }
         // (The #446 pair, L4) A waiting transfer the first read-back left to a code check (refused, or a code of the
         // wrong kind, with its text shown): Back goes to it, not to the first step. Back is held while it is read.
         state.update { it.copy(reading = true) }
@@ -395,7 +400,11 @@ class TransferInViewModel @Inject constructor(
         start(text)
     }
 
-    override fun setInput(v: String) = state.update { it.copy(input = v, inputProblem = null) }
+    override fun setInput(v: String) {
+        // A changed text is a new input: a check of the old one writes nothing on it, nor starts the old code.
+        if (v != state.value.input) inputAttempt++
+        state.update { it.copy(input = v, inputProblem = null) }
+    }
 
     override fun submitInput() = start(state.value.input)
 
@@ -440,7 +449,7 @@ class TransferInViewModel @Inject constructor(
             val step = state.value.step
             val current = attempt == inputAttempt
             when {
-                !own -> expiredNotOwn(current, turn)
+                !own -> expiredNotOwn(attempt, turn)
                 !current -> staleMeanwhile(waiting)
                 step != TransferInStep.SCAN && step != TransferInStep.PASTE -> leftMeanwhile(waiting)
                 waiting != null -> resumeWaiting(waiting) // its own move, still waiting: no new connection
@@ -455,14 +464,14 @@ class TransferInViewModel @Inject constructor(
      * transfer); a waiting transfer is waited for behind it. A stale check on a new input's step makes no stopped move up
      * there: that input owns the screen.
      */
-    private suspend fun expiredNotOwn(current: Boolean, turn: Int) {
-        if (current) state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) }
+    private suspend fun expiredNotOwn(attempt: Int, turn: Int) {
+        if (attempt == inputAttempt) state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) }
         val w = readWaiting()
         if (turn != confirmations) return
-        if (w == null) {
-            if (current || !onAnInputStep()) madeUpStoppedMove()
-        } else {
-            supersedeStoppedMove() // a live transfer: no stopped move
+        when {
+            w != null -> supersedeStoppedMove() // a live transfer: no stopped move
+            // Compared again after the read: an input started meanwhile owns the screen.
+            attempt == inputAttempt || !onAnInputStep() -> madeUpStoppedMove()
         }
         waitBehind(w)
     }
@@ -554,7 +563,8 @@ class TransferInViewModel @Inject constructor(
     private suspend fun staleMeanwhile(waiting: TransferInWaiting?) {
         if (!onAnInputStep()) return leftMeanwhile(waiting)
         if (waiting != null) supersedeStoppedMove()
-        waitBehind(readWaiting())
+        // A transfer it saw waiting that could not be read again may still wait: Back reads it back.
+        waitBehind(readWaitingResult().also { if (it.isFailure && waiting != null) readBackSkipped = true }.getOrNull())
     }
 
     private fun onAnInputStep() = state.value.step == TransferInStep.SCAN || state.value.step == TransferInStep.PASTE
@@ -672,12 +682,8 @@ class TransferInViewModel @Inject constructor(
             val sas = try {
                 move.transferIn(text)
             } catch (e: VaultFailure) {
-                // Its refusal is written only on its own input attempt; a stale one still frees a screen left connecting.
-                if (attempt == inputAttempt) {
-                    connectFailed(from, e)
-                } else if (state.value.step == TransferInStep.CONNECTING) {
-                    state.update { it.copy(step = from, busy = false, confirmCancel = false) }
-                }
+                // Its refusal is written only on its own input attempt.
+                if (attempt == inputAttempt) connectFailed(from, e)
                 // (#18128) Refused while a transfer to this phone waits (a skipped read-back's, or one that landed while
                 // this code connected): its approval is waited for behind the text.
                 if (waiter === coroutineContext[Job]) waiter = null // this connection's own job, ending

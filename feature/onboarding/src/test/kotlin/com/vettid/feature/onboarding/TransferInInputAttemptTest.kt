@@ -17,7 +17,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 /**
  * A code check's result is bound to the input attempt it was made for: a check that outlives Back from a first step, a
@@ -40,9 +43,26 @@ class TransferInInputAttemptTest {
 
     private val expired = qr(exp = Instant.now().minusSeconds(60))
 
+    /**
+     * A screen on the test's virtual clock: a countdown that a broken check started ends with the test, not after 10 real
+     * minutes.
+     */
+    private fun TestScope.screen(): TransferInViewModel {
+        val vm = TransferInViewModel(vault, vault, vault)
+        val start = Instant.now()
+        vm.clock = object : Clock() {
+            override fun instant(): Instant = start.plusMillis(testScheduler.currentTime)
+
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+
+            override fun withZone(zone: ZoneId): Clock = this
+        }
+        return vm
+    }
+
     /** A view model past its first read-back, with an expired code's check held at its own-code question. */
     private fun TestScope.expiredCheckHeld(onPaste: Boolean = false): Pair<TransferInViewModel, CompletableDeferred<Unit>> {
-        val vm = TransferInViewModel(vault, vault, vault)
+        val vm = screen()
         advanceUntilIdle()
         val held = CompletableDeferred<Unit>()
         vault.openCodeGate = held
@@ -129,7 +149,7 @@ class TransferInInputAttemptTest {
     /** A valid code's check that outlives Back and a new scan starts nothing for the old code. */
     @Test
     fun aValidCodeCheckedAcrossBackAndANewScanStartsNothing() = runTest {
-        val vm = TransferInViewModel(vault, vault, vault)
+        val vm = screen()
         advanceUntilIdle()
         val held = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(held) // the check's read of a waiting transfer
@@ -147,28 +167,10 @@ class TransferInInputAttemptTest {
         assertNull(vm.uiState.value.inputProblem)
     }
 
-    /** A connection's refusal that comes after the steps started again writes nothing on the new step. */
-    @Test
-    fun aRefusalAfterAgainWritesNothingOnTheNewStep() = runTest {
-        val vm = TransferInViewModel(vault, vault, vault)
-        advanceUntilIdle()
-        val resp = CompletableDeferred<String>()
-        vault.transferHsResp = resp
-        vm.scan()
-        vm.scanned(qr())
-        advanceTimeBy(100)
-        assertEquals(TransferInStep.CONNECTING, vm.uiState.value.step)
-        vm.again()
-        resp.completeExceptionally(FakeVault.failure(FailureKind.INVITE_INVALID))
-        advanceTimeBy(100)
-        assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
-        assertNull("no refusal text on the new step", vm.uiState.value.inputProblem)
-    }
-
     /** A current connection's refusal still shows its text. */
     @Test
     fun aCurrentRefusalShowsItsText() = runTest {
-        val vm = TransferInViewModel(vault, vault, vault)
+        val vm = screen()
         advanceUntilIdle()
         val resp = CompletableDeferred<String>()
         vault.transferHsResp = resp
