@@ -16,10 +16,15 @@ import org.junit.Test
 class TransferInStaleCheckTest : TransferInWaitingFixture() {
     @Test
     fun aStaleCheckOnANewScanLeavesTheScreenToIt() = runTest {
-        val vm = readBackFailedThenPasted(other) // the first read-back failed: a transfer may wait (it does)
+        val vm = waitingFor(120)
+        // The screen's first read-back answers while the check holds the busy mark, so it is skipped (left to the check);
+        // the check's own read of the waiting transfer is held.
         val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(CompletableDeferred(Unit))
         vault.waitingGates.addLast(held)
-        vm.submitInput() // the check's read of the waiting transfer, held
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
         advanceTimeBy(100)
         vm.scan() // a new input
         vault.calls.clear()
