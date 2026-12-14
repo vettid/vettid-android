@@ -80,28 +80,29 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         assertNull(vm.uiState.value.error)
     }
 
-    /** A check that started and ended while Back's read was out keeps its own text: Back's failure is not written over it. */
-    @Test
-    fun aBackReadFailingAfterACheckEndedLeavesItsText() = runTest {
-        for (code in listOf("not a transfer code", expiredOther)) {
-            val vm = backWayKeptOn(TransferInStep.PASTE)
-            vm.setInput(code)
-            val backRead = CompletableDeferred<Unit>()
-            vault.waitingGates.addLast(backRead)
-            vm.back() // its read is held
-            advanceTimeBy(100)
-            vm.submitInput() // checked and ended meanwhile
-            advanceTimeBy(100)
-            val problem = vm.uiState.value.inputProblem
-            assertNotNull("the check said nothing", problem)
-            backRead.complete(Unit)
-            advanceTimeBy(100)
-            assertNull("Back's failure was written over the check's text ($code)", vm.uiState.value.error)
-            assertEquals(problem, vm.uiState.value.inputProblem)
-            vault.waitingFailure = null
-            vault.waitingGates.clear()
-        }
+    /** A check of [code] that starts and ends while Back's read is out keeps its own text: Back's is not written over it. */
+    private fun TestScope.aCheckEndsBeforeBacksReadFails(code: String) {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vm.setInput(code)
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.submitInput() // checked and ended meanwhile
+        advanceTimeBy(100)
+        val problem = vm.uiState.value.inputProblem
+        assertNotNull("the check said nothing", problem)
+        backRead.complete(Unit)
+        advanceTimeBy(100)
+        assertNull("Back's failure was written over the check's text", vm.uiState.value.error)
+        assertEquals(problem, vm.uiState.value.inputProblem)
     }
+
+    @Test
+    fun aLocallyRefusedCodeKeepsItsTextOverAFailedBack() = runTest { aCheckEndsBeforeBacksReadFails("not a transfer code") }
+
+    @Test
+    fun anExpiredCodeKeepsItsTextOverAFailedBack() = runTest { aCheckEndsBeforeBacksReadFails(expiredOther) }
 
     @Test
     fun leavingAfterAFailedBackShowsTheFirstStepWithoutIt() = runTest {
