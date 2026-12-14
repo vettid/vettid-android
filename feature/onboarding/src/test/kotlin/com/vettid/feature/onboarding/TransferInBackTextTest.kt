@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -77,6 +78,29 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
         assertNull(vm.uiState.value.error)
+    }
+
+    /** A check that started and ended while Back's read was out keeps its own text: Back's failure is not written over it. */
+    @Test
+    fun aBackReadFailingAfterACheckEndedLeavesItsText() = runTest {
+        for (code in listOf("not a transfer code", expiredOther)) {
+            val vm = backWayKeptOn(TransferInStep.PASTE)
+            vm.setInput(code)
+            val backRead = CompletableDeferred<Unit>()
+            vault.waitingGates.addLast(backRead)
+            vm.back() // its read is held
+            advanceTimeBy(100)
+            vm.submitInput() // checked and ended meanwhile
+            advanceTimeBy(100)
+            val problem = vm.uiState.value.inputProblem
+            assertNotNull("the check said nothing", problem)
+            backRead.complete(Unit)
+            advanceTimeBy(100)
+            assertNull("Back's failure was written over the check's text ($code)", vm.uiState.value.error)
+            assertEquals(problem, vm.uiState.value.inputProblem)
+            vault.waitingFailure = null
+            vault.waitingGates.clear()
+        }
     }
 
     @Test

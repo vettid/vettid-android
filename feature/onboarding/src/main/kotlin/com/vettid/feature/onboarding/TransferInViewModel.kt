@@ -236,6 +236,7 @@ class TransferInViewModel @Inject constructor(
 
     /** Bumped by each code check as it takes the busy mark: only the check that holds it gives it back. */
     private var busyCheck = 0
+    private var checks = 0 // code checks started ([start]): a failed Back read says nothing over one of them
 
     /**
      * The input attempt: taken by a code as it is submitted or scanned ([start]), and bumped by [again], Back from a first
@@ -411,6 +412,7 @@ class TransferInViewModel @Inject constructor(
     /** Checks the code locally first: nothing is fetched for a code of another kind or an expired one. */
     private fun start(text: String) {
         if (settlingNow()) return
+        checks++
         val attempt = inputAttempt // the attempt this code is checked for
         val problem = when (InviteLinks.parseTransfer(text, Instant.now(clock))) {
             is InviteLinks.TransferParsed.Ok -> null
@@ -634,7 +636,7 @@ class TransferInViewModel @Inject constructor(
         if (!readBackSkipped || state.value.confirmCancel || shownWait) return
         readBackSkipped = false
         val turn = confirmations
-        val attempt = inputAttempt
+        val attempt = inputAttempt to checks
         val read = readWaitingResult()
         val w = read.getOrNull()
         when {
@@ -648,14 +650,13 @@ class TransferInViewModel @Inject constructor(
     }
 
     /**
-     * Back's own failed read ([attempt], else none) is said on its input attempt only: Back is never silent. Nor beside a
-     * check of a code submitted meanwhile (it holds the busy mark and says its own).
+     * Back's own failed read ([attempt] and the checks started then, else none) is said on its input attempt only: Back is
+     * never silent. Nor over a check of a code submitted since, running or ended (it says its own), nor beside a running one.
      */
-    private fun readBackFailed(e: Throwable?, attempt: Int?) {
+    private fun readBackFailed(e: Throwable?, attempt: Pair<Int, Int>?) {
         readBackSkipped = true
-        val shown = attempt == inputAttempt && onAFirstStep() && !state.value.busy
-        if (e !is VaultFailure || !shown) return
-        state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
+        val shown = attempt == (inputAttempt to checks) && onAFirstStep() && !state.value.busy
+        if (e is VaultFailure && shown) state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
     }
 
     /**
@@ -787,12 +788,8 @@ class TransferInViewModel @Inject constructor(
             while (true) {
                 val left = Duration.between(Instant.now(clock), deadline).seconds.coerceAtLeast(0)
                 state.update {
-                    it.copy(
-                        secondsLeft = left,
-                        settling = left == 0L,
-                        confirmCancel = it.confirmCancel && left != 0L,
-                        pendingCode = it.pendingCode.takeIf { left != 0L },
-                    )
+                    it.copy(secondsLeft = left, settling = left == 0L, confirmCancel = it.confirmCancel && left != 0L,
+                        pendingCode = it.pendingCode.takeIf { left != 0L })
                 }
                 if (left == 0L) break
                 delay(TICK_MS)
