@@ -122,6 +122,20 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         assertNull("Back's failure stayed beside the check's text", vm.uiState.value.error)
     }
 
+    /** A failed Back, then the same expired code submitted again: the check clears Back's failure and says "expired". */
+    @Test
+    fun aResubmittedExpiredCodeAfterAFailedBackShowsOnlyItsText() = runTest {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vm.setInput(expiredOther)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(FailureKind.NO_RESPONSE, vm.uiState.value.error)
+        vm.submitInput() // unchanged text, asked of the vault
+        advanceTimeBy(100)
+        assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
+        assertNull("Back's failure stayed beside \"expired\"", vm.uiState.value.error)
+    }
+
     /** A failed Back, then the open transfer's own code scanned, then a confirmed cancel: the first step shows no failure. */
     @Test
     fun theFirstStepAfterOwnCodeAndCancelShowsNoOldFailure() = runTest {
