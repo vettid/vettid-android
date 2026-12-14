@@ -286,7 +286,9 @@ class TransferInViewModel @Inject constructor(
         supersedeStoppedMove()
         behind = null
         val deadline = w.startedAt.plus(WINDOW)
-        state.update { it.copy(step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false) }
+        state.update {
+            it.noProblem().copy(step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false)
+        }
         waiter?.cancel()
         waiter = viewModelScope.launch { waitForApproval(deadline) { move.awaitTransferIn() } }
     }
@@ -379,7 +381,7 @@ class TransferInViewModel @Inject constructor(
     private fun backFromAFirstStep() {
         inputAttempt++
         if (!readBackSkipped) {
-            state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null) }
+            state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
             // A stopped move a stale check left to this input is told now, unless a check is still running (it tells it).
             return if (state.value.busy) Unit else madeUpStoppedMove()
         }
@@ -412,7 +414,6 @@ class TransferInViewModel @Inject constructor(
     /** Checks the code locally first: nothing is fetched for a code of another kind or an expired one. */
     private fun start(text: String) {
         if (settlingNow()) return
-        checks++
         val attempt = inputAttempt // the attempt this code is checked for
         val problem = when (InviteLinks.parseTransfer(text, Instant.now(clock))) {
             is InviteLinks.TransferParsed.Ok -> null
@@ -424,15 +425,18 @@ class TransferInViewModel @Inject constructor(
             // so a re-scan of it goes back to that move, never "expired" (and then a new code that would drop it).
             FailureKind.INVITE_EXPIRED -> expiredUnlessOwn(text, attempt)
             null -> beginUnlessAnotherWaits(text, attempt)
-            else -> state.update { it.copy(inputProblem = problem) }
+            else -> state.update { it.noProblem().copy(inputProblem = problem) }.also { checks++ } // a check refused here
         }
     }
+
+    /** A code check starts (asked of the vault): it says its own text, so no older one, nor Back's, stays beside it. */
+    private fun checkStarts() = state.update { it.noProblem().copy(busy = true) }.also { checks++ }
 
     /** An expired code: the open transfer's own goes back to its move; any other is "expired". */
     private fun expiredUnlessOwn(text: String, attempt: Int) {
         // Busy while asked: a repeated camera frame or a quick second scan does not start another (review of #334).
         if (state.value.busy) return
-        state.update { it.copy(busy = true) }
+        checkStarts()
         val turn = confirmations
         val mine = ++busyCheck
         viewModelScope.launch {
@@ -487,7 +491,7 @@ class TransferInViewModel @Inject constructor(
      */
     private fun beginUnlessAnotherWaits(text: String, attempt: Int) {
         if (state.value.busy) return
-        state.update { it.copy(busy = true) }
+        checkStarts()
         val turn = confirmations
         val mine = ++busyCheck
         viewModelScope.launch {
@@ -651,11 +655,12 @@ class TransferInViewModel @Inject constructor(
 
     /**
      * Back's own failed read ([attempt] and the checks started then, else none) is said on its input attempt only: Back is
-     * never silent. Nor over a check of a code submitted since, running or ended (it says its own), nor beside a running one.
+     * never silent. Nor over a check of a code started since, running or ended (it says its own). A check running when the
+     * read began is stale (Back moved the attempt on) and says nothing, so Back's text is shown beside it.
      */
     private fun readBackFailed(e: Throwable?, attempt: Pair<Int, Int>?) {
         readBackSkipped = true
-        val shown = attempt == (inputAttempt to checks) && onAFirstStep() && !state.value.busy
+        val shown = attempt == (inputAttempt to checks) && onAFirstStep()
         if (e is VaultFailure && shown) state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
     }
 
@@ -918,9 +923,7 @@ class TransferInViewModel @Inject constructor(
                 state.update { it.copy(step = pendingFrom, busy = false, sas = null, deadline = null) }
                 begin(next)
             }
-            !readFailed && done && !stillWaiting -> state.update {
-                it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null)
-            }
+            !readFailed && done && !stillWaiting -> state.update { it.firstStep() }
             readFailed -> cancelUnknown()
             else -> {
                 val w = waitingOrNull()
@@ -956,12 +959,7 @@ class TransferInViewModel @Inject constructor(
     override fun leaveStopped() {
         if (!state.value.cancelStopped) return
         viewModelScope.launch { runCatching { move.endStoppedTransferSession() } }
-        state.update {
-            it.copy(
-                step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, cancelNotice = null, cancelUnknown = false,
-                cancelStopped = false, confirmCancel = false,
-            )
-        }
+        state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
     }
 
     /** The transfer that waits, or null when none is found or the read fails. */
@@ -1038,14 +1036,14 @@ class TransferInViewModel @Inject constructor(
         }
         if (turn != confirmations || state.value.step.ended()) return
         state.update { it.copy(busy = false, confirmCancel = false, pendingCode = null) }
-        if (w != null) resumeWaiting(w) else state.update { it.copy(step = TransferInStep.INTRO, sas = null, deadline = null) }
+        if (w != null) resumeWaiting(w) else state.update { it.firstStep() }
     }
 
     private fun drop() {
         inputAttempt++ // a late refusal of the dropped connection writes nothing
         waiter?.cancel()
         ticker?.cancel()
-        state.update { it.dropped() }
+        state.update { it.firstStep() }
         viewModelScope.launch { abandon() }
     }
 
@@ -1103,6 +1101,6 @@ class TransferInViewModel @Inject constructor(
 /** No input problem or failure text. */
 private fun TransferInUiState.noProblem() = copy(inputProblem = null, error = null, errorCode = null, errorShown = null)
 
-/** A transfer dropped: the first step, with nothing of it or of an input's failure left. */
-private fun TransferInUiState.dropped() =
+/** The first step, with nothing of a transfer or of an input's failure left. */
+private fun TransferInUiState.firstStep() =
     noProblem().copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, confirmCancel = false)
