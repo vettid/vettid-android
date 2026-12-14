@@ -214,10 +214,11 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         vault.waitingGates.addLast(backRead)
         vm.back() // its read is held
         advanceTimeBy(100)
+        vault.abandonGate = CompletableDeferred() // the abandon is held: the transfer is still listed
         vm.cancel() // dropped to the first step
         advanceTimeBy(100)
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
-        backRead.complete(Unit) // the read finds the transfer still listed
+        backRead.complete(Unit) // the read finds the transfer
         advanceTimeBy(100)
         assertEquals("a dropped transfer came back", TransferInStep.INTRO, vm.uiState.value.step)
     }

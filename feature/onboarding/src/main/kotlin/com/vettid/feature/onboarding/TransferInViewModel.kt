@@ -649,7 +649,7 @@ class TransferInViewModel @Inject constructor(
             read.isFailure -> readBackFailed(read.exceptionOrNull(), attempt.takeIf { orFirstStep })
             !onAFirstStep() -> Unit
             // Back's own read after a new input or a drop: the screen is theirs; a transfer it saw keeps Back's way to it.
-            orFirstStep && attempt.first != inputAttempt -> readBackSkipped = w != null
+            orFirstStep && attempt.first != inputAttempt -> if (w != null) readBackSkipped = true
             w != null -> state.update { it.noProblem() }.also { resumeWaiting(w) }
             orFirstStep -> state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
         }
