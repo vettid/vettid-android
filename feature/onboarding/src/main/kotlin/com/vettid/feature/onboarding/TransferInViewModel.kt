@@ -402,8 +402,8 @@ class TransferInViewModel @Inject constructor(
 
     override fun setInput(v: String) {
         // A changed text is a new input: a check of the old one writes nothing on it, nor starts the old code.
-        if (v != state.value.input) inputAttempt++
-        state.update { it.copy(input = v, inputProblem = null) }
+        if (v != state.value.input) inputAttempt++ // and no failure text of the old one stays on it
+        state.update { if (v == it.input) it.copy(inputProblem = null) else it.noProblem().copy(input = v) }
     }
 
     override fun submitInput() = start(state.value.input)
@@ -647,10 +647,14 @@ class TransferInViewModel @Inject constructor(
         }
     }
 
-    /** Back's own failed read ([attempt], else none) is said on its input attempt only: Back is never silent. */
+    /**
+     * Back's own failed read ([attempt], else none) is said on its input attempt only: Back is never silent. Nor beside a
+     * check of a code submitted meanwhile (it holds the busy mark and says its own).
+     */
     private fun readBackFailed(e: Throwable?, attempt: Int?) {
         readBackSkipped = true
-        if (e !is VaultFailure || attempt != inputAttempt || !onAFirstStep()) return
+        val shown = attempt == inputAttempt && onAFirstStep() && !state.value.busy
+        if (e !is VaultFailure || !shown) return
         state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
     }
 
@@ -1044,7 +1048,7 @@ class TransferInViewModel @Inject constructor(
         inputAttempt++ // a late refusal of the dropped connection writes nothing
         waiter?.cancel()
         ticker?.cancel()
-        state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, confirmCancel = false) }
+        state.update { it.dropped() }
         viewModelScope.launch { abandon() }
     }
 
@@ -1101,3 +1105,7 @@ class TransferInViewModel @Inject constructor(
 
 /** No input problem or failure text. */
 private fun TransferInUiState.noProblem() = copy(inputProblem = null, error = null, errorCode = null, errorShown = null)
+
+/** A transfer dropped: the first step, with nothing of it or of an input's failure left. */
+private fun TransferInUiState.dropped() =
+    noProblem().copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, confirmCancel = false)
