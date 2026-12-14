@@ -562,9 +562,12 @@ class TransferInViewModel @Inject constructor(
      */
     private suspend fun staleMeanwhile(waiting: TransferInWaiting?) {
         if (!onAnInputStep()) return leftMeanwhile(waiting)
-        if (waiting != null) supersedeStoppedMove()
-        // A transfer it saw waiting that could not be read again may still wait: Back reads it back.
-        waitBehind(readWaitingResult().also { if (it.isFailure && waiting != null) readBackSkipped = true }.getOrNull())
+        // A transfer it saw waiting keeps Back's way to it from now (an edit or Back may come during the reread); only an
+        // answer that nothing waits ends that way.
+        if (waiting != null) supersedeStoppedMove().also { readBackSkipped = true }
+        val read = readWaitingResult()
+        if (read.isSuccess && read.getOrNull() == null) readBackSkipped = false
+        waitBehind(read.getOrNull())
     }
 
     private fun onAnInputStep() = state.value.step == TransferInStep.SCAN || state.value.step == TransferInStep.PASTE
@@ -632,15 +635,11 @@ class TransferInViewModel @Inject constructor(
         readBackSkipped = false
         val turn = confirmations
         val read = readWaitingResult()
-        val overtaken = confirmationSince(turn)
-        // A read that failed while the wait behind the text runs keeps Back's way to the transfer.
-        val keepWay = read.isFailure && waiter?.isActive == true
-        if (overtaken || keepWay) {
-            if (!overtaken && waiter === behind) readBackSkipped = true
-            return
-        }
         val w = read.getOrNull()
         when {
+            confirmationSince(turn) -> Unit
+            // The answer unknown: Back's way is kept and the screen stays (Back tries again).
+            read.isFailure -> readBackSkipped = true
             !onAFirstStep() -> Unit
             w != null -> state.update { it.copy(inputProblem = null, error = null, errorCode = null) }.also { resumeWaiting(w) }
             orFirstStep -> state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null) }
