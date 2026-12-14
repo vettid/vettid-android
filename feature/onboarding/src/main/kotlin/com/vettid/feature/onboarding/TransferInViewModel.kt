@@ -648,6 +648,8 @@ class TransferInViewModel @Inject constructor(
             // The answer unknown: Back's way is kept and the screen stays (Back tries again).
             read.isFailure -> readBackFailed(read.exceptionOrNull(), attempt.takeIf { orFirstStep })
             !onAFirstStep() -> Unit
+            // Back's own read after a new input or a drop: the screen is theirs; a transfer it saw keeps Back's way to it.
+            orFirstStep && attempt.first != inputAttempt -> readBackSkipped = w != null
             w != null -> state.update { it.noProblem() }.also { resumeWaiting(w) }
             orFirstStep -> state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
         }
@@ -656,12 +658,13 @@ class TransferInViewModel @Inject constructor(
     /**
      * Back's own failed read ([attempt] and the checks started then, else none) is said on its input attempt only: Back is
      * never silent. Nor over a check of a code started since, running or ended (it says its own). A check running when the
-     * read began is stale (Back moved the attempt on) and says nothing, so Back's text is shown beside it.
+     * read began is stale (Back moved the attempt on) and says nothing, so Back's text is shown beside it. It replaces the
+     * input's own text ("invalid", "expired"): the member pressed Back since.
      */
     private fun readBackFailed(e: Throwable?, attempt: Pair<Int, Int>?) {
         readBackSkipped = true
         val shown = attempt == (inputAttempt to checks) && onAFirstStep()
-        if (e is VaultFailure && shown) state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
+        if (e is VaultFailure && shown) state.update { it.noProblem().copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
     }
 
     /**

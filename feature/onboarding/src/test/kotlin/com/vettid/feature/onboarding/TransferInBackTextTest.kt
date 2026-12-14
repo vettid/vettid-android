@@ -190,4 +190,72 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         assertNull("the first step showed Back's old failure", vm.uiState.value.error)
     }
+
+    /** An input's own text, then Back with a failed read: Back's failure replaces it, never both at once. */
+    @Test
+    fun backsFailureReplacesTheInputsText() = runTest {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vm.setInput("not a transfer code")
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertEquals(FailureKind.INVITE_INVALID, vm.uiState.value.inputProblem)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(FailureKind.NO_RESPONSE, vm.uiState.value.error)
+        assertNull("both texts shown", vm.uiState.value.inputProblem)
+    }
+
+    /** Back's read in flight, then Cancel: the read finding the transfer does not bring the comparison back. */
+    @Test
+    fun aLateBackReadDoesNotReviveADroppedTransfer() = runTest {
+        val vm = backWayKeptOn(TransferInStep.SCAN)
+        vault.waitingFailure = null
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.cancel() // dropped to the first step
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        backRead.complete(Unit) // the read finds the transfer still listed
+        advanceTimeBy(100)
+        assertEquals("a dropped transfer came back", TransferInStep.INTRO, vm.uiState.value.step)
+    }
+
+    /** A connection refused from the paste step, then Back: the first step without its failure. */
+    @Test
+    fun backFromAConnectFailureShowsTheFirstStepWithoutIt() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.transferInFailure = FakeVault.failure(FailureKind.OTHER, "x")
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.PASTE, vm.uiState.value.step)
+        assertEquals(FailureKind.OTHER, vm.uiState.value.error)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertNull("the first step showed the connection's failure", vm.uiState.value.error)
+    }
+
+    /** Back's read in flight, then a new paste: the screen stays the paste's, and a later Back still reaches the transfer. */
+    @Test
+    fun aNewInputDuringBacksReadKeepsBacksWay() = runTest {
+        val vm = backWayKeptOn(TransferInStep.SCAN)
+        vault.waitingFailure = null
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.paste() // a new input meanwhile
+        backRead.complete(Unit) // the read finds the transfer
+        advanceTimeBy(100)
+        assertEquals("the read took the screen from the new input", TransferInStep.PASTE, vm.uiState.value.step)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals("Back's way to the transfer was lost", TransferInStep.COMPARE, vm.uiState.value.step)
+    }
 }
