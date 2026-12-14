@@ -445,10 +445,16 @@ class TransferInViewModel @Inject constructor(
                     if (current) state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) }
                     val w = readWaiting()
                     if (turn != confirmations) return@launch
-                    if (w == null) madeUpStoppedMove() else supersedeStoppedMove() // a live transfer: no stopped move
+                    // A stale check on a new input's screen makes nothing up there: that input owns it.
+                    if (w == null) {
+                        if (current || !onAnInputStep()) madeUpStoppedMove()
+                    } else {
+                        supersedeStoppedMove() // a live transfer: no stopped move
+                    }
                     waitBehind(w)
                 }
-                !current || step != TransferInStep.SCAN && step != TransferInStep.PASTE -> leftMeanwhile(waiting)
+                !current -> staleMeanwhile(waiting)
+                step != TransferInStep.SCAN && step != TransferInStep.PASTE -> leftMeanwhile(waiting)
                 waiting != null -> resumeWaiting(waiting) // its own move, still waiting: no new connection
                 stillLanding -> showSettling()
                 else -> begin(text, attempt)
@@ -477,10 +483,9 @@ class TransferInViewModel @Inject constructor(
             releaseBusy(mine)
             if (waiting != null) supersedeStoppedMove() // a live transfer: no stopped move
             val step = state.value.step
-            // A screen left, or an input attempt passed (a new scan or paste, Back, again): nothing written or started.
-            if (attempt != inputAttempt || step != TransferInStep.SCAN && step != TransferInStep.PASTE) {
-                return@launch leftMeanwhile(waiting)
-            }
+            // An input attempt passed (a new scan or paste, Back, again), or the screen left: nothing written or started.
+            if (attempt != inputAttempt) return@launch staleMeanwhile(waiting)
+            if (step != TransferInStep.SCAN && step != TransferInStep.PASTE) return@launch leftMeanwhile(waiting)
             val tenMinutes = waiting?.startedAt?.plus(WINDOW)
             when {
                 // (The #446 pair, L2) The waiting transfer's own code goes back to it, with no new connection (CONNECTING
@@ -535,6 +540,19 @@ class TransferInViewModel @Inject constructor(
         if (waiting == null) madeUpStoppedMove() else supersedeStoppedMove()
         waitBehind(readWaiting()) // read again: the transfer the check saw may have ended meanwhile
     }
+
+    /**
+     * A code check whose input attempt passed. On a new input's step (a new scan or paste) it makes nothing up: that input,
+     * and any check it starts, owns the screen, and the skipped read-back and a stopped move are left to it (or to Back). A
+     * waiting transfer it saw is still waited for behind the screen. Elsewhere (Back to the first step) as [leftMeanwhile].
+     */
+    private suspend fun staleMeanwhile(waiting: TransferInWaiting?) {
+        if (!onAnInputStep()) return leftMeanwhile(waiting)
+        if (waiting != null) supersedeStoppedMove()
+        waitBehind(readWaiting())
+    }
+
+    private fun onAnInputStep() = state.value.step == TransferInStep.SCAN || state.value.step == TransferInStep.PASTE
 
     /** The waiting transfer, none, or the read's failure (none and a failure are told apart). */
     private suspend fun readWaitingResult(): Result<TransferInWaiting?> = try {
@@ -649,8 +667,12 @@ class TransferInViewModel @Inject constructor(
             val sas = try {
                 move.transferIn(text)
             } catch (e: VaultFailure) {
-                // Its refusal is written only on its own input attempt.
-                if (attempt == inputAttempt) connectFailed(from, e)
+                // Its refusal is written only on its own input attempt; a stale one still frees a screen left connecting.
+                if (attempt == inputAttempt) {
+                    connectFailed(from, e)
+                } else if (state.value.step == TransferInStep.CONNECTING) {
+                    state.update { it.copy(step = from, busy = false, confirmCancel = false) }
+                }
                 // (#18128) Refused while a transfer to this phone waits (a skipped read-back's, or one that landed while
                 // this code connected): its approval is waited for behind the text.
                 if (waiter === coroutineContext[Job]) waiter = null // this connection's own job, ending
@@ -1003,6 +1025,7 @@ class TransferInViewModel @Inject constructor(
     }
 
     private fun drop() {
+        inputAttempt++ // a late refusal of the dropped connection writes nothing
         waiter?.cancel()
         ticker?.cancel()
         state.update { it.copy(step = TransferInStep.INTRO, busy = false, sas = null, deadline = null, confirmCancel = false) }
