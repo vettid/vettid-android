@@ -648,8 +648,7 @@ class TransferInViewModel @Inject constructor(
             // The answer unknown: Back's way is kept and the screen stays (Back tries again).
             read.isFailure -> readBackFailed(read.exceptionOrNull(), attempt.takeIf { orFirstStep })
             !onAFirstStep() -> Unit
-            // Back's own read after a new input or a drop: the screen is theirs; a transfer it saw keeps Back's way to it.
-            orFirstStep && attempt.first != inputAttempt -> if (w != null) readBackSkipped = true
+            orFirstStep && attempt != (inputAttempt to checks) -> if (w != null) staleBackRead(w)
             w != null -> state.update { it.noProblem() }.also { resumeWaiting(w) }
             orFirstStep -> state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
         }
@@ -665,6 +664,16 @@ class TransferInViewModel @Inject constructor(
         readBackSkipped = true
         val shown = attempt == (inputAttempt to checks) && onAFirstStep()
         if (e is VaultFailure && shown) state.update { it.noProblem().copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
+    }
+
+    /**
+     * Back's own read after a new input, a code check or a drop: the screen is theirs. A transfer it saw keeps Back's way
+     * to it (never cleared here: another check may have set it), and on an input's step its approval is waited for behind
+     * that screen, superseding a stopped move not yet told. On the first step after a drop, the way only.
+     */
+    private fun staleBackRead(w: TransferInWaiting) {
+        readBackSkipped = true
+        if (onAnInputStep()) supersedeStoppedMove().also { waitBehind(w) }
     }
 
     /**

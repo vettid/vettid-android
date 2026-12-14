@@ -259,4 +259,93 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals("Back's way to the transfer was lost", TransferInStep.COMPARE, vm.uiState.value.step)
     }
+
+    /** A code refused here during Back's read: the read finding the transfer leaves "invalid" up, and Back still reaches it. */
+    @Test
+    fun aLocalRefusalDuringBacksReadKeepsItsText() = runTest {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vault.waitingFailure = null
+        vm.setInput("not a transfer code")
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.submitInput() // refused here, during the read
+        advanceTimeBy(100)
+        backRead.complete(Unit) // the read finds the transfer
+        advanceTimeBy(100)
+        assertEquals("the read took the screen from the check", TransferInStep.PASTE, vm.uiState.value.step)
+        assertEquals(FailureKind.INVITE_INVALID, vm.uiState.value.inputProblem)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+    }
+
+    /** A scanned code asked of the vault during Back's read: the read finding the transfer does not drop that check. */
+    @Test
+    fun aScanDuringBacksReadIsNotDropped() = runTest {
+        val vm = backWayKeptOn(TransferInStep.SCAN)
+        vault.waitingFailure = null
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        val own = CompletableDeferred<Unit>()
+        vault.openCodeGate = own
+        vm.scanned(expiredOther) // a check held behind Back's read
+        advanceTimeBy(100)
+        backRead.complete(Unit) // the read finds the transfer
+        advanceTimeBy(100)
+        assertEquals("the read took the screen from the scanned code", TransferInStep.SCAN, vm.uiState.value.step)
+        vault.openCodeGate = null
+        own.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
+    }
+
+    /** An edit during Back's read that finds the transfer: its approval is waited for, and ends the move. */
+    @Test
+    fun anEditDuringBacksReadStillWaitsForTheApproval() = runTest {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vault.waitingFailure = null
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.setInput(vm.uiState.value.input + "y") // an edit meanwhile
+        backRead.complete(Unit) // the read finds the transfer
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.PASTE, vm.uiState.value.step)
+        vault.transferApproval.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("the approval went unnoticed", TransferInStep.DONE, vm.uiState.value.step)
+    }
+
+    /** Back's late read that finds nothing never clears a way to the transfer that a check set meanwhile. */
+    @Test
+    fun anEmptyLateReadKeepsAWayAnotherCheckSet() = runTest {
+        val vm = backWayKeptOn(TransferInStep.PASTE)
+        vault.waitingFailure = null
+        val waiting = vault.waitingTransfer
+        vm.setInput(expiredOther)
+        val old = CompletableDeferred<Unit>()
+        vault.openCodeGate = old
+        vm.submitInput() // an older check, held
+        advanceTimeBy(100)
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vault.openCodeGate = null
+        old.complete(Unit) // the older check ends stale: it saw the transfer and keeps Back's way to it
+        advanceTimeBy(100)
+        vm.scan() // a new input: Back's read is stale too
+        vault.waitingTransfer = null
+        backRead.complete(Unit) // Back's read finds nothing
+        advanceTimeBy(100)
+        vault.waitingTransfer = waiting
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals("the way the check kept was cleared", TransferInStep.COMPARE, vm.uiState.value.step)
+    }
 }
