@@ -223,6 +223,68 @@ class TransferInStaleCheckTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
     }
 
+    /** (p4) Each Back whose read fails says why on the screen it stays on; a Back that reads clears it. */
+    @Test
+    fun aBackWhoseReadFailsSaysWhy() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.waitingTransfer = TransferInWaiting("042817", start.minusSeconds(120))
+        val first = CompletableDeferred<Unit>()
+        val reread = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(first)
+        vault.waitingGates.addLast(reread)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.scan()
+        first.complete(Unit)
+        advanceTimeBy(100)
+        vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x")
+        reread.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("the stale reread's failure was shown on the new input", null, vm.uiState.value.error)
+        repeat(5) { n ->
+            vm.back()
+            advanceTimeBy(100)
+            assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
+            assertEquals("Back $n failed with nothing said", FailureKind.NO_RESPONSE, vm.uiState.value.error)
+            assertFalse(vm.uiState.value.reading)
+        }
+        vault.waitingFailure = null
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.COMPARE, vm.uiState.value.step)
+        assertEquals(null, vm.uiState.value.error)
+    }
+
+    /** A stale check that saw the transfer, whose reread then finds nothing: Back goes to the first step. */
+    @Test
+    fun aRereadThatFindsNothingEndsBacksWay() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.waitingTransfer = TransferInWaiting("042817", start.minusSeconds(120))
+        val first = CompletableDeferred<Unit>()
+        val reread = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(first)
+        vault.waitingGates.addLast(reread)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.scan()
+        first.complete(Unit)
+        advanceTimeBy(100)
+        vault.waitingTransfer = null
+        reread.complete(Unit)
+        advanceTimeBy(100)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+    }
+
     /** Back while an expired code's check holds the busy mark goes to the first step; the check then tells the stopped move. */
     @Test
     fun backWhileACheckIsBusyLeavesTheStoppedMoveToIt() = runTest {

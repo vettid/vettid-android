@@ -634,15 +634,23 @@ class TransferInViewModel @Inject constructor(
         if (!readBackSkipped || state.value.confirmCancel || shownWait) return
         readBackSkipped = false
         val turn = confirmations
+        val attempt = inputAttempt
         val read = readWaitingResult()
         val w = read.getOrNull()
         when {
             confirmationSince(turn) -> Unit
-            // The answer unknown: Back's way is kept and the screen stays (Back tries again).
-            read.isFailure -> readBackSkipped = true
+            // The answer unknown: Back's way is kept and the screen stays (Back tries again). Back's own failed read is
+            // said, on its own input attempt only, so the member sees why nothing happened.
+            read.isFailure -> {
+                readBackSkipped = true
+                val e = read.exceptionOrNull() as? VaultFailure
+                if (orFirstStep && e != null && attempt == inputAttempt && onAFirstStep()) {
+                    state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
+                }
+            }
             !onAFirstStep() -> Unit
-            w != null -> state.update { it.copy(inputProblem = null, error = null, errorCode = null) }.also { resumeWaiting(w) }
-            orFirstStep -> state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null) }
+            w != null -> state.update { it.copy(inputProblem = null, error = null, errorCode = null, errorShown = null) }.also { resumeWaiting(w) }
+            orFirstStep -> state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null, error = null, errorCode = null, errorShown = null) }
         }
     }
 
