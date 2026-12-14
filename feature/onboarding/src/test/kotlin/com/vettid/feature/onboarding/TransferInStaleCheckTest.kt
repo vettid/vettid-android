@@ -259,6 +259,38 @@ class TransferInStaleCheckTest : TransferInWaitingFixture() {
         assertEquals(null, vm.uiState.value.error)
     }
 
+    /** A Back whose read failed, then a Back that finds nothing waiting: the first step, without the old failure. */
+    @Test
+    fun aBackThatFindsNothingAfterAFailedOneClearsItsText() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.waitingTransfer = TransferInWaiting("042817", start.minusSeconds(120))
+        val first = CompletableDeferred<Unit>()
+        val reread = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(first)
+        vault.waitingGates.addLast(reread)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.scan()
+        first.complete(Unit)
+        advanceTimeBy(100)
+        vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x")
+        reread.complete(Unit)
+        advanceTimeBy(100)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(FailureKind.NO_RESPONSE, vm.uiState.value.error)
+        vault.waitingFailure = null
+        vault.waitingTransfer = null
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertEquals("the first step kept Back's old failure", null, vm.uiState.value.error)
+    }
+
     /** A Back whose read fails after a new input was started says nothing on that input. */
     @Test
     fun aBackReadFailingAfterANewInputSaysNothingThere() = runTest {
