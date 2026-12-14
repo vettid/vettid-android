@@ -237,6 +237,7 @@ class TransferInViewModel @Inject constructor(
     /** Bumped by each code check as it takes the busy mark: only the check that holds it gives it back. */
     private var busyCheck = 0
     private var drops = 0 // transfers dropped to the first step ([drop]): a read-back that began before waits for none
+    private var dropping: Job? = null // the latest drop's abandon: every read of the waiting transfer comes after it
     private var checks = 0 // code checks started ([start]): a failed Back read says nothing over one of them
 
     /**
@@ -581,7 +582,7 @@ class TransferInViewModel @Inject constructor(
 
     /** The waiting transfer, none, or the read's failure (none and a failure are told apart). */
     private suspend fun readWaitingResult(): Result<TransferInWaiting?> = try {
-        Result.success(move.transferInWaiting())
+        Result.success(dropping?.join().let { move.transferInWaiting() })
     } catch (e: VaultFailure) {
         Result.failure(e)
     }
@@ -593,7 +594,7 @@ class TransferInViewModel @Inject constructor(
     }
 
     private suspend fun readWaiting(): TransferInWaiting? = try {
-        move.transferInWaiting()
+        dropping?.join().let { move.transferInWaiting() }
     } catch (_: VaultFailure) {
         null
     }
@@ -673,9 +674,8 @@ class TransferInViewModel @Inject constructor(
      * theirs. A transfer it saw keeps Back's way to it (never cleared here: another check may have set it), and on an
      * input's step its approval is waited for behind that screen, superseding a stopped move not yet told. After a drop
      * since the read began (the transfer it saw is being abandoned), the way only, whatever the step. The supersede is a
-     * guard only: no stopped move is owed here, since one is read only when the first read-back found no transfer
-     * ([toldStoppedMove]), the way this read needs is set only by seeing one, and every such sighting supersedes, which
-     * drops a stopped answer read after it (`superseded != at`).
+     * guard: a stopped move can be owed here only when the screen's first read-back failed, so its stopped-move read
+     * ([toldStoppedMove]) ran while a check had seen this transfer; then the supersede is what keeps that notice off.
      */
     private fun staleReadBack(w: TransferInWaiting, dropped: Boolean) {
         readBackSkipped = true
@@ -1063,7 +1063,7 @@ class TransferInViewModel @Inject constructor(
         waiter?.cancel()
         ticker?.cancel()
         state.update { it.firstStep() }
-        viewModelScope.launch { abandon() }
+        dropping = viewModelScope.launch { abandon() }
     }
 
     private suspend fun abandon() {

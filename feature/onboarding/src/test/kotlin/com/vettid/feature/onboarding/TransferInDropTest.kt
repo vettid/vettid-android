@@ -84,4 +84,52 @@ class TransferInDropTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         assertNull("a made-up read-back's failure was shown", vm.uiState.value.error)
     }
+
+    /** A code checked after Cancel, its abandon still on its way: the check reads after it, so it waits for nothing. */
+    @Test
+    fun aCheckAfterADropReadsAfterItsAbandon() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vm.cancel() // dropped; the abandon is held, so the transfer is still listed
+        advanceTimeBy(100)
+        vm.scan()
+        vault.calls.clear()
+        vm.scanned(expiredOther) // a new check meanwhile
+        advanceTimeBy(100)
+        assertFalse("the check acted on the transfer being dropped", "awaitTransferIn" in vault.calls)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
+        assertFalse("a dropped transfer was waited for", "awaitTransferIn" in vault.calls)
+    }
+
+    /** Back after Cancel, the abandon still on its way: Back's read comes after it, so it goes to the first step. */
+    @Test
+    fun backAfterADropReadsAfterItsAbandon() = runTest {
+        val vm = waitingFor(120)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(CompletableDeferred(Unit)) // the first read-back, skipped: Back's way is kept
+        vault.waitingGates.addLast(held)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.scan() // the check is stale: it keeps Back's way to the transfer
+        held.complete(Unit)
+        advanceTimeBy(100)
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vm.cancel()
+        advanceTimeBy(100)
+        vm.scan()
+        vm.back() // its read waits for the abandon
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("Back went to a dropped transfer", TransferInStep.INTRO, vm.uiState.value.step)
+    }
 }
