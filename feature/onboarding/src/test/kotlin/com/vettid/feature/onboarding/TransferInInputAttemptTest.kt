@@ -110,6 +110,20 @@ class TransferInInputAttemptTest {
         assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
     }
 
+    /** The open transfer's own expired code, checked across Back and a new scan, starts nothing for the old code. */
+    @Test
+    fun anOwnExpiredCodeCheckedAcrossBackAndANewScanStartsNothing() = runTest {
+        vault.openTransferCode = expired
+        val (vm, held) = expiredCheckHeld()
+        vm.back()
+        vm.scan()
+        vault.calls.clear()
+        release(held)
+        assertFalse("the old code was started", "transferIn" in vault.calls)
+        assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
+        assertNull(vm.uiState.value.inputProblem)
+    }
+
     /** A valid code's check that outlives Back and a new scan starts nothing for the old code. */
     @Test
     fun aValidCodeCheckedAcrossBackAndANewScanStartsNothing() = runTest {
