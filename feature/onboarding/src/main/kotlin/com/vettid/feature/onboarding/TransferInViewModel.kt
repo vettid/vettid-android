@@ -639,19 +639,19 @@ class TransferInViewModel @Inject constructor(
         val w = read.getOrNull()
         when {
             confirmationSince(turn) -> Unit
-            // The answer unknown: Back's way is kept and the screen stays (Back tries again). Back's own failed read is
-            // said, on its own input attempt only, so the member sees why nothing happened.
-            read.isFailure -> {
-                readBackSkipped = true
-                val e = read.exceptionOrNull() as? VaultFailure
-                if (orFirstStep && e != null && attempt == inputAttempt && onAFirstStep()) {
-                    state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
-                }
-            }
+            // The answer unknown: Back's way is kept and the screen stays (Back tries again).
+            read.isFailure -> readBackFailed(read.exceptionOrNull(), attempt.takeIf { orFirstStep })
             !onAFirstStep() -> Unit
-            w != null -> state.update { it.copy(inputProblem = null, error = null, errorCode = null, errorShown = null) }.also { resumeWaiting(w) }
-            orFirstStep -> state.update { it.copy(step = TransferInStep.INTRO, inputProblem = null, error = null, errorCode = null, errorShown = null) }
+            w != null -> state.update { it.noProblem() }.also { resumeWaiting(w) }
+            orFirstStep -> state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
         }
+    }
+
+    /** Back's own failed read ([attempt], else none) is said on its input attempt only: Back is never silent. */
+    private fun readBackFailed(e: Throwable?, attempt: Int?) {
+        readBackSkipped = true
+        if (e !is VaultFailure || attempt != inputAttempt || !onAFirstStep()) return
+        state.update { it.copy(error = e.kind, errorCode = e.code, errorShown = e.shownCode) }
     }
 
     /**
@@ -725,10 +725,8 @@ class TransferInViewModel @Inject constructor(
             val phoneSecret = vault.usesPhoneSecret
             state.update {
                 // No code check's text over the move's end (the busy text behind which it was waited for).
-                it.copy(
-                    step = TransferInStep.DONE, sas = null, phoneSecret = phoneSecret, confirmCancel = false, pendingCode = null,
-                    inputProblem = null, error = null, errorCode = null, errorShown = null,
-                )
+                it.noProblem()
+                    .copy(step = TransferInStep.DONE, sas = null, phoneSecret = phoneSecret, confirmCancel = false, pendingCode = null)
             }
         } catch (e: VaultFailure) {
             if (counted) ticker?.cancel()
@@ -1100,3 +1098,6 @@ class TransferInViewModel @Inject constructor(
         const val BEHIND_ENDING_MS = 5_000L
     }
 }
+
+/** No input problem or failure text. */
+private fun TransferInUiState.noProblem() = copy(inputProblem = null, error = null, errorCode = null, errorShown = null)
