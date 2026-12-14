@@ -440,19 +440,7 @@ class TransferInViewModel @Inject constructor(
             val step = state.value.step
             val current = attempt == inputAttempt
             when {
-                !own -> {
-                    // Shown only on its own input attempt; Back goes to the transfer.
-                    if (current) state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) }
-                    val w = readWaiting()
-                    if (turn != confirmations) return@launch
-                    // A stale check on a new input's screen makes nothing up there: that input owns it.
-                    if (w == null) {
-                        if (current || !onAnInputStep()) madeUpStoppedMove()
-                    } else {
-                        supersedeStoppedMove() // a live transfer: no stopped move
-                    }
-                    waitBehind(w)
-                }
+                !own -> expiredNotOwn(current, turn)
                 !current -> staleMeanwhile(waiting)
                 step != TransferInStep.SCAN && step != TransferInStep.PASTE -> leftMeanwhile(waiting)
                 waiting != null -> resumeWaiting(waiting) // its own move, still waiting: no new connection
@@ -460,6 +448,23 @@ class TransferInViewModel @Inject constructor(
                 else -> begin(text, attempt)
             }
         }
+    }
+
+    /**
+     * An expired code that is not the open transfer's own: "expired", shown only on its own input attempt (Back goes to the
+     * transfer); a waiting transfer is waited for behind it. A stale check on a new input's step makes no stopped move up
+     * there: that input owns the screen.
+     */
+    private suspend fun expiredNotOwn(current: Boolean, turn: Int) {
+        if (current) state.update { it.copy(inputProblem = FailureKind.INVITE_EXPIRED) }
+        val w = readWaiting()
+        if (turn != confirmations) return
+        if (w == null) {
+            if (current || !onAnInputStep()) madeUpStoppedMove()
+        } else {
+            supersedeStoppedMove() // a live transfer: no stopped move
+        }
+        waitBehind(w)
     }
 
     /**

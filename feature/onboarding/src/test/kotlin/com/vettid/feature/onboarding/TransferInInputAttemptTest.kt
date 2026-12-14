@@ -32,8 +32,10 @@ class TransferInInputAttemptTest {
     private val vault = FakeVault(AppPhase.Setup(SetupStage.VAULT_ELSEWHERE))
 
     private fun qr(exp: Instant = Instant.now().plusSeconds(600)) = String(
-        InviteQr(InviteKind.APP, "https://relay.vettid.test", "abcdefghijklmnopqrstuvwxyz", ByteArray(32) { 1 }, ByteArray(32) { 2 }, exp.epochSecond)
-            .marshal(),
+        InviteQr(
+            InviteKind.APP, "https://relay.vettid.test", "abcdefghijklmnopqrstuvwxyz", ByteArray(32) { 1 }, ByteArray(32) { 2 },
+            exp.epochSecond,
+        ).marshal(),
     )
 
     private val expired = qr(exp = Instant.now().minusSeconds(60))
