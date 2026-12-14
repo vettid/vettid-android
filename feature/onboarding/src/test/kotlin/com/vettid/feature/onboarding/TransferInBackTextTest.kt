@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -347,5 +348,52 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         vm.back()
         advanceTimeBy(100)
         assertEquals("the way the check kept was cleared", TransferInStep.COMPARE, vm.uiState.value.step)
+    }
+
+    /** Back's read in flight, then Cancel and a new scan: the late read waits for no dropped transfer. */
+    @Test
+    fun aLateReadAfterADropAndAScanWaitsForNothing() = runTest {
+        val vm = backWayKeptOn(TransferInStep.SCAN)
+        vault.waitingFailure = null
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vault.abandonGate = CompletableDeferred() // the abandon is held: the transfer is still listed
+        vm.cancel() // dropped to the first step
+        advanceTimeBy(100)
+        vm.scan() // a new input
+        vault.calls.clear()
+        backRead.complete(Unit) // the read finds the dropped transfer
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
+        assertFalse("a dropped transfer was waited for", "awaitTransferIn" in vault.calls)
+    }
+
+    /** A wait behind the screen already running when Back's late read lands: Back's way to the transfer is still kept. */
+    @Test
+    fun aLateReadBesideARunningWaitKeepsBacksWay() = runTest {
+        val vm = waitingFor(120)
+        val held = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(CompletableDeferred(Unit))
+        vault.waitingGates.addLast(held)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        vm.scan()
+        held.complete(Unit) // the stale check waits behind the new scan
+        advanceTimeBy(100)
+        val backRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(backRead)
+        vm.back() // its read is held
+        advanceTimeBy(100)
+        vm.paste() // a new input: Back's read is stale
+        backRead.complete(Unit) // it finds the transfer; the wait behind already runs
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.PASTE, vm.uiState.value.step)
+        vm.back()
+        advanceTimeBy(100)
+        assertEquals("Back's way to the transfer was lost", TransferInStep.COMPARE, vm.uiState.value.step)
     }
 }

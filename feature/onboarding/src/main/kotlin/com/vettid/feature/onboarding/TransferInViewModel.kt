@@ -236,6 +236,7 @@ class TransferInViewModel @Inject constructor(
 
     /** Bumped by each code check as it takes the busy mark: only the check that holds it gives it back. */
     private var busyCheck = 0
+    private var drops = 0 // transfers dropped to the first step ([drop]): a read-back that began before waits for none
     private var checks = 0 // code checks started ([start]): a failed Back read says nothing over one of them
 
     /**
@@ -641,6 +642,7 @@ class TransferInViewModel @Inject constructor(
         readBackSkipped = false
         val turn = confirmations
         val attempt = inputAttempt to checks
+        val dropsAt = drops
         val read = readWaitingResult()
         val w = read.getOrNull()
         when {
@@ -648,7 +650,7 @@ class TransferInViewModel @Inject constructor(
             // The answer unknown: Back's way is kept and the screen stays (Back tries again).
             read.isFailure -> readBackFailed(read.exceptionOrNull(), attempt.takeIf { orFirstStep })
             !onAFirstStep() -> Unit
-            attempt != (inputAttempt to checks) -> if (w != null) staleReadBack(w)
+            attempt != (inputAttempt to checks) -> if (w != null) staleReadBack(w, dropped = dropsAt != drops)
             w != null -> state.update { it.noProblem() }.also { resumeWaiting(w) }
             orFirstStep -> state.update { it.noProblem().copy(step = TransferInStep.INTRO) }
         }
@@ -669,12 +671,12 @@ class TransferInViewModel @Inject constructor(
     /**
      * A read-back (Back's, or one a check made up) after a new input, a code check or a drop since it began: the screen is
      * theirs. A transfer it saw keeps Back's way to it (never cleared here: another check may have set it), and on an
-     * input's step its approval is waited for behind that screen, superseding a stopped move not yet told. On the first
-     * step after a drop, the way only.
+     * input's step its approval is waited for behind that screen, superseding a stopped move not yet told. After a drop
+     * since the read began (the transfer it saw is being abandoned), the way only, whatever the step.
      */
-    private fun staleReadBack(w: TransferInWaiting) {
+    private fun staleReadBack(w: TransferInWaiting, dropped: Boolean) {
         readBackSkipped = true
-        if (onAnInputStep()) supersedeStoppedMove().also { waitBehind(w) }
+        if (!dropped && onAnInputStep()) supersedeStoppedMove().also { waitBehind(w) }
     }
 
     /**
@@ -1054,6 +1056,7 @@ class TransferInViewModel @Inject constructor(
 
     private fun drop() {
         inputAttempt++ // a late refusal of the dropped connection writes nothing
+        drops++
         waiter?.cancel()
         ticker?.cancel()
         state.update { it.firstStep() }
