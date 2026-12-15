@@ -7,9 +7,11 @@ import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.SetupStage
 import com.vettid.core.data.vault.TransferInWaiting
 import com.vettid.core.testing.FakeVault
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import java.time.Clock
 import java.time.Instant
@@ -45,6 +47,20 @@ abstract class TransferInWaitingFixture {
 
             override fun withZone(zone: ZoneId): Clock = this
         }
+        return vm
+    }
+
+    /** On the connecting step (nothing waiting read), with the connection held. */
+    protected fun TestScope.connecting(): TransferInViewModel {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.transferHsResp = CompletableDeferred()
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.CONNECTING, vm.uiState.value.step)
         return vm
     }
 

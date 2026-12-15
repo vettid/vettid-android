@@ -6,6 +6,7 @@ import com.vettid.core.data.vault.TransferInWaiting
 import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -30,9 +31,12 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vault.openCodeGate = own
         vm.scanned(expiredOther) // the check holds the busy mark at its own-code question
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true // the abandon ends, but the read that began before it still sees the transfer
-        vm.cancel() // dropped to the first step
+        val listed = vault.waitingTransfer
+        vault.calls.clear()
+        vm.cancel() // dropped to the first step; the abandon ends and its read-back finds nothing
         advanceTimeBy(100)
+        assertFalse("the drop's own read-back waited", "awaitTransferIn" in vault.calls)
+        vault.waitingTransfer = listed // still listed when the check reads after the drop: its since keeps it unwaited
         vm.scan() // a new input
         vault.calls.clear()
         vault.openCodeGate = null
@@ -56,9 +60,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.setInput(other)
         vm.submitInput()
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true // the abandon ends; the check's read began before it and still sees the transfer
-        vm.cancel() // dropped to the first step while the check reads
+        val listed = vault.waitingTransfer
+        vm.cancel() // dropped to the first step while the check reads; the abandon ends and its read-back finds nothing
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // the check's read began before the drop and still sees the transfer
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         vault.calls.clear()
         held.complete(Unit) // the check's read finds the dropped transfer, still listed
@@ -78,9 +83,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.setInput(other)
         vm.submitInput()
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true
+        val listed = vault.waitingTransfer
         vm.cancel()
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // as the reads begun before the drop see it
         vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x") // every read from now fails
         val madeUp = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(madeUp) // the made-up read-back's own read
@@ -219,9 +225,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         vm.scan()
         vault.abandonFailure = null
-        vault.abandonKeepsPaired = true // the second drop takes; the held read still sees the transfer
-        vm.cancel()
+        val listed = vault.waitingTransfer
+        vm.cancel() // the second drop takes; its own read-back finds nothing
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // the first drop's held read still sees the transfer
         vault.calls.clear()
         restoreRead.complete(Unit)
         advanceTimeBy(100)
