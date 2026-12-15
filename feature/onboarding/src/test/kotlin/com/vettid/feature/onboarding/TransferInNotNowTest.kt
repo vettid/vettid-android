@@ -216,6 +216,25 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         assertFalse(vm.uiState.value.cancelUnknown)
     }
 
+    /**
+     * The completed-move check of a late cancel is judged when it answers: a new start of the steps meanwhile owns the
+     * screen, and the late cancel neither ends the move nor sends it to the first step.
+     */
+    @Test
+    fun aNewStartDuringTheFinishedMoveCheckWins() = runTest {
+        val (vm, abandon) = timedOutDrop(paired = false)
+        val refresh = CompletableDeferred<Unit>()
+        vault.refreshGate = refresh
+        abandon.complete(Unit) // it went, nothing listed: the check of a completed move starts and is held
+        advanceTimeBy(100)
+        vm.again() // the member starts the steps again meanwhile
+        advanceTimeBy(100)
+        val step = vm.uiState.value.step
+        refresh.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("a late cancel's check overrode a new start", step, vm.uiState.value.step)
+    }
+
     /** (L4) A late drop that took clears Back's way that a failed startup read had set: Back reads nothing more. */
     @Test
     fun aLateDropThatTookClearsAnEarlierBacksWay() = runTest {

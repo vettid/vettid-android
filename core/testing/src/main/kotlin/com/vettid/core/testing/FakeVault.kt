@@ -181,8 +181,12 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
     /** When set, what [refresh] reads the phase as (the vault's state read again). */
     var phaseAfterRefresh: AppPhase? = null
 
+    /** When set, [refresh] waits for it after recording the call (a slow read of the vault's state). */
+    var refreshGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun refresh() {
         call("refresh")
+        refreshGate?.await()
         phaseAfterRefresh?.let { phase.value = it }
     }
 
