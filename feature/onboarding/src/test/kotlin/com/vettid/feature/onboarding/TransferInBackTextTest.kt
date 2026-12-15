@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The text a failed Back read shows: gone when the member types or leaves, never written beside a running check. */
@@ -188,8 +189,9 @@ class TransferInBackTextTest : TransferInWaitingFixture() {
         assertEquals(FailureKind.NO_RESPONSE, vm.uiState.value.error)
         vm.cancel()
         advanceTimeBy(100)
-        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
-        assertNull("the first step showed Back's old failure", vm.uiState.value.error)
+        // The drop took, but its reads fail as Back's did: whether a transfer still waits is not known (the unknown state).
+        assertTrue(vm.uiState.value.cancelUnknown)
+        assertNull("Back's old failure was kept", vm.uiState.value.error)
     }
 
     /** An input's own text, then Back with a failed read: Back's failure replaces it, never both at once. */
