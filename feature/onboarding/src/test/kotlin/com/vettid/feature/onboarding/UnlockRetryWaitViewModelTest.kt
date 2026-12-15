@@ -7,6 +7,7 @@ import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,9 +39,11 @@ class UnlockRetryWaitViewModelTest {
         advanceTimeBy(60_000)
         assertEquals(60L, vm.uiState.value.retryWaitSeconds)
         vm.setPin("40281795")
-        assertEquals("typing cleared the countdown", 60L, vm.uiState.value.retryWaitSeconds)
+        assertEquals("typing stopped the countdown", 60L, vm.uiState.value.retryWaitSeconds)
         assertTrue(vm.uiState.value.submitAllowed)
-        vm.submit() // the member's own try before the end: sent, and the countdown goes
+        vm.submit() // the member's own try before the end: sent, and the countdown goes at once
+        runCurrent()
+        assertEquals("a new attempt kept the old countdown", 0L, vm.uiState.value.retryWaitSeconds)
         advanceUntilIdle()
         assertEquals(2, vault.calls.count { it == "unlock" })
         assertEquals(0L, vm.uiState.value.retryWaitSeconds)

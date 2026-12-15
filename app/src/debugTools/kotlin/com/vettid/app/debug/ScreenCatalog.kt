@@ -756,6 +756,16 @@ object ScreenCatalog {
                 NoUnlock,
             )
         },
+        // (Owner a, #28177) The vault's relay refused its registration: the generic text and the wait, counted down.
+        "unlock.retry_wait" to {
+            UnlockContent(
+                UnlockUiState(
+                    loading = false, email = EMAIL, preflight = PreflightInfo(release(3), 3, false, false, null),
+                    message = UnlockMessage.Failed(FailureKind.RETRY, "retry"), retryWaitSeconds = 240,
+                ),
+                NoUnlock,
+            )
+        },
         // #244: the vault took the unlock, but a lock came first: the vault's own, or one still pending here.
         "unlock.not_opened" to {
             UnlockContent(

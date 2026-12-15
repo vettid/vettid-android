@@ -40,6 +40,20 @@ class UnlockRetryWaitTest {
         rule.onNodeWithTag("unlock_pin").assertIsEnabled()
     }
 
+    /** Not beside another message, and not alone once typing cleared the RETRY text. */
+    @Test
+    fun theLineGoesWithTheRetryText() {
+        rule.setContent { UnlockContent(ok.copy(message = null, retryWaitSeconds = 120), actions) }
+        rule.onNodeWithTag("unlock_retry_wait").assertDoesNotExist()
+    }
+
+    @Test
+    fun notBesideAnotherFailure() {
+        val s = ok.copy(message = UnlockMessage.Failed(FailureKind.OTHER, "return_not_started"), retryWaitSeconds = 120)
+        rule.setContent { UnlockContent(s, actions) }
+        rule.onNodeWithTag("unlock_retry_wait").assertDoesNotExist()
+    }
+
     @Test
     fun noWaitNoLine() {
         rule.setContent { UnlockContent(ok.copy(message = UnlockMessage.Failed(FailureKind.RETRY, "retry")), actions) }
