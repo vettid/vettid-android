@@ -184,6 +184,15 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
             advanceTimeBy(100)
             assertTrue("$case: the unknown state went", vm.uiState.value.cancelUnknown)
             vault.waitingFailure = null
+            if (case == "read failed") {
+                // Not known whether a transfer waits: Back's way is kept, so Back from the scan step reads again.
+                val read = CompletableDeferred(Unit)
+                vault.waitingGates.addLast(read)
+                vm.scan()
+                assertTrue(vm.back())
+                advanceTimeBy(100)
+                assertTrue("Back did not read again after a late drop whose read failed", vault.waitingGates.isEmpty())
+            }
             vault.abandonFailure = null
             vault.abandonFailureDrops = false
         }
