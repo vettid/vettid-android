@@ -27,6 +27,7 @@ class StateUnreadableTest {
     fun theOtherSealedRefusalsAreAsBefore() {
         assertEquals(UnlockAttempt.BadPin(30), sealedUnlockRefusal("bad_pin", 30))
         assertEquals(UnlockAttempt.Backoff(60), sealedUnlockRefusal("backoff", 60))
+        assertEquals(UnlockAttempt.Failed(FailureKind.RETRY, "retry", 120), sealedUnlockRefusal("retry", 120))
         assertEquals(UnlockAttempt.RecoveryPending, sealedUnlockRefusal("recovery_pending", 0))
         assertEquals(UnlockAttempt.SignerRefused, sealedUnlockRefusal(SignerWire.CODE_SIGNER_REFUSED, 0))
         assertEquals(UnlockAttempt.StateRollback, sealedUnlockRefusal("state_rollback", 0))

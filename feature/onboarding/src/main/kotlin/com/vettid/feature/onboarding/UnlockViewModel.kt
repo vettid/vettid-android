@@ -144,6 +144,12 @@ data class UnlockUiState(
      * MEMBER-API 1.2.0). Nothing retries by itself: the member's next try (PIN or "Try again") waits for it.
      */
     val serviceWaitSeconds: Long = 0,
+    /**
+     * Seconds until the vault, whose relay refused its registration (`retry` with `retry_after`, at most an hour), asked to
+     * be tried again. Advice only (owner a, #28177): the vault does not enforce it, so Unlock stays usable; the screen counts
+     * it down. A new attempt clears it.
+     */
+    val retryWaitSeconds: Long = 0,
     val recoveryPending: Boolean = false,
     /**
      * A cancel of the recovery did not end it (`bad_pin`, `backoff` while that waits, a failure, a new PIN asked for): the
@@ -320,6 +326,7 @@ data class UnlockUiState(
 
     override fun toString(): String =
         "UnlockUiState(loading=$loading, busy=$busy, message=$message, wait=$waitSeconds, serviceWait=$serviceWaitSeconds, " +
+            "retryWait=$retryWaitSeconds, " +
             "refused=$refused, signerRefused=$signerRefused, " +
             "notRecognised=$notRecognised, erasing=$erasing, checkDue=$checkDue)"
 }
@@ -428,6 +435,7 @@ class UnlockViewModel @Inject constructor(
     @androidx.annotation.VisibleForTesting
     internal var clock: () -> Instant = Instant::now
     private var serviceTicker: Job? = null
+    private var retryTicker: Job? = null
     private var notesJob: Job? = null
 
     init {
@@ -594,7 +602,8 @@ class UnlockViewModel @Inject constructor(
             state.update { judged(it, now) }
             return
         }
-        state.update { it.copy(busy = true, message = null) }
+        retryTicker?.cancel()
+        state.update { it.copy(busy = true, message = null, retryWaitSeconds = 0) }
         viewModelScope.launch {
             // The PIN only unlocks (Rule 3): the update is approved on the release gate's own screen once the vault is open.
             val r = if (cancelRecovery && s.phoneSecret) {
@@ -641,6 +650,8 @@ class UnlockViewModel @Inject constructor(
                     state.update { it.copy(busy = false, pin = "", message = unlockFailedMessage(r, s.keptTransfer)) }
                     // A paused service (503, never proof of anything, never a wipe): wait as it asked, no automatic retry.
                     if (r.kind == FailureKind.SERVICE_PAUSED) startServiceWait(r.retryAfterSeconds)
+                    // A refused relay registration: how long to wait, counted down; nothing is held (advice).
+                    if (r.kind == FailureKind.RETRY) startRetryWait(r.retryAfterSeconds)
                 }
             }
         }
@@ -696,6 +707,19 @@ class UnlockViewModel @Inject constructor(
             while (state.value.serviceWaitSeconds > 0) {
                 delay(TICK_MS)
                 state.update { it.copy(serviceWaitSeconds = (it.serviceWaitSeconds - 1).coerceAtLeast(0)) }
+            }
+        }
+    }
+
+    /** Counts [UnlockUiState.retryWaitSeconds] down; Unlock stays usable meanwhile. */
+    private fun startRetryWait(seconds: Long) {
+        if (seconds <= 0) return
+        retryTicker?.cancel()
+        state.update { it.copy(retryWaitSeconds = seconds) }
+        retryTicker = viewModelScope.launch {
+            while (state.value.retryWaitSeconds > 0) {
+                delay(TICK_MS)
+                state.update { it.copy(retryWaitSeconds = (it.retryWaitSeconds - 1).coerceAtLeast(0)) }
             }
         }
     }

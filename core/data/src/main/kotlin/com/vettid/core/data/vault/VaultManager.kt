@@ -6063,7 +6063,9 @@ internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): Unlock
     // (0.88.17 §11.4) Sealed, after the release decisions: the vault did not open and nothing was written. Not a PIN
     // failure; "Try again" as for any refusal, and nothing more is sent after it.
     VaultCodes.STATE_UNREADABLE -> UnlockAttempt.Failed(FailureKind.STATE_UNREADABLE, code)
-    "retry" -> UnlockAttempt.Failed(FailureKind.RETRY, code)
+    // (vettid-vault #383) The relay refused the vault's registration: its retry_after (at most an hour) is
+    // carried, as advice only (the vault does not enforce it, unlike a backoff).
+    "retry" -> UnlockAttempt.Failed(FailureKind.RETRY, code, retryAfterSeconds)
     else -> UnlockAttempt.Failed(FailureKind.OTHER, code)
 }
 
