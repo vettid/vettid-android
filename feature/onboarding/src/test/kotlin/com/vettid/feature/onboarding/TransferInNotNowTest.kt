@@ -86,6 +86,32 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         assertFalse("the first drop's kept end came back after a retry", "awaitTransferIn" in vault.calls)
     }
 
+    /**
+     * A confirmed retry that ended before the first drop did: the first drop's later end (paired meanwhile) is not the
+     * screen's any more, and brings no wait back.
+     */
+    @Test
+    fun aRetryConfirmedBeforeTheLateEndWins() = runTest {
+        val (vm, first) = timedOutDrop(paired = false)
+        vm.cancel()
+        val retry = CompletableDeferred<Unit>()
+        vault.abandonGate = retry
+        vault.abandonFailure = com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.OTHER, "x")
+        vm.confirmCancel()
+        retry.complete(Unit)
+        advanceTimeBy(100)
+        val before = vm.uiState.value
+        vault.abandonFailure = null
+        vault.abandonKeepsPaired = true
+        vault.calls.clear()
+        first.complete(Unit)
+        advanceTimeBy(100)
+        assertFalse("the first drop's end came back after a confirmed retry", "awaitTransferIn" in vault.calls)
+        assertEquals(before.step, vm.uiState.value.step)
+        assertEquals(before.cancelUnknown, vm.uiState.value.cancelUnknown)
+        assertEquals(before.cancelNotice, vm.uiState.value.cancelNotice)
+    }
+
     /** (L5) A late drop that took: the first step, nothing unknown. */
     @Test
     fun aLateDropThatTookGoesToTheFirstStep() = runTest {
@@ -109,6 +135,33 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
     }
 
+    /**
+     * A late drop that did not go, with nothing listed, stays unknown when that is not known: the read failed, or the
+     * drop's save failed (a stopped device's own case, #491).
+     */
+    @Test
+    fun aLateDropThatDidNotGoStaysUnknownWhenNotKnown() = runTest {
+        for (case in listOf("read failed", "save failed")) {
+            val (vm, abandon) = timedOutDrop(paired = false)
+            vault.abandonFailure = if (case == "save failed") {
+                IllegalStateException("the drop's save failed") // (#491 pair) not a VaultFailure: UNSAVED
+            } else {
+                com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.OTHER, "x")
+            }
+            vault.abandonFailureDrops = case == "save failed"
+            if (case == "read failed") {
+                vault.waitingTransfer = null
+                vault.waitingFailure = com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.NETWORK, "net")
+            }
+            abandon.complete(Unit)
+            advanceTimeBy(100)
+            assertTrue("$case: the unknown state went", vm.uiState.value.cancelUnknown)
+            vault.waitingFailure = null
+            vault.abandonFailure = null
+            vault.abandonFailureDrops = false
+        }
+    }
+
     /** (L6) The bound passed while a code check was busy (no unknown state): the late end says nothing over it. */
     @Test
     fun aLateEndAfterABusyChecksBoundShowsNothing() = runTest {
@@ -122,7 +175,9 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         vault.openCodeGate = CompletableDeferred()
         vm.scanned(expiredOther) // a check, held busy
         advanceTimeBy(TransferDrops.WAIT_MS + 100)
-        vault.transferDeviceStopped = true
+        vault.abandonFailure = com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vault.transferDeviceStopped = true // the late end is STOPPED
         abandon.complete(Unit)
         advanceTimeBy(100)
         assertFalse(vm.uiState.value.cancelUnknown)

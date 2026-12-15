@@ -59,9 +59,9 @@ class TransferInLateDropTest : TransferInWaitingFixture() {
         assertTrue("a paired transfer is not waited for", "awaitTransferIn" in vault.calls)
     }
 
-    /** The member's retry from the unknown state (Cancel) wins over the first drop's late end. */
+    /** The retry's dialog (the unknown state's Cancel) is open: the first drop's late end does not change the screen under it. */
     @Test
-    fun aRetryWinsOverALateDropEnd() = runTest {
+    fun aLateDropEndWaitsWhileTheRetryDialogIsOpen() = runTest {
         val vm = connecting()
         val abandon = CompletableDeferred<Unit>()
         vault.abandonGate = abandon
@@ -76,7 +76,8 @@ class TransferInLateDropTest : TransferInWaitingFixture() {
         vault.transferDeviceStopped = true
         abandon.complete(Unit)
         advanceTimeBy(100)
-        assertFalse("a late drop end overrode the member's retry", vm.uiState.value.cancelStopped)
+        assertFalse("a late drop end changed the screen under the retry's dialog", vm.uiState.value.cancelStopped)
+        assertTrue(vm.uiState.value.confirmCancel)
     }
 
     /** (N2, N18) The startup read, then a drop alone (no confirmation): the read brings nothing back, and Back works after it. */
