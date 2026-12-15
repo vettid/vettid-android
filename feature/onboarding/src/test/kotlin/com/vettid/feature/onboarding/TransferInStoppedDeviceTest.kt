@@ -348,4 +348,66 @@ class TransferInStoppedDeviceTest : TransferInWaitingFixture() {
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         assertEquals("Back read for a dropped transfer", 1, vault.waitingGates.size)
     }
+
+    /** The screen opens with nothing waiting on a stopped device: the startup read tells it. */
+    @Test
+    fun theStartupReadTellsAStoppedDevice() = runTest {
+        vault.transferDeviceStopped = true
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
+    }
+
+    /** A code refused here (not a transfer code) on a stopped device: told then too. */
+    @Test
+    fun aLocallyRefusedCodeTellsAStoppedDevice() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.transferDeviceStopped = true
+        vm.paste()
+        vm.setInput("not a transfer code")
+        vm.submitInput()
+        assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
+    }
+
+    /** Told once per stopped session: left, and a code refused before the session's end is through, it is not told again. */
+    @Test
+    fun aStoppedDeviceIsToldOncePerSession() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.transferDeviceStopped = true
+        vm.paste()
+        vm.setInput("not a transfer code")
+        vm.submitInput()
+        assertTrue(vm.uiState.value.cancelStopped)
+        assertTrue(vm.back()) // leaves it; the session's end is on its way
+        vm.paste()
+        vm.setInput("not a transfer code")
+        vm.submitInput() // before that end
+        assertFalse("the stopped device was told again", vm.uiState.value.cancelStopped)
+        assertEquals(FailureKind.INVITE_INVALID, vm.uiState.value.inputProblem)
+    }
+
+    /** A valid code's check that ends stale on a new input, on a stopped device: told at its end. */
+    @Test
+    fun aStaleCheckTellsAStoppedDevice() = runTest {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        val checkRead = CompletableDeferred<Unit>()
+        vault.waitingGates.addLast(checkRead)
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput() // its read held
+        advanceTimeBy(100)
+        vm.scan() // a new input: the check is stale
+        vault.transferDeviceStopped = true
+        checkRead.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
+    }
 }
+
