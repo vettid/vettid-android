@@ -205,6 +205,7 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
      */
     @Test
     fun aLateEndOnAFinishedMoveLeadsToItsEnd() = runTest {
+        vault.phoneSecret = true // the move's end keeps it (the mutant that drops it fails here)
         val (vm, abandon) = timedOutDrop(paired = false)
         vm.cancel()
         vault.phaseAfterRefresh = com.vettid.core.data.vault.AppPhase.Setup(com.vettid.core.data.vault.SetupStage.FINISHING)
@@ -214,25 +215,72 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals("a finished move was shown as cancelled", TransferInStep.DONE, vm.uiState.value.step)
         assertFalse(vm.uiState.value.cancelUnknown)
+        assertTrue("the move's end lost the phone secret", vm.uiState.value.phoneSecret)
     }
 
     /**
-     * The completed-move check of a late cancel is judged when it answers: a new start of the steps meanwhile owns the
-     * screen, and the late cancel neither ends the move nor sends it to the first step.
+     * The completed-move check of a late cancel answers after the member opened the retry's dialog and tapped "Not now":
+     * a dismissal is no confirmed cancel, so the answer still settles the unknown state (the move's end).
      */
     @Test
-    fun aNewStartDuringTheFinishedMoveCheckWins() = runTest {
+    fun aDismissalDuringTheFinishedMoveCheckKeepsItsAnswer() = runTest {
         val (vm, abandon) = timedOutDrop(paired = false)
         val refresh = CompletableDeferred<Unit>()
         vault.refreshGate = refresh
+        vault.phaseAfterRefresh = com.vettid.core.data.vault.AppPhase.Setup(com.vettid.core.data.vault.SetupStage.FINISHING)
         abandon.complete(Unit) // it went, nothing listed: the check of a completed move starts and is held
         advanceTimeBy(100)
-        vm.again() // the member starts the steps again meanwhile
-        advanceTimeBy(100)
-        val step = vm.uiState.value.step
+        repeat(2) { // once and twice
+            vm.cancel()
+            vm.dismissCancel()
+            advanceTimeBy(100)
+        }
         refresh.complete(Unit)
         advanceTimeBy(100)
-        assertEquals("a late cancel's check overrode a new start", step, vm.uiState.value.step)
+        assertEquals("a dismissal threw the check's answer away", TransferInStep.DONE, vm.uiState.value.step)
+        assertFalse(vm.uiState.value.cancelUnknown)
+    }
+
+    /**
+     * The retry's dialog is open when the completed-move check answers: the screen does not move under it; "Not now" then
+     * settles it from the kept answer.
+     */
+    @Test
+    fun anOpenDialogKeepsTheFinishedMoveChecksAnswer() = runTest {
+        val (vm, abandon) = timedOutDrop(paired = false)
+        val refresh = CompletableDeferred<Unit>()
+        vault.refreshGate = refresh
+        vault.phaseAfterRefresh = com.vettid.core.data.vault.AppPhase.Setup(com.vettid.core.data.vault.SetupStage.FINISHING)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        vm.cancel()
+        assertTrue(vm.uiState.value.confirmCancel)
+        refresh.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the dialog was closed under the member", vm.uiState.value.confirmCancel)
+        assertTrue(vm.uiState.value.cancelUnknown)
+        vm.dismissCancel()
+        advanceTimeBy(100)
+        assertEquals("Not now did not settle the kept answer", TransferInStep.DONE, vm.uiState.value.step)
+    }
+
+    /** A confirmed retry during the completed-move check wins: the check's answer does not end the move under it. */
+    @Test
+    fun aConfirmedRetryDuringTheFinishedMoveCheckWins() = runTest {
+        val (vm, abandon) = timedOutDrop(paired = false)
+        val refresh = CompletableDeferred<Unit>()
+        vault.refreshGate = refresh
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        vm.cancel()
+        vault.abandonGate = CompletableDeferred() // the retry's own abandon, held
+        vm.confirmCancel()
+        advanceTimeBy(100)
+        vault.phaseAfterRefresh = com.vettid.core.data.vault.AppPhase.Setup(com.vettid.core.data.vault.SetupStage.FINISHING)
+        refresh.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("the retry's abandon was overridden", vm.uiState.value.abandoning)
+        assertFalse(vm.uiState.value.step == TransferInStep.DONE)
     }
 
     /** (L4) A late drop that took clears Back's way that a failed startup read had set: Back reads nothing more. */

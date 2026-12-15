@@ -294,7 +294,9 @@ class TransferInViewModel @Inject constructor(
         behind = null
         val deadline = w.startedAt.plus(WINDOW)
         state.update {
-            it.noProblem().copy(step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false)
+            it.noProblem().copy(
+                step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false, cancelStopped = false,
+            )
         }
         waiter?.cancel()
         waiter = viewModelScope.launch { waitForApproval(deadline) { move.awaitTransferIn() } }
@@ -449,9 +451,9 @@ class TransferInViewModel @Inject constructor(
                     resumeWaiting(drop.waiting)
                     state.update { it.copy(cancelNotice = drop.tried.notice ?: CancelNotice.REFUSED) }
                 }
-                DropEnd.TOOK -> cancelledOrFinished(drop.since)
+                DropEnd.TOOK -> cancelledOrFinished(drop)
                 // Not a failed save: that stops the device (STOPPED), and nothing found after it stays unknown (#491).
-                DropEnd.BACKS_WAY -> if (!drop.readFailed && drop.tried != Abandon.UNSAVED) cancelledOrFinished(drop.since)
+                DropEnd.BACKS_WAY -> if (!drop.readFailed && drop.tried != Abandon.UNSAVED) cancelledOrFinished(drop)
                 else -> Unit
             }
         }
@@ -459,16 +461,25 @@ class TransferInViewModel @Inject constructor(
         /**
          * Nothing listed after the drop: cancelled, unless the move completed meanwhile (a paired transfer's abandon answers
          * as done, and its completion clears the record): the phase, read again, says so, as for a confirmed cancel. The
-         * read is judged only while no newer drop or confirmation came and the unknown state still shows.
+         * read is judged only while no newer drop or confirmed cancel came (a dismissed retry dialog is none) and the unknown
+         * state still shows; with the retry's dialog open its answer is kept for that dialog's "Not now", as a late end is.
          */
-        private fun cancelledOrFinished(since: Int) {
-            val turn = confirmations
+        private fun cancelledOrFinished(drop: LateEnd) {
+            drop.finished?.let { return endsAs(it) }
+            val confirmedAt = confirmed
             viewModelScope.launch {
                 val finished = account.pairedMeanwhile()
-                if (since != drops.count || turn != confirmations || !state.value.cancelUnknown) return@launch
-                if (finished) return@launch finishedMeanwhile()
-                state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
+                val ui = state.value
+                if (drop.since != drops.count || confirmedAt != confirmed || !ui.cancelUnknown) return@launch
+                if (!ui.confirmCancel) return@launch endsAs(finished)
+                kept = drop.copy(finished = finished)
+                timedOut = drop.since // still the unknown state's drop, settled by the dialog's answer
             }
+        }
+
+        private fun endsAs(finished: Boolean) {
+            if (finished) return finishedMeanwhile()
+            state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
         }
     }
 
@@ -1256,7 +1267,15 @@ private enum class Abandon(val notice: CancelNotice?) {
 private class ReadBack(val waiting: TransferInWaiting?, val failed: Boolean)
 
 /** A timed-out drop's end ([since] is its number): what [TransferInViewModel]'s late path settles. */
-private class LateEnd(val since: Int, val end: DropEnd, val waiting: TransferInWaiting?, val tried: Abandon, val readFailed: Boolean)
+private data class LateEnd(
+    val since: Int,
+    val end: DropEnd,
+    val waiting: TransferInWaiting?,
+    val tried: Abandon,
+    val readFailed: Boolean,
+    /** Whether the move completed meanwhile, once read (a kept answer); null: not read yet. */
+    val finished: Boolean? = null,
+)
 
 /**
  * Where a drop's abandon leaves the screen, once read back. TOOK: it went and nothing waits. UNKNOWN: it went but the read
