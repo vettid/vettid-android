@@ -127,6 +127,8 @@ data class TransferInUiState(
     val reading: Boolean = true,
     /** The confirmed cancel's abandon is on its way: the screen stays and offers no other cancel meanwhile. */
     val abandoning: Boolean = false,
+    /** Back waits for a drop's abandon on the first step (at most its bound): the screen says it is cancelling. */
+    val backWaiting: Boolean = false,
     /**
      * (owner a, GC #20806) Why the last confirmed cancel did not cancel, on the comparison screen only; it goes when the
      * transfer ends (the step leaves COMPARE), another cancel starts, or the screen is left (memory only).
@@ -292,7 +294,9 @@ class TransferInViewModel @Inject constructor(
         behind = null
         val deadline = w.startedAt.plus(WINDOW)
         state.update {
-            it.noProblem().copy(step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false)
+            it.noProblem().copy(
+                step = TransferInStep.COMPARE, busy = false, sas = w.sas, deadline = deadline, cancelUnknown = false, cancelStopped = false,
+            )
         }
         waiter?.cancel()
         waiter = viewModelScope.launch { waitForApproval(deadline) { move.awaitTransferIn() } }
@@ -378,7 +382,10 @@ class TransferInViewModel @Inject constructor(
             }
             // A drop's abandon still on its way: its end decides the screen (a stopped device, a restore), so Back waits for
             // it, at most its bound; then whether the cancel took is not known (the unknown state: Cancel tries again).
-            s.step == TransferInStep.INTRO && drops.unresolved -> true.also { viewModelScope.launch { backAfterTheDrop() } }
+            s.step == TransferInStep.INTRO && drops.unresolved -> true.also {
+                state.update { it.copy(backWaiting = true) }
+                viewModelScope.launch { backAfterTheDrop() }
+            }
             else -> false
         }
     }
@@ -388,21 +395,102 @@ class TransferInViewModel @Inject constructor(
         try {
             drops.awaitAbandon()
         } catch (_: VaultFailure) {
-            if (since == drops.count) unknownOnAFirstStep().also { timedOut = since }
+            // Not known only while the drop is still on its way (an end that landed meanwhile decides); only a shown unknown
+            // state is this drop's.
+            if (since == drops.count && drops.unresolved && unknownOnAFirstStep()) late.timedOut = since
+        } finally {
+            state.update { it.copy(backWaiting = false) }
         }
     }
 
-    /** The drop whose end Back's bound did not wait for ([backAfterTheDrop]): its late end still updates the unknown state. */
-    private var timedOut = -1
+    /**
+     * A drop's end that came after Back's bound showed the unknown state ([backAfterTheDrop]): which drop that was, its end
+     * kept while the retry's dialog is open, and how it settles the unknown state.
+     */
+    private inner class LateDrop {
+        /** The drop whose end Back's bound did not wait for ([backAfterTheDrop]): its late end still settles the unknown state. */
+        var timedOut = -1
+
+        /**
+         * The timed-out drop's end, come while the retry's "Cancel the move?" was open: kept for that dialog's "Not now"
+         * ([dismissCancel]), dropped by its confirmation (the retry decides) and by a newer drop.
+         */
+        var kept: LateEnd? = null
+
+        /** Confirmed cancels (the retry from the unknown state among them): a dismissal ("Not now") is not one. */
+        var confirmed = 0
+
+        /**
+         * Whether [drop] is the end of the drop whose Back's bound showed the unknown state ([timedOut]), with no retry confirmed
+         * since ([confirmed]; a dismissed retry dialog is no confirmation): then it is the unknown state's, settled now, or kept
+         * for the retry dialog's answer while that is open ([dismissCancel]). The [timedOut] match is a guard: an unknown state
+         * at a drop's end that its own bound did not show comes only from a stopped device ([toldStoppedDevice]), whose drop
+         * ends STOPPED or with nothing listed, which both paths show alike. Only the unknown state takes it: [timedOut] is set
+         * only when that state was shown, so the retry's dialog sits over it.
+         */
+        fun taken(drop: LateEnd, confirmed: Int): Boolean {
+            val ui = state.value
+            val ours = timedOut == drop.since && confirmed == this.confirmed
+            if (!ours || ui.abandoning || !ui.cancelUnknown) return false
+            if (ui.confirmCancel) kept = drop else settle(drop)
+            return true
+        }
+
+        /**
+         * A drop whose end came after Back's bound left the unknown state ([backAfterTheDrop]): while it is still the latest
+         * drop and no confirmation came (Cancel's retry is one: [abandon]'s guards), its end says where the transfer stands. A
+         * stopped device is told; a transfer still listed (paired meanwhile, or refused) comes back with its wait; one that
+         * took, or one that did not go with nothing listed (read, not failed), leaves the first step.
+         */
+        fun settle(drop: LateEnd) {
+            timedOut = -1
+            readBackSkipped = drop.readFailed || drop.waiting != null
+            when (drop.end) {
+                DropEnd.STOPPED -> cancelUnknown()
+                DropEnd.RESTORE, DropEnd.WAIT_BEHIND -> if (drop.waiting != null) {
+                    resumeWaiting(drop.waiting)
+                    state.update { it.copy(cancelNotice = drop.tried.notice ?: CancelNotice.REFUSED) }
+                }
+                DropEnd.TOOK -> cancelledOrFinished(drop)
+                // Not a failed save: that stops the device (STOPPED), and nothing found after it stays unknown (#491).
+                DropEnd.BACKS_WAY -> if (!drop.readFailed && drop.tried != Abandon.UNSAVED) cancelledOrFinished(drop)
+                else -> Unit
+            }
+        }
+
+        /**
+         * Nothing listed after the drop: cancelled, unless the move completed meanwhile (a paired transfer's abandon answers
+         * as done, and its completion clears the record): the phase, read again, says so, as for a confirmed cancel. The
+         * read is judged only while no newer drop or confirmed cancel came (a dismissed retry dialog is none) and the unknown
+         * state still shows; with the retry's dialog open its answer is kept for that dialog's "Not now", as a late end is.
+         */
+        private fun cancelledOrFinished(drop: LateEnd) {
+            drop.finished?.let { return endsAs(it) }
+            val confirmedAt = confirmed
+            viewModelScope.launch {
+                val finished = account.pairedMeanwhile()
+                val ui = state.value
+                if (drop.since != drops.count || confirmedAt != confirmed || !ui.cancelUnknown) return@launch
+                if (!ui.confirmCancel) return@launch endsAs(finished)
+                kept = drop.copy(finished = finished)
+                timedOut = drop.since // still the unknown state's drop, settled by the dialog's answer
+            }
+        }
+
+        private fun endsAs(finished: Boolean) {
+            if (finished) return finishedMeanwhile()
+            state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
+        }
+    }
+
+    private val late = LateDrop()
 
     /**
      * Whether the cancel took is not known: the unknown state, on a first step with no code check busy (it says its own).
      * The first-step condition is a guard: while a drop's abandon runs, every way off a first step is a code check, whose
      * read waits for that abandon (busy meanwhile), so no other step is reachable here.
      */
-    private fun unknownOnAFirstStep() {
-        if (onAFirstStep() && !state.value.busy) cancelUnknown()
-    }
+    private fun unknownOnAFirstStep(): Boolean = (onAFirstStep() && !state.value.busy).also { if (it) cancelUnknown() }
 
     private fun backFromAFirstStep() {
         inputAttempt++
@@ -888,6 +976,8 @@ class TransferInViewModel @Inject constructor(
         val next = s.pendingCode
         pendingCloser?.cancel()
         confirmations++
+        late.confirmed++
+        late.kept = null
         state.update { it.copy(confirmCancel = false, pendingCode = null) }
         // (#18128) A connection's confirmation (a transfer may wait, not read back) goes through the abandon as COMPARE's
         // does: refused from minute 10, it goes back to the waiting or checking screen, not the first step.
@@ -903,7 +993,11 @@ class TransferInViewModel @Inject constructor(
         pendingCloser?.cancel()
         val waited = state.value.pendingCode != null
         val turn = ++confirmations
+        // The timed-out drop's end that came while the dialog was open, if that drop is still the latest: settled now.
+        val kept = late.kept?.takeIf { it.since == drops.count && late.timedOut == it.since }
+        late.kept = null
         state.update { it.copy(confirmCancel = false, pendingCode = null) }
+        if (kept != null && state.value.cancelUnknown) late.settle(kept)
         if (waited) viewModelScope.launch { backToTheWaitingTransfer(turn) }
     }
 
@@ -913,7 +1007,7 @@ class TransferInViewModel @Inject constructor(
      * abandon refused because minute 10 was reached meanwhile, or that failed, starts nothing and drops nothing: back to
      * the waiting or checking screen while the transfer is still live.
      */
-    @Suppress("TooGenericExceptionCaught") // a drop whose save failed throws a state exception, not a VaultFailure
+    @Suppress("TooGenericExceptionCaught") // a fault past the repository's VaultFailure mapping is still a failed cancel
     private fun abandonThen(next: String?) {
         waiter?.cancel()
         ticker?.cancel()
@@ -935,16 +1029,18 @@ class TransferInViewModel @Inject constructor(
             val notice = cancelNotice(failed, readFailed, left != null)
             // (The #446 pair, L5) A transfer approved during the abandon may already be paired (no longer waiting): the phase,
             // read again, says so, and the move goes on to its end.
-            if (done && left == null && account.pairedMeanwhile()) {
-                val phoneSecret = vault.usesPhoneSecret
-                state.update {
-                    it.copy(step = TransferInStep.DONE, busy = false, abandoning = false, confirmCancel = false, sas = null,
-                        pendingCode = null, phoneSecret = phoneSecret)
-                }
-                return@launch
-            }
+            if (done && left == null && account.pairedMeanwhile()) return@launch finishedMeanwhile()
             state.update { it.copy(abandoning = false, confirmCancel = false) }
             settleCancel(readFailed = readFailed, done = done, stillWaiting = left != null, notice = notice, next = next)
+        }
+    }
+
+    /** The transfer was approved and the move completed while a cancel ran: the move goes on to its end. */
+    private fun finishedMeanwhile() {
+        val phoneSecret = vault.usesPhoneSecret
+        state.update {
+            it.copy(step = TransferInStep.DONE, busy = false, abandoning = false, confirmCancel = false, sas = null,
+                pendingCode = null, phoneSecret = phoneSecret, cancelUnknown = false, cancelNotice = null, cancelStopped = false)
         }
     }
 
@@ -1043,14 +1139,15 @@ class TransferInViewModel @Inject constructor(
      */
     private suspend fun abandon() {
         val (since, turn) = drops.count to confirmations
+        val confirmed = late.confirmed
         val tried = move.tryAbandon()
         val read = move.readBackAfter(tried)
-        if (since != drops.count || confirmationSince(turn)) return
         val w = read.waiting
         val end = dropEnd(tried == Abandon.DONE, read, move.transferDeviceStopped, state.value)
+        if (since != drops.count || late.taken(LateEnd(since, end, w, tried, read.failed), confirmed) || confirmationSince(turn)) return
         readBackSkipped = read.failed || w != null // a drop that took clears Back's way: the transfer it led to is gone
         // Done, yet still listed (RESTORE, WAIT_BEHIND): paired meanwhile, it can't be stopped now (REFUSED).
-        if (timedOut == since && state.value.cancelUnknown) lateDropEnd(end, w, tried) else when (end) {
+        when (end) {
             DropEnd.STOPPED -> toldStoppedDevice()
             // Went, but whether a transfer still waits is not known: the unknown state, as a confirmed cancel's.
             DropEnd.UNKNOWN -> unknownOnAFirstStep()
@@ -1061,24 +1158,6 @@ class TransferInViewModel @Inject constructor(
         }
     }
 
-    /**
-     * A drop whose end came after Back's bound left the unknown state ([backAfterTheDrop]): while it is still the latest
-     * drop and no confirmation came (Cancel's retry is one: [abandon]'s guards), its end says where the transfer stands. A
-     * stopped device is told; a transfer still listed (paired meanwhile, or refused) comes back with its wait; one that
-     * took leaves the first step.
-     */
-    private fun lateDropEnd(end: DropEnd, w: TransferInWaiting?, tried: Abandon) {
-        timedOut = -1
-        when (end) {
-            DropEnd.STOPPED -> cancelUnknown()
-            DropEnd.RESTORE, DropEnd.WAIT_BEHIND -> if (w != null) {
-                resumeWaiting(w)
-                state.update { it.copy(cancelNotice = tried.notice ?: CancelNotice.REFUSED) }
-            }
-            DropEnd.TOOK -> state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false) }
-            else -> Unit
-        }
-    }
 
     /**
      * A drop's failed save stopped this phone's transfer device ([abandon]): told as a confirmed cancel's unknown state
@@ -1144,8 +1223,9 @@ private suspend fun MoveRepository.tryAbandon(): Abandon = try {
 } catch (e: VaultFailure) {
     if (e.code == MoveRepository.CODE_TRANSFER_SETTLING) Abandon.REFUSED else Abandon.NOT_REACHED
 } catch (_: Exception) {
-    // (#491 pair, M2) Anything else is the drop's save failing (VaultDevice.saveDropOrStop): memory was cleared first, the
-    // file still holds the transfer.
+    // (#491 pair, M2) Anything else: the transfer may be gone from memory and still in the file. (Through VaultManager's
+    // guard, a drop whose save failed, VaultDevice.saveDropOrStop, arrives as a VaultFailure: NOT_REACHED, with the
+    // transfer device stopped, so its end reads STOPPED.)
     Abandon.UNSAVED
 }
 
@@ -1185,6 +1265,17 @@ private enum class Abandon(val notice: CancelNotice?) {
 
 /** What still waits after an abandon; [failed] when that could not be read. */
 private class ReadBack(val waiting: TransferInWaiting?, val failed: Boolean)
+
+/** A timed-out drop's end ([since] is its number): what [TransferInViewModel]'s late path settles. */
+private data class LateEnd(
+    val since: Int,
+    val end: DropEnd,
+    val waiting: TransferInWaiting?,
+    val tried: Abandon,
+    val readFailed: Boolean,
+    /** Whether the move completed meanwhile, once read (a kept answer); null: not read yet. */
+    val finished: Boolean? = null,
+)
 
 /**
  * Where a drop's abandon leaves the screen, once read back. TOOK: it went and nothing waits. UNKNOWN: it went but the read

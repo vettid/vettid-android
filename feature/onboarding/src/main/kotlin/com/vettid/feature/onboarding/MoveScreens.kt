@@ -576,6 +576,8 @@ fun TransferInContent(
             onBack = back,
         ) {
             NoticeCard(NoticeKind.INFO, stringResource(R.string.recover_need_title), stringResource(R.string.transfer_in_need_body))
+            // Back waits for a cancel's abandon (at most its bound): the existing "Canceling…" line says why the screen stays.
+            if (state.backWaiting) Waiting(stringResource(R.string.transfer_in_cancelling), Modifier.testTag("transfer_back_waiting"))
             Failure(
                 state.error,
                 if (state.error == FailureKind.NO_RESPONSE) stringResource(R.string.transfer_in_no_answer) else null,
