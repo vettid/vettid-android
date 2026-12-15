@@ -79,7 +79,7 @@ class TransferInLateDropTest : TransferInWaitingFixture() {
         assertFalse("a late drop end overrode the member's retry", vm.uiState.value.cancelStopped)
     }
 
-    /** (N2) The startup read, then a drop alone (no confirmation): the read brings nothing back. */
+    /** (N2, N18) The startup read, then a drop alone (no confirmation): the read brings nothing back, and Back works after it. */
     @Test
     fun aStartupReadFromBeforeADropRevivesNothing() = runTest {
         val first = CompletableDeferred<Unit>()
@@ -95,6 +95,11 @@ class TransferInLateDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         assertFalse("a dropped transfer was waited for", "awaitTransferIn" in vault.calls)
+        assertFalse("the stale read left the screen reading", vm.uiState.value.reading)
+        vm.scan()
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals("Back was held after a stale startup read", TransferInStep.INTRO, vm.uiState.value.step)
     }
 
     /** (N3, N18) The startup read, then a new start alone: the read takes nothing over, and Back works after it. */
