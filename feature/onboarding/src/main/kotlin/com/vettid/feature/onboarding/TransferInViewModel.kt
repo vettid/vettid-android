@@ -1058,19 +1058,25 @@ class TransferInViewModel @Inject constructor(
     }
 
     /**
-     * A drop's abandon. Refused or failed (the move settling, minute 10, a save), the transfer may still wait: read back
-     * (not through [readWaiting], which waits for this job), it comes back on the first step with its wait, or behind a
-     * new input Back's way to it is kept and its approval waited for; with the answer unknown, Back's way is kept.
+     * A drop's abandon. Refused or failed (the move settling, minute 10, a failed save), the transfer may still wait: read
+     * back (not through [readWaiting], which waits for this job), and only while neither another drop nor a confirmation
+     * came meanwhile, it comes back on the first step with its wait and the notice that the cancel did not take, or behind
+     * a new input Back's way to it is kept and its approval waited for; with the answer unknown, Back's way is kept.
      */
     private suspend fun abandon() {
-        try {
-            return move.abandonTransferIn()
-        } catch (_: VaultFailure) {
-            readBackSkipped = true // it may still wait: Back reads again (none read: the first step)
+        val (since, turn) = drops.count to confirmations
+        val tried = tryAbandon()
+        if (tried == Abandon.DONE) return
+        val read = readBack()
+        if (since != drops.count || confirmationSince(turn)) return
+        readBackSkipped = read.failed || read.waiting != null
+        val w = read.waiting
+        when {
+            w == null -> Unit
+            state.value.step == TransferInStep.INTRO && !state.value.busy ->
+                resumeWaiting(w).also { state.update { it.copy(cancelNotice = tried.notice) } }
+            else -> waitBehind(w, since)
         }
-        val w = try { move.transferInWaiting() } catch (_: VaultFailure) { null } ?: return
-        val s = state.value
-        if (s.step == TransferInStep.INTRO && !s.busy && !s.confirmCancel) resumeWaiting(w) else waitBehind(w, drops.count)
     }
 
     override fun again() {
