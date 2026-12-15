@@ -1,5 +1,6 @@
 package com.vettid.feature.onboarding
 
+import androidx.lifecycle.viewModelScope
 import com.vettid.core.data.vault.AppPhase
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.LockNotice
@@ -7,6 +8,8 @@ import com.vettid.core.data.vault.UnlockAttempt
 import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -23,6 +26,21 @@ class UnlockRetryWaitViewModelTest {
     val main = MainDispatcherRule()
 
     private val vault = FakeVault(AppPhase.Locked)
+    private val models = mutableListOf<UnlockViewModel>()
+
+    private fun TestScope.made(v: FakeVault): UnlockViewModel = unlockOnTestClock(v).also { models += it }
+
+    /**
+     * The view models' scopes run on the test's scheduler, which the test's end drains: a countdown that never ends would
+     * hang it. Ended here first, so such a countdown fails its assertion instead.
+     */
+    private fun runStopping(body: suspend TestScope.() -> Unit) = runTest {
+        try {
+            body()
+        } finally {
+            models.forEach { it.viewModelScope.cancel() }
+        }
+    }
 
     private companion object {
         val ASKED: java.time.Instant = java.time.Instant.parse("2026-12-15T10:00:00Z")
@@ -30,9 +48,9 @@ class UnlockRetryWaitViewModelTest {
 
     /** (Owner a, #28178) A refused relay registration's wait is counted down, and Unlock stays usable meanwhile. */
     @Test
-    fun aRefusedRegistrationCountsItsWaitDownAndHoldsNothing() = runTest {
+    fun aRefusedRegistrationCountsItsWaitDownAndHoldsNothing() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         advanceUntilIdle()
         vm.setPin("40281795")
         vm.submit()
@@ -58,9 +76,9 @@ class UnlockRetryWaitViewModelTest {
 
     /** The countdown runs out by itself, and nothing retries meanwhile. */
     @Test
-    fun aRefusedRegistrationsWaitRunsOutAndRetriesNothing() = runTest {
+    fun aRefusedRegistrationsWaitRunsOutAndRetriesNothing() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 5)
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         advanceUntilIdle()
         vm.setPin("40281795")
         vm.submit()
@@ -78,9 +96,9 @@ class UnlockRetryWaitViewModelTest {
      * (and a return to the screen, at once) shows what is really left, not 59 minutes.
      */
     @Test
-    fun aWaitCountsTheTimeThePhoneSlept() = runTest {
+    fun aWaitCountsTheTimeThePhoneSlept() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 3600)
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         var slept = 0L
         vm.elapsed = { testScheduler.currentTime + slept }
         advanceUntilIdle()
@@ -109,10 +127,10 @@ class UnlockRetryWaitViewModelTest {
      * go, and do not run on beside ConfirmedLate.
      */
     @Test
-    fun aFreshLockDropsTheEarlierAttemptsAdvice() = runTest {
+    fun aFreshLockDropsTheEarlierAttemptsAdvice() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
         vault.lockNotice.value = LockNotice.OpenedAgain
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         advanceUntilIdle()
         vm.setPin("40281795")
         vm.submit()
@@ -135,11 +153,11 @@ class UnlockRetryWaitViewModelTest {
 
     /** A lock that lands while an attempt is on its way: its `retry`, answered after, sets neither text nor countdown. */
     @Test
-    fun aRetryAnsweredAfterAFreshLockIsNotShown() = runTest {
+    fun aRetryAnsweredAfterAFreshLockIsNotShown() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
         val gate = CompletableDeferred<Unit>()
         vault.unlockGate = gate
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         advanceUntilIdle()
         vm.setPin("40281795")
         vm.submit()
@@ -160,14 +178,14 @@ class UnlockRetryWaitViewModelTest {
      * not a new lock, so the `retry` text and its countdown show.
      */
     @Test
-    fun anEarlierLocksRetriesAndEndDoNotHideARetry() = runTest {
+    fun anEarlierLocksRetriesAndEndDoNotHideARetry() = runStopping {
         for (later in listOf(LockNotice.Unconfirmed(ASKED, 1), LockNotice.ConfirmedLate)) {
             val v = FakeVault(AppPhase.Locked)
             v.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
             v.lockNotice.value = LockNotice.Unconfirmed(ASKED, 0)
             val gate = CompletableDeferred<Unit>()
             v.unlockGate = gate
-            val vm = unlockOnTestClock(v)
+            val vm = made(v)
             advanceUntilIdle()
             vm.setPin("40281795")
             vm.submit()
@@ -189,9 +207,9 @@ class UnlockRetryWaitViewModelTest {
 
     /** The last second shows as 1 until the end itself: never 0 before the wait is over. */
     @Test
-    fun theLastHalfSecondShowsAsOne() = runTest {
+    fun theLastHalfSecondShowsAsOne() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 2)
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         var slept = 0L
         vm.elapsed = { testScheduler.currentTime + slept }
         advanceUntilIdle()
@@ -211,9 +229,9 @@ class UnlockRetryWaitViewModelTest {
 
     /** News of a lock leaves another failure's text alone: only the `retry` advice is the attempt's to drop. */
     @Test
-    fun aFreshLockKeepsAnotherFailuresText() = runTest {
+    fun aFreshLockKeepsAnotherFailuresText() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.OTHER, "oops")
-        val vm = unlockOnTestClock(vault)
+        val vm = made(vault)
         advanceUntilIdle()
         vm.setPin("40281795")
         vm.submit()
