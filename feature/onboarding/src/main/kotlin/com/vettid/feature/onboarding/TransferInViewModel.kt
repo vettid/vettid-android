@@ -388,11 +388,18 @@ class TransferInViewModel @Inject constructor(
         try {
             drops.awaitAbandon()
         } catch (_: VaultFailure) {
-            if (since == drops.count) unknownOnAFirstStep()
+            if (since == drops.count) unknownOnAFirstStep().also { timedOut = since }
         }
     }
 
-    /** Whether the cancel took is not known: the unknown state, on a first step with no code check busy (it says its own). */
+    /** The drop whose end Back's bound did not wait for ([backAfterTheDrop]): its late end still updates the unknown state. */
+    private var timedOut = -1
+
+    /**
+     * Whether the cancel took is not known: the unknown state, on a first step with no code check busy (it says its own).
+     * The first-step condition is a guard: while a drop's abandon runs, every way off a first step is a code check, whose
+     * read waits for that abandon (busy meanwhile), so no other step is reachable here.
+     */
     private fun unknownOnAFirstStep() {
         if (onAFirstStep() && !state.value.busy) cancelUnknown()
     }
@@ -973,6 +980,7 @@ class TransferInViewModel @Inject constructor(
     // (#491 pair) The unknown state says only its own notice, whatever brought it.
     private fun cancelUnknown() {
         val stopped = move.transferDeviceStopped
+        if (stopped) stoppedTold = true // told here, whichever way: not again for this stopped session
         state.update {
             it.copy(
                 step = TransferInStep.COMPARE, busy = false, cancelNotice = if (stopped) CancelNotice.STOPPED else CancelNotice.UNKNOWN,
@@ -1042,13 +1050,32 @@ class TransferInViewModel @Inject constructor(
         val end = dropEnd(tried == Abandon.DONE, read, move.transferDeviceStopped, state.value)
         readBackSkipped = read.failed || w != null // a drop that took clears Back's way: the transfer it led to is gone
         // Done, yet still listed (RESTORE, WAIT_BEHIND): paired meanwhile, it can't be stopped now (REFUSED).
-        when (end) {
+        if (timedOut == since && state.value.cancelUnknown) lateDropEnd(end, w, tried) else when (end) {
             DropEnd.STOPPED -> toldStoppedDevice()
             // Went, but whether a transfer still waits is not known: the unknown state, as a confirmed cancel's.
             DropEnd.UNKNOWN -> unknownOnAFirstStep()
             DropEnd.RESTORE ->
                 resumeWaiting(w ?: return).also { state.update { it.copy(cancelNotice = tried.notice ?: CancelNotice.REFUSED) } }
             DropEnd.WAIT_BEHIND -> waitBehind(w, since)
+            else -> Unit
+        }
+    }
+
+    /**
+     * A drop whose end came after Back's bound left the unknown state ([backAfterTheDrop]): while it is still the latest
+     * drop and no confirmation came (Cancel's retry is one: [abandon]'s guards), its end says where the transfer stands. A
+     * stopped device is told; a transfer still listed (paired meanwhile, or refused) comes back with its wait; one that
+     * took leaves the first step.
+     */
+    private fun lateDropEnd(end: DropEnd, w: TransferInWaiting?, tried: Abandon) {
+        timedOut = -1
+        when (end) {
+            DropEnd.STOPPED -> cancelUnknown()
+            DropEnd.RESTORE, DropEnd.WAIT_BEHIND -> if (w != null) {
+                resumeWaiting(w)
+                state.update { it.copy(cancelNotice = tried.notice ?: CancelNotice.REFUSED) }
+            }
+            DropEnd.TOOK -> state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false) }
             else -> Unit
         }
     }
@@ -1061,7 +1088,7 @@ class TransferInViewModel @Inject constructor(
      */
     private fun toldStoppedDevice() =
         (move.transferDeviceStopped && !stoppedTold && onAFirstStep() && !state.value.busy).also {
-            if (it) cancelUnknown().also { stoppedTold = true }
+            if (it) cancelUnknown()
         }
 
     /** The stopped device was told: not again for the same stopped session ([leaveStopped] ends it). */

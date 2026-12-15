@@ -228,20 +228,6 @@ class TransferInStoppedDeviceTest : TransferInWaitingFixture() {
         assertEquals("the approval went unnoticed", TransferInStep.DONE, vm.uiState.value.step)
     }
 
-    /** On the connecting step (nothing waiting read), with the connection held. */
-    private fun TestScope.connecting(): TransferInViewModel {
-        val vm = waitingFor(120)
-        vault.waitingTransfer = null
-        advanceTimeBy(100)
-        vault.transferHsResp = CompletableDeferred()
-        vm.paste()
-        vm.setInput(other)
-        vm.submitInput()
-        advanceTimeBy(100)
-        assertEquals(TransferInStep.CONNECTING, vm.uiState.value.step)
-        return vm
-    }
-
     /**
      * (#511 review, codex 1) The screen's startup read saw the transfer; meanwhile the member took a new code (confirmed,
      * the transfer abandoned) and cancelled it: that old read brings nothing back.
