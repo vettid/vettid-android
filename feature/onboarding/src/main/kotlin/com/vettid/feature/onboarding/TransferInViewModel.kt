@@ -414,7 +414,8 @@ class TransferInViewModel @Inject constructor(
          * since ([confirmed]; a dismissed retry dialog is no confirmation): then it is the unknown state's, settled now, or kept
          * for the retry dialog's answer while that is open ([dismissCancel]). The [timedOut] match is a guard: an unknown state
          * at a drop's end that its own bound did not show comes only from a stopped device ([toldStoppedDevice]), whose drop
-         * ends STOPPED or with nothing listed, which both paths show alike.
+         * ends STOPPED or with nothing listed, which both paths show alike. Only the unknown state takes it: [timedOut] is set
+         * only when that state was shown, so the retry's dialog sits over it.
          */
         fun taken(drop: LateEnd, confirmed: Int): Boolean {
             val ui = state.value

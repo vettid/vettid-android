@@ -112,7 +112,28 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         assertEquals(before.cancelNotice, vm.uiState.value.cancelNotice)
     }
 
-    /** (L5) A late drop that took: the first step, nothing unknown. */
+    /**
+     * A confirmed retry that ended still unknown (it went, but its reads failed): the first drop's later end is not the
+     * screen's, even though the unknown state is up again.
+     */
+    @Test
+    fun aRetryThatEndedUnknownKeepsItsStateOverTheFirstDropsEnd() = runTest {
+        val (vm, first) = timedOutDrop(paired = false)
+        vm.cancel()
+        val retry = CompletableDeferred<Unit>()
+        vault.abandonGate = retry
+        vault.waitingFailure = com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.NETWORK, "net")
+        vm.confirmCancel()
+        retry.complete(Unit)
+        advanceTimeBy(100)
+        assertTrue("setup: the retry did not end unknown", vm.uiState.value.cancelUnknown)
+        vault.waitingFailure = null
+        first.complete(Unit) // it went: nothing listed (TOOK), which would leave the unknown state
+        advanceTimeBy(100)
+        assertTrue("the first drop's end overrode the retry's unknown state", vm.uiState.value.cancelUnknown)
+    }
+
+    /** (L5) A late drop that took: the first step, nothing unknown, and Back reads nothing more (no way back to keep). */
     @Test
     fun aLateDropThatTookGoesToTheFirstStep() = runTest {
         val (vm, abandon) = timedOutDrop(paired = false)
@@ -121,6 +142,12 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         assertFalse(vm.uiState.value.cancelUnknown)
         assertNull(vm.uiState.value.cancelNotice)
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        val read = CompletableDeferred(Unit) // taken by a read, if Back makes one
+        vault.waitingGates.addLast(read)
+        vm.scan()
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals("Back read again after a late drop that took", 1, vault.waitingGates.size)
     }
 
     /** (Opus Info) A late drop that did not go, with nothing listed (read): the first step, as one that took. */
