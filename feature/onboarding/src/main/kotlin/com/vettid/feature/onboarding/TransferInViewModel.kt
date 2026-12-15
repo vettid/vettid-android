@@ -127,6 +127,8 @@ data class TransferInUiState(
     val reading: Boolean = true,
     /** The confirmed cancel's abandon is on its way: the screen stays and offers no other cancel meanwhile. */
     val abandoning: Boolean = false,
+    /** Back waits for a drop's abandon on the first step (at most its bound): the screen says it is cancelling. */
+    val backWaiting: Boolean = false,
     /**
      * (owner a, GC #20806) Why the last confirmed cancel did not cancel, on the comparison screen only; it goes when the
      * transfer ends (the step leaves COMPARE), another cancel starts, or the screen is left (memory only).
@@ -378,7 +380,10 @@ class TransferInViewModel @Inject constructor(
             }
             // A drop's abandon still on its way: its end decides the screen (a stopped device, a restore), so Back waits for
             // it, at most its bound; then whether the cancel took is not known (the unknown state: Cancel tries again).
-            s.step == TransferInStep.INTRO && drops.unresolved -> true.also { viewModelScope.launch { backAfterTheDrop() } }
+            s.step == TransferInStep.INTRO && drops.unresolved -> true.also {
+                state.update { it.copy(backWaiting = true) }
+                viewModelScope.launch { backAfterTheDrop() }
+            }
             else -> false
         }
     }
@@ -388,7 +393,11 @@ class TransferInViewModel @Inject constructor(
         try {
             drops.awaitAbandon()
         } catch (_: VaultFailure) {
-            if (since == drops.count && unknownOnAFirstStep()) late.timedOut = since // only a shown unknown state is this drop's
+            // Not known only while the drop is still on its way (an end that landed meanwhile decides); only a shown unknown
+            // state is this drop's.
+            if (since == drops.count && drops.unresolved && unknownOnAFirstStep()) late.timedOut = since
+        } finally {
+            state.update { it.copy(backWaiting = false) }
         }
     }
 
@@ -440,14 +449,27 @@ class TransferInViewModel @Inject constructor(
                     resumeWaiting(drop.waiting)
                     state.update { it.copy(cancelNotice = drop.tried.notice ?: CancelNotice.REFUSED) }
                 }
-                DropEnd.TOOK -> toTheFirstStep()
+                DropEnd.TOOK -> cancelledOrFinished(drop.since)
                 // Not a failed save: that stops the device (STOPPED), and nothing found after it stays unknown (#491).
-                DropEnd.BACKS_WAY -> if (!drop.readFailed && drop.tried != Abandon.UNSAVED) toTheFirstStep()
+                DropEnd.BACKS_WAY -> if (!drop.readFailed && drop.tried != Abandon.UNSAVED) cancelledOrFinished(drop.since)
                 else -> Unit
             }
         }
 
-        private fun toTheFirstStep() = state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false) }
+        /**
+         * Nothing listed after the drop: cancelled, unless the move completed meanwhile (a paired transfer's abandon answers
+         * as done, and its completion clears the record): the phase, read again, says so, as for a confirmed cancel. The
+         * read is judged only while no newer drop or confirmation came and the unknown state still shows.
+         */
+        private fun cancelledOrFinished(since: Int) {
+            val turn = confirmations
+            viewModelScope.launch {
+                val finished = account.pairedMeanwhile()
+                if (since != drops.count || turn != confirmations || !state.value.cancelUnknown) return@launch
+                if (finished) return@launch finishedMeanwhile()
+                state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
+            }
+        }
     }
 
     private val late = LateDrop()
@@ -974,7 +996,7 @@ class TransferInViewModel @Inject constructor(
      * abandon refused because minute 10 was reached meanwhile, or that failed, starts nothing and drops nothing: back to
      * the waiting or checking screen while the transfer is still live.
      */
-    @Suppress("TooGenericExceptionCaught") // a drop whose save failed throws a state exception, not a VaultFailure
+    @Suppress("TooGenericExceptionCaught") // a fault past the repository's VaultFailure mapping is still a failed cancel
     private fun abandonThen(next: String?) {
         waiter?.cancel()
         ticker?.cancel()
@@ -996,16 +1018,18 @@ class TransferInViewModel @Inject constructor(
             val notice = cancelNotice(failed, readFailed, left != null)
             // (The #446 pair, L5) A transfer approved during the abandon may already be paired (no longer waiting): the phase,
             // read again, says so, and the move goes on to its end.
-            if (done && left == null && account.pairedMeanwhile()) {
-                val phoneSecret = vault.usesPhoneSecret
-                state.update {
-                    it.copy(step = TransferInStep.DONE, busy = false, abandoning = false, confirmCancel = false, sas = null,
-                        pendingCode = null, phoneSecret = phoneSecret)
-                }
-                return@launch
-            }
+            if (done && left == null && account.pairedMeanwhile()) return@launch finishedMeanwhile()
             state.update { it.copy(abandoning = false, confirmCancel = false) }
             settleCancel(readFailed = readFailed, done = done, stillWaiting = left != null, notice = notice, next = next)
+        }
+    }
+
+    /** The transfer was approved and the move completed while a cancel ran: the move goes on to its end. */
+    private fun finishedMeanwhile() {
+        val phoneSecret = vault.usesPhoneSecret
+        state.update {
+            it.copy(step = TransferInStep.DONE, busy = false, abandoning = false, confirmCancel = false, sas = null,
+                pendingCode = null, phoneSecret = phoneSecret, cancelUnknown = false, cancelNotice = null, cancelStopped = false)
         }
     }
 
@@ -1188,8 +1212,9 @@ private suspend fun MoveRepository.tryAbandon(): Abandon = try {
 } catch (e: VaultFailure) {
     if (e.code == MoveRepository.CODE_TRANSFER_SETTLING) Abandon.REFUSED else Abandon.NOT_REACHED
 } catch (_: Exception) {
-    // (#491 pair, M2) Anything else is the drop's save failing (VaultDevice.saveDropOrStop): memory was cleared first, the
-    // file still holds the transfer.
+    // (#491 pair, M2) Anything else: the transfer may be gone from memory and still in the file. (Through VaultManager's
+    // guard, a drop whose save failed, VaultDevice.saveDropOrStop, arrives as a VaultFailure: NOT_REACHED, with the
+    // transfer device stopped, so its end reads STOPPED.)
     Abandon.UNSAVED
 }
 

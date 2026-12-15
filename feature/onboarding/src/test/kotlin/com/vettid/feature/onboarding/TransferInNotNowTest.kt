@@ -198,6 +198,67 @@ class TransferInNotNowTest : TransferInWaitingFixture() {
         }
     }
 
+    /**
+     * (#513 review, codex) The timed-out drop's end reads as cancelled (it went, nothing listed) while the move had
+     * completed meanwhile (a paired transfer's abandon answers as done; completion clears the record): "Not now" leads to
+     * the move's end, not the first step. The genuine cancellation is [aLateDropThatTookGoesToTheFirstStep].
+     */
+    @Test
+    fun aLateEndOnAFinishedMoveLeadsToItsEnd() = runTest {
+        val (vm, abandon) = timedOutDrop(paired = false)
+        vm.cancel()
+        vault.phaseAfterRefresh = com.vettid.core.data.vault.AppPhase.Setup(com.vettid.core.data.vault.SetupStage.FINISHING)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        vm.dismissCancel()
+        advanceTimeBy(100)
+        assertEquals("a finished move was shown as cancelled", TransferInStep.DONE, vm.uiState.value.step)
+        assertFalse(vm.uiState.value.cancelUnknown)
+    }
+
+    /** (L4) A late drop that took clears Back's way that a failed startup read had set: Back reads nothing more. */
+    @Test
+    fun aLateDropThatTookClearsAnEarlierBacksWay() = runTest {
+        vault.waitingFailure = com.vettid.core.testing.FakeVault.failure(com.vettid.core.data.vault.FailureKind.NETWORK, "net")
+        val vm = waitingFor(120)
+        advanceTimeBy(100) // the startup read failed: Back's way is kept
+        vault.waitingFailure = null
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vm.scan()
+        vm.cancel() // a drop from the scan step: the first step
+        advanceTimeBy(100)
+        assertTrue(vm.back())
+        advanceTimeBy(TransferDrops.WAIT_MS + 100)
+        assertTrue("setup: no unknown state", vm.uiState.value.cancelUnknown)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        val read = CompletableDeferred(Unit)
+        vault.waitingGates.addLast(read)
+        vm.scan()
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals("Back read again: the late drop did not clear its way", 1, vault.waitingGates.size)
+    }
+
+    /** (#513 review, item 3) While Back waits for a drop on the first step, the screen says it is cancelling; then not. */
+    @Test
+    fun backsWaitIsShown() = runTest {
+        val vm = connecting()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vm.cancel()
+        advanceTimeBy(100)
+        assertFalse(vm.uiState.value.backWaiting)
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertTrue("Back's wait is not shown", vm.uiState.value.backWaiting)
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertFalse("Back's wait still shown after the drop's end", vm.uiState.value.backWaiting)
+    }
+
     /** (L6) The bound passed while a code check was busy (no unknown state): the late end says nothing over it. */
     @Test
     fun aLateEndAfterABusyChecksBoundShowsNothing() = runTest {
