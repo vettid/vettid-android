@@ -438,6 +438,17 @@ fun UnlockContent(
                     }
                     else -> Unit
                 }
+                // (Owner a, #28178) A refused relay registration's wait, counted down beside its text; Unlock stays usable
+                // (advice only). Not beside another message, nor alone once typing cleared that text.
+                val retrying = (state.message as? UnlockMessage.Failed)?.kind == FailureKind.RETRY
+                if (retrying && state.retryWaitSeconds > 0) {
+                    Text(
+                        stringResource(R.string.unlock_service_wait, formatWait(state.retryWaitSeconds)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("unlock_retry_wait"),
+                    )
+                }
             }
             if (state.stuckWordsOnly) {
                 NoticeCard(

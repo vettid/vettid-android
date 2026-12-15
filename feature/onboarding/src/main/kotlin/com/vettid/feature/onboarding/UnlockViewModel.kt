@@ -144,6 +144,12 @@ data class UnlockUiState(
      * MEMBER-API 1.2.0). Nothing retries by itself: the member's next try (PIN or "Try again") waits for it.
      */
     val serviceWaitSeconds: Long = 0,
+    /**
+     * Seconds until the vault, whose relay refused its registration (`retry` with `retry_after`, at most an hour), asked to
+     * be tried again. Advice only (owner a, #28178): the vault does not enforce it, so Unlock stays usable; the screen counts
+     * it down. A new attempt clears it.
+     */
+    val retryWaitSeconds: Long = 0,
     val recoveryPending: Boolean = false,
     /**
      * A cancel of the recovery did not end it (`bad_pin`, `backoff` while that waits, a failure, a new PIN asked for): the
@@ -320,6 +326,7 @@ data class UnlockUiState(
 
     override fun toString(): String =
         "UnlockUiState(loading=$loading, busy=$busy, message=$message, wait=$waitSeconds, serviceWait=$serviceWaitSeconds, " +
+            "retryWait=$retryWaitSeconds, " +
             "refused=$refused, signerRefused=$signerRefused, " +
             "notRecognised=$notRecognised, erasing=$erasing, checkDue=$checkDue)"
 }
@@ -415,6 +422,8 @@ class UnlockViewModel @Inject constructor(
     /** The screen's start (true), and its stop or its leaving the composition (false). */
     fun setVisible(shown: Boolean) {
         visible.value = shown
+        // A return reads the wait's clock again at once, not at the ticker's next step.
+        if (shown) state.update { if (it.retryWaitSeconds > 0) it.copy(retryWaitSeconds = retryLeft()) else it }
     }
 
     /** Whether the screen counts as shown ([setVisible]); for the screen's own wiring test. */
@@ -428,12 +437,33 @@ class UnlockViewModel @Inject constructor(
     @androidx.annotation.VisibleForTesting
     internal var clock: () -> Instant = Instant::now
     private var serviceTicker: Job? = null
+    private var retryTicker: Job? = null
+
+    /**
+     * The clock a refused registration's wait is counted on: it counts deep sleep, and a wall-clock change moves
+     * nothing. Tests set a virtual one.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal var elapsed: () -> Long = android.os.SystemClock::elapsedRealtime
+
+    /** When ([elapsed]) the wait asked for by the last `retry` ends. */
+    private var retryUntil = 0L
+
+    /** Bumped by each attempt and each fresh lock: an older attempt's `retry` sets no wait or text after it. */
+    private var retryTurn = 0L
     private var notesJob: Job? = null
 
     init {
         retryPreflight()
         viewModelScope.launch { vault.refusedByVault.collect { r -> state.update { it.copy(refused = r) } } }
-        viewModelScope.launch { vault.lockNotice.collect { n -> state.update { it.copy(lock = n) } } }
+        viewModelScope.launch {
+            vault.lockNotice.collect { n ->
+                // A new lock (a new Unconfirmed, by its time asked) supersedes an unlock's advice: its wait and text go. An
+                // earlier lock's retries or its end (ConfirmedLate, OpenedAgain) are not news about this attempt.
+                if (newLock(state.value.lock, n)) dropRetry()
+                state.update { it.copy(lock = n) }
+            }
+        }
         viewModelScope.launch {
             vault.transferKeptSince.collect { k ->
                 state.update { it.copy(keptTransfer = k != null, keptForSeconds = vault.transferKeepSeconds) }
@@ -570,6 +600,7 @@ class UnlockViewModel @Inject constructor(
     override fun dismissLockNotice() = vault.dismissLockNotice()
 
     override fun lockAgain() {
+        dropRetry()
         viewModelScope.launch { vault.lockAgain() }
     }
 
@@ -594,7 +625,9 @@ class UnlockViewModel @Inject constructor(
             state.update { judged(it, now) }
             return
         }
-        state.update { it.copy(busy = true, message = null) }
+        retryTicker?.cancel()
+        val turn = ++retryTurn
+        state.update { it.copy(busy = true, message = null, retryWaitSeconds = 0) }
         viewModelScope.launch {
             // The PIN only unlocks (Rule 3): the update is approved on the release gate's own screen once the vault is open.
             val r = if (cancelRecovery && s.phoneSecret) {
@@ -637,10 +670,16 @@ class UnlockViewModel @Inject constructor(
                 is UnlockAttempt.UpdateRefused -> state.update { it.copy(busy = false, pin = "", message =
                     UnlockMessage.UpdateRefused(r.code)) }
                 is UnlockAttempt.Failed -> {
+                    // A `retry` after a fresh lock (or a newer attempt) is not this screen's news any more.
+                    val stale = r.kind == FailureKind.RETRY && turn != retryTurn
                     // Always stored; the screen decides from the current state whether the notice already says it.
-                    state.update { it.copy(busy = false, pin = "", message = unlockFailedMessage(r, s.keptTransfer)) }
+                    state.update {
+                        it.copy(busy = false, pin = "", message = if (stale) null else unlockFailedMessage(r, s.keptTransfer))
+                    }
                     // A paused service (503, never proof of anything, never a wipe): wait as it asked, no automatic retry.
                     if (r.kind == FailureKind.SERVICE_PAUSED) startServiceWait(r.retryAfterSeconds)
+                    // A refused relay registration: how long to wait, counted down; nothing is held (advice).
+                    if (r.kind == FailureKind.RETRY && !stale) startRetryWait(r.retryAfterSeconds)
                 }
             }
         }
@@ -700,6 +739,40 @@ class UnlockViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Shows [UnlockUiState.retryWaitSeconds] until [retryUntil] on [elapsed]; display only, Unlock stays usable meanwhile.
+     * Each step reads the clock again, so a step late (deep sleep, a busy main thread) shows the time really left.
+     */
+    private fun startRetryWait(seconds: Long) {
+        if (seconds <= 0) return
+        retryTicker?.cancel()
+        retryUntil = elapsed() + seconds * MS_PER_SECOND
+        state.update { it.copy(retryWaitSeconds = seconds) }
+        retryTicker = viewModelScope.launch {
+            while (state.value.retryWaitSeconds > 0) {
+                delay(TICK_MS)
+                state.update { it.copy(retryWaitSeconds = retryLeft()) }
+            }
+        }
+    }
+
+    /** Whole seconds until [retryUntil], rounded up. */
+    private fun retryLeft(): Long = ((retryUntil - elapsed()).coerceAtLeast(0) + MS_PER_SECOND - 1) / MS_PER_SECOND
+
+    /** Whether [n] is the notice of a lock begun after [old]'s: a new [LockNotice.Unconfirmed], not a retry of the same one. */
+    private fun newLock(old: LockNotice, n: LockNotice): Boolean =
+        n is LockNotice.Unconfirmed && (old !is LockNotice.Unconfirmed || old.askedAt != n.askedAt)
+
+    /** A fresh lock: the last attempt's advice goes, and an attempt still on its way sets none ([retryTurn]). */
+    private fun dropRetry() {
+        retryTurn++
+        retryTicker?.cancel()
+        state.update {
+            val retrying = (it.message as? UnlockMessage.Failed)?.kind == FailureKind.RETRY
+            it.copy(retryWaitSeconds = 0, message = if (retrying) null else it.message)
+        }
+    }
+
     companion object {
         /** (ANDROID-PLAN 0.1.54) The way back could not start; nothing was sent. */
         const val CODE_RETURN_NOT_STARTED = "return_not_started"
@@ -708,5 +781,6 @@ class UnlockViewModel @Inject constructor(
         const val CODE_UNREADABLE = "unreadable_result"
 
         private const val TICK_MS = 1000L
+        private const val MS_PER_SECOND = 1000L
     }
 }

@@ -23,10 +23,21 @@ class StateUnreadableTest {
         )
     }
 
+    /** (vettid-vault #383) A `retry`'s advice is shown as an hour at most; a PIN's waits are never cut. */
+    @Test
+    fun aRetrysAdviceIsCappedAtAnHourAndNothingElseIs() {
+        assertEquals(UnlockAttempt.Failed(FailureKind.RETRY, "retry", 3600), sealedUnlockRefusal("retry", 7200))
+        assertEquals(UnlockAttempt.Failed(FailureKind.RETRY, "retry", 3600), sealedUnlockRefusal("retry", 3600))
+        assertEquals(UnlockAttempt.Failed(FailureKind.RETRY, "retry", 3599), sealedUnlockRefusal("retry", 3599))
+        assertEquals(UnlockAttempt.BadPin(7200), sealedUnlockRefusal("bad_pin", 7200))
+        assertEquals(UnlockAttempt.Backoff(7200), sealedUnlockRefusal("backoff", 7200))
+    }
+
     @Test
     fun theOtherSealedRefusalsAreAsBefore() {
         assertEquals(UnlockAttempt.BadPin(30), sealedUnlockRefusal("bad_pin", 30))
         assertEquals(UnlockAttempt.Backoff(60), sealedUnlockRefusal("backoff", 60))
+        assertEquals(UnlockAttempt.Failed(FailureKind.RETRY, "retry", 120), sealedUnlockRefusal("retry", 120))
         assertEquals(UnlockAttempt.RecoveryPending, sealedUnlockRefusal("recovery_pending", 0))
         assertEquals(UnlockAttempt.SignerRefused, sealedUnlockRefusal(SignerWire.CODE_SIGNER_REFUSED, 0))
         assertEquals(UnlockAttempt.StateRollback, sealedUnlockRefusal("state_rollback", 0))
