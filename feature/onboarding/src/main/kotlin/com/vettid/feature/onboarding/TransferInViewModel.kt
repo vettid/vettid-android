@@ -1061,20 +1061,27 @@ class TransferInViewModel @Inject constructor(
      * A drop's abandon. Refused or failed (the move settling, minute 10, a failed save), the transfer may still wait: read
      * back (not through [readWaiting], which waits for this job), and only while neither another drop nor a confirmation
      * came meanwhile, it comes back on the first step with its wait and the notice that the cancel did not take, or behind
-     * a new input Back's way to it is kept and its approval waited for; with the answer unknown, Back's way is kept.
+     * a new input Back's way to it is kept and its approval waited for; with the answer unknown, Back's way is kept. One
+     * that went is read back too, as a confirmed cancel's is: an approval that landed meanwhile is kept (the repository
+     * does not drop a paired transfer), so the transfer is still listed and is treated as a refused one. A drop whose save
+     * failed stopped this phone's transfer device: memory no longer holds the transfer, so the read finds none (or fails),
+     * and the screen says so as a confirmed cancel's unknown state does ([cancelUnknown]: the STOPPED notice, Back ending
+     * the session without forgetting the file), unless a code check is running (its own answer is shown).
      */
     private suspend fun abandon() {
         val (since, turn) = drops.count to confirmations
         val tried = tryAbandon()
-        if (tried == Abandon.DONE) return
         val read = readBack()
         if (since != drops.count || confirmationSince(turn)) return
-        readBackSkipped = read.failed || read.waiting != null
         val w = read.waiting
+        if (tried == Abandon.DONE && w == null) return
+        val notice = tried.notice ?: CancelNotice.REFUSED // done, yet still listed: paired meanwhile, it can't be stopped now
+        readBackSkipped = read.failed || w != null
         when {
+            w == null && tried != Abandon.DONE && move.transferDeviceStopped -> if (!state.value.busy) cancelUnknown()
             w == null -> Unit
             state.value.step == TransferInStep.INTRO && !state.value.busy ->
-                resumeWaiting(w).also { state.update { it.copy(cancelNotice = tried.notice) } }
+                resumeWaiting(w).also { state.update { it.copy(cancelNotice = notice) } }
             else -> waitBehind(w, since)
         }
     }

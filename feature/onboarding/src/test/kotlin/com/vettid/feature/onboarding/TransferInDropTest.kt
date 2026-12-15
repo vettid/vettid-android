@@ -6,6 +6,7 @@ import com.vettid.core.data.vault.TransferInWaiting
 import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -30,9 +31,12 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vault.openCodeGate = own
         vm.scanned(expiredOther) // the check holds the busy mark at its own-code question
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true // the abandon ends, but the read that began before it still sees the transfer
-        vm.cancel() // dropped to the first step
+        val listed = vault.waitingTransfer
+        vault.calls.clear()
+        vm.cancel() // dropped to the first step; the abandon ends and its read-back finds nothing
         advanceTimeBy(100)
+        assertFalse("the drop's own read-back waited", "awaitTransferIn" in vault.calls)
+        vault.waitingTransfer = listed // the check's read began before the drop and still sees the transfer
         vm.scan() // a new input
         vault.calls.clear()
         vault.openCodeGate = null
@@ -56,9 +60,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.setInput(other)
         vm.submitInput()
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true // the abandon ends; the check's read began before it and still sees the transfer
-        vm.cancel() // dropped to the first step while the check reads
+        val listed = vault.waitingTransfer
+        vm.cancel() // dropped to the first step while the check reads; the abandon ends and its read-back finds nothing
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // the check's read began before the drop and still sees the transfer
         assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
         vault.calls.clear()
         held.complete(Unit) // the check's read finds the dropped transfer, still listed
@@ -78,9 +83,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.setInput(other)
         vm.submitInput()
         advanceTimeBy(100)
-        vault.abandonKeepsPaired = true
+        val listed = vault.waitingTransfer
         vm.cancel()
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // as the reads begun before the drop see it
         vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x") // every read from now fails
         val madeUp = CompletableDeferred<Unit>()
         vault.waitingGates.addLast(madeUp) // the made-up read-back's own read
@@ -219,9 +225,10 @@ class TransferInDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         vm.scan()
         vault.abandonFailure = null
-        vault.abandonKeepsPaired = true // the second drop takes; the held read still sees the transfer
-        vm.cancel()
+        val listed = vault.waitingTransfer
+        vm.cancel() // the second drop takes; its own read-back finds nothing
         advanceTimeBy(100)
+        vault.waitingTransfer = listed // the first drop's held read still sees the transfer
         vault.calls.clear()
         restoreRead.complete(Unit)
         advanceTimeBy(100)
@@ -384,5 +391,133 @@ class TransferInDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(FailureKind.INVITE_EXPIRED, vm.uiState.value.inputProblem)
         assertFalse("a superseded stopped move was told", vm.uiState.value.step == TransferInStep.SESSION_ENDED)
+    }
+
+    /** Cancel while connecting, nothing read waiting: the drop's save fails and stops the device. The screen says so. */
+    @Test
+    fun aDropWhoseSaveFailsFromConnectingShowsTheStoppedDevice() = runTest {
+        val vm = connecting()
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vault.transferDeviceStopped = true
+        vm.cancel() // nothing read waiting: dropped
+        advanceTimeBy(100)
+        val s = vm.uiState.value
+        assertEquals("a stopped device left a silent first step", CancelNotice.STOPPED, s.cancelNotice)
+        assertTrue(s.cancelUnknown && s.cancelStopped)
+        assertEquals(TransferInStep.COMPARE, s.step)
+        val abandons = vault.calls.count { it == "abandonTransferIn" }
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertNull(vm.uiState.value.cancelNotice)
+        assertEquals("leaving abandons nothing more", abandons, vault.calls.count { it == "abandonTransferIn" })
+        assertTrue("the stopped session ends, the device not forgotten", "endStoppedTransferSession" in vault.calls)
+    }
+
+    /** The same failed save after the drop's read fails: still said, not a silent first step. */
+    @Test
+    fun aDropWhoseSaveFailsAndReadFailsShowsTheStoppedDevice() = runTest {
+        val vm = connecting()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vault.transferDeviceStopped = true
+        vm.cancel()
+        advanceTimeBy(100)
+        vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x")
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
+        assertTrue(vm.uiState.value.cancelStopped)
+    }
+
+    /** A stopped device a drop did not stop (its abandon went) is not this drop's to tell: the first step, no notice. */
+    @Test
+    fun aDropThatWentSaysNothingOfAStoppedDevice() = runTest {
+        val vm = connecting()
+        vault.transferDeviceStopped = true
+        vm.cancel()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertNull(vm.uiState.value.cancelNotice)
+        assertFalse(vm.uiState.value.cancelStopped)
+    }
+
+    /** A failed save that lands while a check is busy: the check keeps its screen (its own answer is shown). */
+    @Test
+    fun aDropWhoseSaveFailsKeepsABusyChecksScreen() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vm.cancel()
+        advanceTimeBy(100)
+        vm.scan()
+        vault.openCodeGate = CompletableDeferred()
+        vm.scanned(expiredOther) // a check, held busy
+        advanceTimeBy(100)
+        vm.back()
+        advanceTimeBy(100)
+        vault.transferDeviceStopped = true
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals("the stopped notice took a busy check's screen", TransferInStep.INTRO, vm.uiState.value.step)
+        assertFalse(vm.uiState.value.cancelStopped)
+    }
+
+    /** Cancel on the first step whose abandon went while the transfer was paired just then (kept): it is waited for. */
+    @Test
+    fun aDropThatWentWhilePairedComesBackWithItsWait() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        vault.abandonKeepsPaired = true
+        vault.calls.clear()
+        vm.cancel()
+        advanceTimeBy(100)
+        assertEquals("a paired transfer was left behind a first step", TransferInStep.COMPARE, vm.uiState.value.step)
+        assertTrue("its approval is not waited for", "awaitTransferIn" in vault.calls)
+        assertEquals(CancelNotice.REFUSED, vm.uiState.value.cancelNotice)
+    }
+
+    /** The same, after a new input meanwhile: that input keeps its screen and the approval is waited for behind it. */
+    @Test
+    fun aDropThatWentWhilePairedBehindANewInputIsWaitedFor() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonKeepsPaired = true
+        vm.cancel()
+        advanceTimeBy(100)
+        vm.scan()
+        vault.calls.clear()
+        abandon.complete(Unit)
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.SCAN, vm.uiState.value.step)
+        assertTrue("its approval is not waited for", "awaitTransferIn" in vault.calls)
+        vault.transferApproval.complete(Unit)
+        advanceTimeBy(1500)
+        assertEquals("the approval went unnoticed", TransferInStep.DONE, vm.uiState.value.step)
+    }
+
+    /** On the connecting step (nothing waiting read), with the connection held. */
+    private fun TestScope.connecting(): TransferInViewModel {
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100)
+        vault.transferHsResp = CompletableDeferred()
+        vm.paste()
+        vm.setInput(other)
+        vm.submitInput()
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.CONNECTING, vm.uiState.value.step)
+        return vm
     }
 }
