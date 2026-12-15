@@ -6049,6 +6049,9 @@ class VaultManager(
     }
 }
 
+/** (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. */
+internal const val MAX_RETRY_ADVICE_SECONDS = 3600L
+
 /** A sealed unlock refusal's attempt (§11.4), for every code but `device_secret`, which depends on a PIN change's state. */
 internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): UnlockAttempt = when (code) {
     "bad_pin" -> UnlockAttempt.BadPin(retryAfterSeconds)
@@ -6064,8 +6067,8 @@ internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): Unlock
     // failure; "Try again" as for any refusal, and nothing more is sent after it.
     VaultCodes.STATE_UNREADABLE -> UnlockAttempt.Failed(FailureKind.STATE_UNREADABLE, code)
     // (vettid-vault #383) The relay refused the vault's registration: its retry_after (at most an hour) is
-    // carried, as advice only (the vault does not enforce it, unlike a backoff).
-    "retry" -> UnlockAttempt.Failed(FailureKind.RETRY, code, retryAfterSeconds)
+    // carried, as advice only (the vault does not enforce it, unlike a backoff), and never shown as more than that hour.
+    "retry" -> UnlockAttempt.Failed(FailureKind.RETRY, code, retryAfterSeconds.coerceAtMost(MAX_RETRY_ADVICE_SECONDS))
     else -> UnlockAttempt.Failed(FailureKind.OTHER, code)
 }
 

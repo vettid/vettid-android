@@ -756,7 +756,7 @@ object ScreenCatalog {
                 NoUnlock,
             )
         },
-        // (Owner a, #28177) The vault's relay refused its registration: the generic text and the wait, counted down.
+        // (Owner a, #28178) The vault's relay refused its registration: the generic text and the wait, counted down.
         "unlock.retry_wait" to {
             UnlockContent(
                 UnlockUiState(

@@ -20,5 +20,8 @@ internal fun TestScope.unlockOnTestClock(
 ): UnlockViewModel {
     val clock = { start.plusMillis(testScheduler.currentTime) }
     vault.clock = clock
-    return UnlockViewModel(vault, vault, vault, notes).also { it.clock = clock }
+    return UnlockViewModel(vault, vault, vault, notes).also {
+        it.clock = clock
+        it.elapsed = { testScheduler.currentTime }
+    }
 }

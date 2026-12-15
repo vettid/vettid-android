@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import java.lang.reflect.Proxy
 
 /**
- * (Owner a, #28177) The vault's relay refused its registration and asked to wait: the screen keeps the generic text, adds
+ * (Owner a, #28178) The vault's relay refused its registration and asked to wait: the screen keeps the generic text, adds
  * the existing "Try again in …" line as a countdown, and leaves the PIN field usable (the wait is advice).
  */
 @RunWith(RobolectricTestRunner::class)
