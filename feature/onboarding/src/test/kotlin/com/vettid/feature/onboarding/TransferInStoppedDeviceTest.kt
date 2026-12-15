@@ -409,5 +409,39 @@ class TransferInStoppedDeviceTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
     }
+
+    /**
+     * Leaving the stopped state claims nothing, a stopped move owed meanwhile included: a later check that starts nothing
+     * does not show "The move stopped on this phone".
+     */
+    @Test
+    fun leavingTheStoppedStateDropsAnOwedStoppedMove() = runTest {
+        vault.transferStopped = true
+        val stopped = CompletableDeferred<Unit>()
+        vault.stoppedGate = stopped
+        val vm = waitingFor(120)
+        vault.waitingTransfer = null
+        advanceTimeBy(100) // nothing waits: the stopped move is read, held
+        val own = CompletableDeferred<Unit>()
+        vault.openCodeGate = own
+        vm.paste()
+        vm.setInput(expiredOther)
+        vm.submitInput() // a check, busy
+        advanceTimeBy(100)
+        stopped.complete(Unit) // answered while the check is busy: owed
+        advanceTimeBy(100)
+        vault.transferDeviceStopped = true
+        vault.openCodeGate = null
+        own.complete(Unit) // the check starts nothing: the stopped device is told first
+        advanceTimeBy(100)
+        assertTrue(vm.uiState.value.cancelStopped)
+        assertTrue(vm.back()) // left
+        advanceTimeBy(100)
+        vm.paste()
+        vm.setInput(expiredOther)
+        vm.submitInput() // a later check that starts nothing
+        advanceTimeBy(100)
+        assertFalse("an owed stopped move outlived leaving the stopped state", vm.uiState.value.step == TransferInStep.SESSION_ENDED)
+    }
 }
 
