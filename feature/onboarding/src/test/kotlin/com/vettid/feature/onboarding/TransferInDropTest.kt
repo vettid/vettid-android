@@ -36,7 +36,7 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.cancel() // dropped to the first step; the abandon ends and its read-back finds nothing
         advanceTimeBy(100)
         assertFalse("the drop's own read-back waited", "awaitTransferIn" in vault.calls)
-        vault.waitingTransfer = listed // the check's read began before the drop and still sees the transfer
+        vault.waitingTransfer = listed // still listed when the check reads after the drop: its since keeps it unwaited
         vm.scan() // a new input
         vault.calls.clear()
         vault.openCodeGate = null
@@ -431,6 +431,13 @@ class TransferInDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals(CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
         assertTrue(vm.uiState.value.cancelStopped)
+        assertTrue(vm.back()) // leaves the stopped state, claiming nothing: no way back to a transfer is kept
+        advanceTimeBy(100)
+        vm.scan()
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals(TransferInStep.INTRO, vm.uiState.value.step)
+        assertNull("Back read for a transfer after the stopped state was left", vm.uiState.value.error)
     }
 
     /** A stopped device a drop did not stop (its abandon went) is not this drop's to tell: the first step, no notice. */
@@ -458,7 +465,8 @@ class TransferInDropTest : TransferInWaitingFixture() {
         vm.cancel()
         advanceTimeBy(100)
         vm.scan()
-        vault.openCodeGate = CompletableDeferred()
+        val own = CompletableDeferred<Unit>()
+        vault.openCodeGate = own
         vm.scanned(expiredOther) // a check, held busy
         advanceTimeBy(100)
         vm.back()
@@ -468,6 +476,64 @@ class TransferInDropTest : TransferInWaitingFixture() {
         advanceTimeBy(100)
         assertEquals("the stopped notice took a busy check's screen", TransferInStep.INTRO, vm.uiState.value.step)
         assertFalse(vm.uiState.value.cancelStopped)
+        vault.openCodeGate = null
+        own.complete(Unit) // the check ends having started nothing: the stopped device is told now
+        advanceTimeBy(100)
+        assertEquals("a stopped device was left silent", CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
+        assertTrue(vm.uiState.value.cancelStopped)
+    }
+
+    /** A drop that went but whose read-back failed keeps Back's way: a transfer paired just then is found by Back. */
+    @Test
+    fun aDropThatWentWhoseReadFailsKeepsBacksWay() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonKeepsPaired = true
+        vm.cancel()
+        advanceTimeBy(100)
+        vm.scan()
+        vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x")
+        abandon.complete(Unit) // went; its read-back fails
+        advanceTimeBy(100)
+        vault.waitingFailure = null
+        assertTrue(vm.back())
+        advanceTimeBy(100)
+        assertEquals("Back lost its way to a transfer still listed", TransferInStep.COMPARE, vm.uiState.value.step)
+    }
+
+    /** Back's read to the first step after a failed save stopped the device: the stopped device is told. */
+    @Test
+    fun backsReadAfterAFailedSaveShowsTheStoppedDevice() = runTest {
+        val vm = waitingFor(120)
+        advanceTimeBy(100)
+        vm.scan()
+        val abandon = CompletableDeferred<Unit>()
+        vault.abandonGate = abandon
+        vault.abandonFailure = FakeVault.failure(FailureKind.OTHER, "drop_not_saved")
+        vault.abandonFailureDrops = true
+        vm.cancel()
+        advanceTimeBy(100)
+        vm.scan()
+        val own = CompletableDeferred<Unit>()
+        vault.openCodeGate = own
+        vm.scanned(expiredOther) // a check, held busy: the drop's end says nothing over it
+        advanceTimeBy(100)
+        vault.transferDeviceStopped = true
+        vault.waitingFailure = FakeVault.failure(FailureKind.NO_RESPONSE, "x")
+        abandon.complete(Unit) // its read fails: Back's way kept
+        advanceTimeBy(100)
+        vm.scan() // a new input: the check ends stale on it and makes nothing up there
+        vault.openCodeGate = null
+        own.complete(Unit) // its read fails too
+        advanceTimeBy(100)
+        assertFalse("told over a new input", vm.uiState.value.cancelStopped)
+        vault.waitingFailure = null
+        assertTrue(vm.back()) // Back reads (its way kept) and finds nothing
+        advanceTimeBy(100)
+        assertEquals("a stopped device was left silent", CancelNotice.STOPPED, vm.uiState.value.cancelNotice)
     }
 
     /** Cancel on the first step whose abandon went while the transfer was paired just then (kept): it is waited for. */

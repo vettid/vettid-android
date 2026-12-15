@@ -776,6 +776,7 @@ class FakeVault(initial: AppPhase = AppPhase.SignedOut) :
 
     override suspend fun endStoppedTransferSession() {
         call("endStoppedTransferSession")
+        transferDeviceStopped = false // the session ends with its device, as the repository's does
     }
 
     /** When set, [transferInWaiting] throws it: another failure than the vault's (no session, the fallback read). */

@@ -329,7 +329,7 @@ class TransferInViewModel @Inject constructor(
      * screen is then on a first step, and nothing waits: the mark is read only when no transfer does).
      */
     private fun madeUpStoppedMove() {
-        if (!stoppedMoveOwed) return
+        if (toldStoppedDevice() || !stoppedMoveOwed) return
         stoppedMoveOwed = false
         if (onAFirstStep()) showStoppedMove()
     }
@@ -337,10 +337,7 @@ class TransferInViewModel @Inject constructor(
     private fun showStoppedMove() =
         state.update { it.copy(step = TransferInStep.SESSION_ENDED, sas = null, secondsLeft = 0, settling = false) }
 
-    private fun onAFirstStep(): Boolean {
-        val step = state.value.step
-        return step == TransferInStep.INTRO || step == TransferInStep.SCAN || step == TransferInStep.PASTE
-    }
+    private fun onAFirstStep() = state.value.step.first()
 
     override fun scan() = newInput(TransferInStep.SCAN)
 
@@ -396,6 +393,7 @@ class TransferInViewModel @Inject constructor(
             } finally {
                 state.update { it.copy(reading = false) }
             }
+            toldStoppedDevice() // read back to the first step after a drop's failed save stopped the device
         }
     }
 
@@ -968,6 +966,7 @@ class TransferInViewModel @Inject constructor(
      */
     override fun leaveStopped() {
         if (!state.value.cancelStopped) return
+        readBackSkipped = false
         viewModelScope.launch { runCatching { move.endStoppedTransferSession() } }
         state.update { it.firstStep().copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
     }
@@ -999,17 +998,6 @@ class TransferInViewModel @Inject constructor(
         // file still holds the transfer.
         Abandon.UNSAVED
     }
-
-    /** What an abandon came to, and the notice it says. */
-    private enum class Abandon(val notice: CancelNotice?) {
-        DONE(null),
-        REFUSED(CancelNotice.REFUSED),
-        NOT_REACHED(CancelNotice.NOT_REACHED),
-        UNSAVED(CancelNotice.NOT_REACHED),
-    }
-
-    /** What still waits after an abandon that went; [failed] when that could not be read. */
-    private class ReadBack(val waiting: TransferInWaiting?, val failed: Boolean)
 
     @Suppress("TooGenericExceptionCaught") // (#491 pair) any failure of the read (the session, the fallback read) says nothing
     private suspend fun readBack(): ReadBack = try {
@@ -1066,7 +1054,8 @@ class TransferInViewModel @Inject constructor(
      * does not drop a paired transfer), so the transfer is still listed and is treated as a refused one. A drop whose save
      * failed stopped this phone's transfer device: memory no longer holds the transfer, so the read finds none (or fails),
      * and the screen says so as a confirmed cancel's unknown state does ([cancelUnknown]: the STOPPED notice, Back ending
-     * the session without forgetting the file), unless a code check is running (its own answer is shown).
+     * the session without forgetting the file) once no code check is busy ([toldStoppedDevice]). A drop that went but whose
+     * read failed keeps Back's way, as a refused one does.
      */
     private suspend fun abandon() {
         val (since, turn) = drops.count to confirmations
@@ -1074,18 +1063,26 @@ class TransferInViewModel @Inject constructor(
         val read = readBack()
         if (since != drops.count || confirmationSince(turn)) return
         val w = read.waiting
-        if (tried == Abandon.DONE && w == null) return
-        val notice = tried.notice ?: CancelNotice.REFUSED // done, yet still listed: paired meanwhile, it can't be stopped now
-        readBackSkipped = read.failed || w != null
-        when {
-            // (Only after a drop that did not go: one that went, with nothing listed, returned above.)
-            w == null && move.transferDeviceStopped -> if (!state.value.busy) cancelUnknown()
-            w == null -> Unit
-            state.value.step == TransferInStep.INTRO && !state.value.busy ->
-                resumeWaiting(w).also { state.update { it.copy(cancelNotice = notice) } }
-            else -> waitBehind(w, since)
+        val end = dropEnd(tried == Abandon.DONE, read, move.transferDeviceStopped, state.value)
+        if (end != DropEnd.TOOK) readBackSkipped = read.failed || w != null
+        // Done, yet still listed (RESTORE, WAIT_BEHIND): paired meanwhile, it can't be stopped now (REFUSED).
+        when (end) {
+            DropEnd.STOPPED -> toldStoppedDevice()
+            DropEnd.RESTORE ->
+                resumeWaiting(w ?: return).also { state.update { it.copy(cancelNotice = tried.notice ?: CancelNotice.REFUSED) } }
+            DropEnd.WAIT_BEHIND -> waitBehind(w, since)
+            else -> Unit
         }
     }
+
+    /**
+     * A drop's failed save stopped this phone's transfer device ([abandon]): told as a confirmed cancel's unknown state
+     * ([cancelUnknown]) on a first step with no code check busy (a busy one closes it out when it starts nothing:
+     * [madeUpStoppedMove], Back's read in [backFromAFirstStep]; one that starts a code makes a fresh device, the member's
+     * own choice). True if told.
+     */
+    private fun toldStoppedDevice() =
+        (move.transferDeviceStopped && onAFirstStep() && !state.value.busy).also { if (it) cancelUnknown() }
 
     override fun again() {
         if (settlingNow()) return
@@ -1105,10 +1102,6 @@ class TransferInViewModel @Inject constructor(
         viewModelScope.launch { vault.finishSetup() }
     }
 
-    /** A step the move does not leave by itself: its end, or a failure with its own way on. */
-    private fun TransferInStep.ended() = this != TransferInStep.INTRO && this != TransferInStep.SCAN &&
-        this != TransferInStep.PASTE && this != TransferInStep.CONNECTING && this != TransferInStep.COMPARE
-
     internal companion object {
         val WINDOW: Duration = com.vettid.core.data.vault.TransferInWait.VAULT_WINDOW
         const val TICK_MS = 1000L
@@ -1117,6 +1110,40 @@ class TransferInViewModel @Inject constructor(
         const val BEHIND_ENDING_MS = 5_000L
     }
 }
+
+/** What an abandon came to, and the notice it says. */
+private enum class Abandon(val notice: CancelNotice?) {
+    DONE(null),
+    REFUSED(CancelNotice.REFUSED),
+    NOT_REACHED(CancelNotice.NOT_REACHED),
+    UNSAVED(CancelNotice.NOT_REACHED),
+}
+
+/** What still waits after an abandon; [failed] when that could not be read. */
+private class ReadBack(val waiting: TransferInWaiting?, val failed: Boolean)
+
+/**
+ * Where a drop's abandon leaves the screen, once read back. TOOK: it went and nothing waits. STOPPED: it did not go and
+ * the transfer device stopped (a failed save; nothing is listed then). BACKS_WAY: nothing listed, or the read failed: only
+ * Back's way is kept. RESTORE: still listed, on the first step with nothing busy: it comes back with its wait. WAIT_BEHIND:
+ * still listed behind another screen: waited for there.
+ */
+private enum class DropEnd { TOOK, STOPPED, BACKS_WAY, RESTORE, WAIT_BEHIND }
+
+private fun dropEnd(done: Boolean, read: ReadBack, stopped: Boolean, ui: TransferInUiState): DropEnd = when {
+    read.waiting == null && done && !read.failed -> DropEnd.TOOK
+    read.waiting == null && stopped -> DropEnd.STOPPED
+    read.waiting == null -> DropEnd.BACKS_WAY
+    ui.step == TransferInStep.INTRO && !ui.busy -> DropEnd.RESTORE
+    else -> DropEnd.WAIT_BEHIND
+}
+
+/** A step the move does not leave by itself: its end, or a failure with its own way on. */
+private fun TransferInStep.ended() = this != TransferInStep.INTRO && this != TransferInStep.SCAN &&
+    this != TransferInStep.PASTE && this != TransferInStep.CONNECTING && this != TransferInStep.COMPARE
+
+/** The first step, or one of an input (scan, paste). */
+private fun TransferInStep.first() = this == TransferInStep.INTRO || this == TransferInStep.SCAN || this == TransferInStep.PASTE
 
 /** No input problem or failure text. */
 private fun TransferInUiState.noProblem() = copy(inputProblem = null, error = null, errorCode = null, errorShown = null)
