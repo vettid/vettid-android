@@ -1078,7 +1078,8 @@ class TransferInViewModel @Inject constructor(
         val notice = tried.notice ?: CancelNotice.REFUSED // done, yet still listed: paired meanwhile, it can't be stopped now
         readBackSkipped = read.failed || w != null
         when {
-            w == null && tried != Abandon.DONE && move.transferDeviceStopped -> if (!state.value.busy) cancelUnknown()
+            // (Only after a drop that did not go: one that went, with nothing listed, returned above.)
+            w == null && move.transferDeviceStopped -> if (!state.value.busy) cancelUnknown()
             w == null -> Unit
             state.value.step == TransferInStep.INTRO && !state.value.busy ->
                 resumeWaiting(w).also { state.update { it.copy(cancelNotice = notice) } }
