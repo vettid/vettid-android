@@ -196,9 +196,11 @@ data class UpdateProgress(
     val waitSeconds: Long = 0,
     /**
      * (vettid-vault #383) A [FailureKind.RETRY] failure: the vault's relay refused its registration and asked to be tried
-     * again after this many seconds (at most an hour). Advice only, unlike [waitSeconds]: nothing is held, the PIN stays usable.
+     * again after a wait (at most an hour), which ends at this `elapsedRealtime` reading, taken when the refusal came: a
+     * screen that looks later shows what is left of it, not the whole wait again. 0: none. Advice only, unlike
+     * [waitSeconds]: nothing is held, the PIN stays usable.
      */
-    val retryAfterSeconds: Long = 0,
+    val retryUntilMs: Long = 0,
     /** The vault is open (on [from] after a refusal or an abandonment, on [to] when done). */
     val vaultOpen: Boolean = false,
     /** "Return to release N" is offered (only while the move is unconfirmed: the stored marker, ANDROID-PLAN 0.1.54). */
@@ -327,6 +329,11 @@ class ReleaseUpdateManager(
     private val userGuidUsable: () -> Boolean,
     /** A monotonic clock in milliseconds (tests: the virtual time). */
     private val elapsedMs: () -> Long = { System.nanoTime() / NS_PER_MS },
+    /**
+     * The clock a refused registration's wait ends on ([UpdateProgress.retryUntilMs]): `elapsedRealtime`, which counts deep
+     * sleep, as the screens count it down.
+     */
+    private val realtimeMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) : ReleaseUpdateRepository {
     private val offerFlow = MutableStateFlow<ReleaseUpdateOffer?>(null)
     private val progressFlow = MutableStateFlow<UpdateProgress?>(null)
@@ -667,7 +674,7 @@ class ReleaseUpdateManager(
                 } catch (e: VaultFailure) {
                     // Nothing changed: the vault was not locked, or not everywhere; the member decides again.
                     set {
-                        it.copy(step = UpdateStep.FAILED, failure = e.kind, failureCode = e.code, retryAfterSeconds = 0, vaultOpen = true)
+                        it.copy(step = UpdateStep.FAILED, failure = e.kind, failureCode = e.code, retryUntilMs = 0, vaultOpen = true)
                     }
                     return@launch
                 }
@@ -690,18 +697,18 @@ class ReleaseUpdateManager(
                         // Before the lock, as at the start.
                         set {
                             it.copy(
-                                failure = FailureKind.NOT_SUPPORTED, failureCode = UnlockAttempt.CODE_NO_USER_GUID, retryAfterSeconds = 0,
+                                failure = FailureKind.NOT_SUPPORTED, failureCode = UnlockAttempt.CODE_NO_USER_GUID, retryUntilMs = 0,
                             )
                         }
                         return@launch
                     }
                     try {
-                        set { it.copy(step = UpdateStep.LOCKING, failure = null, failureCode = null, retryAfterSeconds = 0) }
+                        set { it.copy(step = UpdateStep.LOCKING, failure = null, failureCode = null, retryUntilMs = 0) }
                         ops.lock()
                     } catch (e: VaultFailure) {
                         set {
                             it.copy(
-                                step = UpdateStep.FAILED, failure = e.kind, failureCode = e.code, retryAfterSeconds = 0, vaultOpen = true,
+                                step = UpdateStep.FAILED, failure = e.kind, failureCode = e.code, retryUntilMs = 0, vaultOpen = true,
                             )
                         }
                         return@launch
@@ -742,7 +749,7 @@ class ReleaseUpdateManager(
      * on N. `wrong_release` (N+1 has already opened the vault) and `410` for N (N ended) end the offer with their texts.
      */
     private suspend fun wayBack(typed: TakenPin) {
-        set { it.copy(step = UpdateStep.ABANDONING, failure = null, failureCode = null, retryAfterSeconds = 0) }
+        set { it.copy(step = UpdateStep.ABANDONING, failure = null, failureCode = null, retryUntilMs = 0) }
         val r = withStart { s -> ops.unlock(typed, approve = null, abandon = true, onStarting = s) }
         when {
             r == UpdateStepResult.Abandoned || r == UpdateStepResult.Opened ->
@@ -758,7 +765,7 @@ class ReleaseUpdateManager(
     /** The way back is gone ([code]): the vault stays on N+1, locked; the PIN unlocks it there. */
     private fun wayBackEnded(code: String) = set {
         it.copy(
-            step = UpdateStep.NEW_RELEASE_FAILED, failure = FailureKind.OTHER, failureCode = code, waitSeconds = 0, retryAfterSeconds = 0,
+            step = UpdateStep.NEW_RELEASE_FAILED, failure = FailureKind.OTHER, failureCode = code, waitSeconds = 0, retryUntilMs = 0,
             vaultOpen = false,
             canAbandon = ops.canAbandon(),
         )
@@ -789,7 +796,7 @@ class ReleaseUpdateManager(
         set {
             it.copy(
                 step = UpdateStep.FAILED, failure = FailureKind.CREDENTIAL_UNSETTLED, failureCode = CODE_PIN_TAKEN_BEFORE,
-                retryAfterSeconds = 0, vaultOpen = vaultOpen,
+                retryUntilMs = 0, vaultOpen = vaultOpen,
             )
         }
         return true
@@ -805,7 +812,7 @@ class ReleaseUpdateManager(
     private fun refusedWhileChangeUnresolved(): Boolean {
         if (!ops.changeUnresolved()) return false
         val why = ops.changeHold.value ?: FailureKind.CHANGE_UNRESOLVED
-        set { it.copy(failure = why, failureCode = CODE_CHANGE_HELD, retryAfterSeconds = 0) }
+        set { it.copy(failure = why, failureCode = CODE_CHANGE_HELD, retryUntilMs = 0) }
         return true
     }
 
@@ -819,7 +826,7 @@ class ReleaseUpdateManager(
     private suspend fun approve(pin: TakenPin) {
         val to = progressFlow.value?.to ?: return
         set {
-            it.copy(step = UpdateStep.APPROVING, failure = null, failureCode = null, waitSeconds = 0, retryAfterSeconds = 0, refusal = null)
+            it.copy(step = UpdateStep.APPROVING, failure = null, failureCode = null, waitSeconds = 0, retryUntilMs = 0, refusal = null)
         }
         when (val r = withStart { s -> ops.unlock(pin, approve = to, abandon = false, onStarting = s) }) {
             UpdateStepResult.Moved -> reopen(pin)
@@ -834,7 +841,7 @@ class ReleaseUpdateManager(
                 set { it.copy(step = UpdateStep.BAD_PIN, waitSeconds = r.retryAfterSeconds, failure = FailureKind.BACKOFF) }
             is UpdateStepResult.Failed -> set {
                 it.copy(
-                    step = UpdateStep.FAILED, failure = r.kind, failureCode = r.code, retryAfterSeconds = retryAdvice(r), vaultOpen = false,
+                    step = UpdateStep.FAILED, failure = r.kind, failureCode = r.code, retryUntilMs = retryAdvice(r), vaultOpen = false,
                 )
             }
         }
@@ -842,7 +849,7 @@ class ReleaseUpdateManager(
 
     /** After `moved`: the unlock that reaches the new release, with the same PIN, and no approval. */
     private suspend fun reopen(pin: TakenPin) {
-        set { it.copy(step = UpdateStep.REOPENING, failure = null, failureCode = null, waitSeconds = 0, retryAfterSeconds = 0) }
+        set { it.copy(step = UpdateStep.REOPENING, failure = null, failureCode = null, waitSeconds = 0, retryUntilMs = 0) }
         var r = withStart { s -> ops.unlock(pin, approve = null, abandon = false, onStarting = s) }
         // Routed to the old release still (the API learns the move from its lifecycle event): it completes the
         // recorded move again (§11.10.4 "Failures") and reports `moved`; once more reaches the new release.
@@ -869,15 +876,17 @@ class ReleaseUpdateManager(
         set {
             it.copy(
                 step = UpdateStep.NEW_RELEASE_FAILED, failure = kind, failureCode = code, waitSeconds = wait,
-                retryAfterSeconds = (r as? UpdateStepResult.Failed)?.let(::retryAdvice) ?: 0, vaultOpen = false,
+                retryUntilMs = (r as? UpdateStepResult.Failed)?.let(::retryAdvice) ?: 0, vaultOpen = false,
                 canAbandon = ops.canAbandon(),
             )
         }
     }
 
-    /** A `retry` failure's wait, as advice (at most an hour); none for any other failure. */
-    private fun retryAdvice(r: UpdateStepResult.Failed): Long =
-        if (r.kind == FailureKind.RETRY) r.retryAfterSeconds.coerceIn(0, MAX_RETRY_ADVICE_SECONDS) else 0
+    /** When a `retry` failure's wait ends, as advice (at most an hour from now, on [realtimeMs]); 0 for any other failure. */
+    private fun retryAdvice(r: UpdateStepResult.Failed): Long {
+        val seconds = if (r.kind == FailureKind.RETRY) r.retryAfterSeconds.coerceIn(0, MAX_RETRY_ADVICE_SECONDS) else 0
+        return if (seconds > 0) realtimeMs() + seconds * MS_PER_S else 0
+    }
 
     /** Runs [block], waiting and trying again while the routed release starts (`503 release_starting`). */
     private suspend fun withStart(block: suspend ((Long) -> Unit) -> UpdateStepResult): UpdateStepResult {

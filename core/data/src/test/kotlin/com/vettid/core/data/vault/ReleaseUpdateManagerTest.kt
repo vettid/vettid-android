@@ -88,7 +88,8 @@ class ReleaseUpdateManagerTest {
         override fun moveMarker() = marker
     }
 
-    private fun TestScope.manager(ops: Ops) = ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid })
+    private fun TestScope.manager(ops: Ops) =
+        ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid }, realtimeMs = { REALTIME_MS })
 
     @Test
     fun lockThenApproveThenMovedThenReopenWithTheSamePin() = runTest {
@@ -353,13 +354,13 @@ class ReleaseUpdateManagerTest {
         var p = m.progress.value!!
         assertEquals(UpdateStep.FAILED, p.step)
         assertEquals(FailureKind.RETRY, p.failure)
-        assertEquals(90L, p.retryAfterSeconds)
+        assertEquals("the wait's end, from the refusal", REALTIME_MS + 90_000, p.retryUntilMs)
         assertEquals("the advice became a hold", 0L, p.waitSeconds)
         m.retry("246813")
         runCurrent()
         p = m.progress.value!!
         assertEquals(FailureKind.NETWORK, p.failure)
-        assertEquals("another failure carried a wait", 0L, p.retryAfterSeconds)
+        assertEquals("another failure carried a wait", 0L, p.retryUntilMs)
     }
 
     @Test
@@ -373,12 +374,12 @@ class ReleaseUpdateManagerTest {
         runCurrent()
         val p = m.progress.value!!
         assertEquals(UpdateStep.NEW_RELEASE_FAILED, p.step)
-        assertEquals(3600L, p.retryAfterSeconds)
+        assertEquals(REALTIME_MS + 3_600_000, p.retryUntilMs)
         assertEquals(0L, p.waitSeconds)
         m.retry("246813")
         runCurrent()
         assertEquals(UpdateStep.DONE, m.progress.value!!.step)
-        assertEquals(0L, m.progress.value!!.retryAfterSeconds)
+        assertEquals(0L, m.progress.value!!.retryUntilMs)
     }
 
     @Test
@@ -746,5 +747,10 @@ class ReleaseUpdateManagerTest {
         runCurrent()
         assertNull(m.progress.value)
         assertEquals(1, ops.unlocks.size) // the wait for the starting release was stopped: nothing more sent
+    }
+
+    private companion object {
+        /** The `elapsedRealtime` reading the manager's wait ends are taken from. */
+        const val REALTIME_MS = 5_000_000L
     }
 }

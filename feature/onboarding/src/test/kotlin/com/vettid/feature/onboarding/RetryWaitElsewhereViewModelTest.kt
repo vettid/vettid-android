@@ -52,8 +52,10 @@ class RetryWaitElsewhereViewModelTest {
             models += it
         }
 
-    private fun retrying(step: UpdateStep, seconds: Long) = UpdateProgress(
-        step, rel(4), rel(5), failure = FailureKind.RETRY, failureCode = "retry", retryAfterSeconds = seconds, vaultOpen = false,
+    /** A `retry` refused now (the test's clock, as the manager reads elapsedRealtime), its wait of [seconds]. */
+    private fun TestScope.retrying(step: UpdateStep, seconds: Long) = UpdateProgress(
+        step, rel(4), rel(5), failure = FailureKind.RETRY, failureCode = "retry",
+        retryUntilMs = testScheduler.currentTime + seconds * 1000, vaultOpen = false,
     )
 
     @Test
@@ -73,7 +75,7 @@ class RetryWaitElsewhereViewModelTest {
         assertEquals("a new attempt kept the old countdown", 0L, vm.uiState.value.retryWaitSeconds)
         assertEquals(listOf("retry:246813"), updates.calls.filter { it.startsWith("retry") })
         // The new attempt is under way: the old wait goes at once.
-        updates.progress.value = retrying(UpdateStep.FAILED, 90).copy(step = UpdateStep.APPROVING, failure = null, retryAfterSeconds = 0)
+        updates.progress.value = retrying(UpdateStep.FAILED, 90).copy(step = UpdateStep.APPROVING, failure = null, retryUntilMs = 0)
         runCurrent()
         assertEquals(0L, vm.uiState.value.retryWaitSeconds)
     }
@@ -96,6 +98,39 @@ class RetryWaitElsewhereViewModelTest {
         advanceTimeBy(600_000)
         runCurrent()
         assertEquals(0L, vm.uiState.value.retryWaitSeconds)
+    }
+
+    /**
+     * A screen shown again later (a new view model over the same failed step) counts down what is left of the wait, from its
+     * end, not the whole wait again; one shown after the wait ended shows none.
+     */
+    @Test
+    fun aLaterViewModelShowsWhatIsLeft() = runStopping {
+        val updates = FakeReleaseUpdates(ReleaseUpdateOffer(rel(4), rel(5)))
+        updates.progress.value = retrying(UpdateStep.FAILED, 90)
+        advanceTimeBy(30_000)
+        val late = flow(updates)
+        runCurrent()
+        assertEquals("a later screen restarted the wait", 60L, late.uiState.value.retryWaitSeconds)
+        advanceTimeBy(61_000)
+        runCurrent()
+        assertEquals(0L, late.uiState.value.retryWaitSeconds)
+        val after = flow(updates)
+        runCurrent()
+        assertEquals("a wait that had ended came back", 0L, after.uiState.value.retryWaitSeconds)
+    }
+
+    /** A wrong PIN's and a backoff's seconds are the PIN step's hold (waitSeconds), never advice beside a `retry`'s text. */
+    @Test
+    fun aBadPinOrABackoffShowsNoAdvice() = runStopping {
+        val updates = FakeReleaseUpdates(ReleaseUpdateOffer(rel(4), rel(5)))
+        val vm = flow(updates)
+        for (kind in listOf(FailureKind.BAD_PIN, FailureKind.BACKOFF)) {
+            updates.progress.value = UpdateProgress(UpdateStep.BAD_PIN, rel(4), rel(5), failure = kind, waitSeconds = 30)
+            runCurrent()
+            assertEquals(kind.name, 0L, vm.uiState.value.retryWaitSeconds)
+            assertEquals(kind.name, 30L, vm.uiState.value.waitSeconds)
+        }
     }
 
     /** Only a `retry`'s wait is advice to show; another failure's seconds are not counted down here. */

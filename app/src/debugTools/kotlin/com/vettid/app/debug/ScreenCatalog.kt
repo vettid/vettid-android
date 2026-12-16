@@ -1893,7 +1893,7 @@ object ScreenCatalog {
         // counted down; the PIN stays usable.
         "release_update.failed_retry_wait" to {
             ReleaseUpdateFlowContent(
-                updateFlow(UpdateStep.FAILED) { it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryAfterSeconds = 120) }
+                updateFlow(UpdateStep.FAILED) { it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryUntilMs = 1) }
                     .copy(retryWaitSeconds = 95),
                 NoUpdate,
             )
@@ -1901,7 +1901,7 @@ object ScreenCatalog {
         "release_update.new_failed_retry_wait" to {
             ReleaseUpdateFlowContent(
                 updateFlow(UpdateStep.NEW_RELEASE_FAILED) {
-                    it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryAfterSeconds = 120, canAbandon = true)
+                    it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryUntilMs = 1, canAbandon = true)
                 }.copy(retryWaitSeconds = 95),
                 NoUpdate,
             )

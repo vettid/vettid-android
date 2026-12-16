@@ -140,7 +140,7 @@ data class ReleaseUpdateFlowUiState(
     /** The enclave's backoff, counted down here (§11.8). */
     val waitSeconds: Long = 0,
     /**
-     * A refused relay registration's wait ([UpdateProgress.retryAfterSeconds]), counted down beside its text. Advice only (owner
+     * What is left of a refused relay registration's wait ([UpdateProgress.retryUntilMs]), counted down beside its text. Advice only (owner
      * a, #28178, as the unlock screen): the PIN stays usable.
      */
     val retryWaitSeconds: Long = 0,
@@ -213,9 +213,10 @@ class ReleaseUpdateFlowViewModel @Inject constructor(private val updates: Releas
                 val changed = before == null || before.copy(starting = p?.starting ?: false) != p
                 if (p != null && p.waitSeconds > 0 && changed) startWait(p.waitSeconds)
                 // A new `retry` answer: its wait, as advice. Any other answer (a new attempt under way too) drops it.
-                val retrying = p?.failure == FailureKind.RETRY && p.retryAfterSeconds > 0
+                // A view model made later (the screen shown again) counts down what is left of it, from its end.
+                val retrying = p?.failure == FailureKind.RETRY && p.retryUntilMs > 0
                 if (retrying && changed) {
-                    retryAdvice.start(p.retryAfterSeconds)
+                    retryAdvice.startUntil(p.retryUntilMs)
                 } else if (!retrying && state.value.retryWaitSeconds > 0) {
                     retryAdvice.drop()
                 }

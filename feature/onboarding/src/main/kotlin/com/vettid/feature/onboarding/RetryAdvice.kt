@@ -21,10 +21,22 @@ internal class RetryAdvice(
 
     /** Counts [seconds] down from now; nothing for 0 or less (any earlier wait is dropped either way). */
     fun start(seconds: Long) {
+        if (seconds <= 0) drop() else startUntil(elapsed() + seconds * MS_PER_SECOND)
+    }
+
+    /**
+     * Counts down to [untilMs] on [elapsed], a wait that began earlier (a screen opened after the refusal shows what is left of
+     * it); nothing once it has passed (any earlier wait is dropped either way).
+     */
+    fun startUntil(untilMs: Long) {
         drop()
-        if (seconds <= 0) return
-        until = elapsed() + seconds * MS_PER_SECOND
-        show(seconds)
+        until = untilMs
+        val left = left()
+        if (left == 0L) {
+            until = 0L
+            return
+        }
+        show(left)
         ticker = scope.launch {
             while (true) {
                 delay(TICK_MS)

@@ -41,7 +41,7 @@ class RetryWaitElsewhereTest {
     }
 
     private fun update(step: UpdateStep, failure: FailureKind, wait: Long) = ReleaseUpdateFlowUiState(
-        progress = UpdateProgress(step, rel(4), rel(5), failure = failure, failureCode = "retry", retryAfterSeconds = wait),
+        progress = UpdateProgress(step, rel(4), rel(5), failure = failure, failureCode = "retry", retryUntilMs = if (wait > 0) 1 else 0),
         retryWaitSeconds = wait,
     )
 
@@ -91,6 +91,7 @@ class RetryWaitElsewhereTest {
         rule.onNodeWithTag("open_finish_retry_wait").assertExists()
         rule.onNodeWithText("Try again in 2:00.").assertExists()
         rule.onNodeWithTag("open_finish").assertIsEnabled()
+        rule.onNodeWithTag("open_finish_pin").assertIsEnabled()
     }
 
     @Test
