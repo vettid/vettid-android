@@ -4379,7 +4379,7 @@ class VaultManager(
         }
         val u = unlockWithSecret(s, pin, UnlockOptions(), null, null)
         when {
-            !u.ok -> RecoveryOpenOutcome(u.result.code ?: "retry", local.recoveryAttemptsUsed, opened = true, attemptUsed = false)
+            !u.ok -> lostOkRefusal(u.result.code, u.result.retryAfterSeconds, local.recoveryAttemptsUsed)
             // A result without `vault_bundle`: this phone is not the one a completed recovery made the app.
             !d.recoveryOpenedNotFinished ->
                 RecoveryOpenOutcome(CODE_NO_BUNDLE, local.recoveryAttemptsUsed, opened = true, attemptUsed = false)
@@ -6051,6 +6051,16 @@ class VaultManager(
 
 /** (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. */
 internal const val MAX_RETRY_ADVICE_SECONDS = 3600L
+
+/**
+ * The lost-ok unlock refused ([code], `retry` when none): this phone's own unlock, nothing of the recovery used. A `retry` keeps
+ * the wait its relay asked for (vettid-vault #383), as advice and at most an hour, as the unlock screen's (#27426); any other
+ * code has none.
+ */
+internal fun lostOkRefusal(code: String?, retryAfterSeconds: Long, used: Int?): RecoveryOpenOutcome = RecoveryOpenOutcome(
+    code ?: "retry", used, opened = true, attemptUsed = false,
+    retryAfterSeconds = if (code == "retry") retryAfterSeconds.coerceIn(0, MAX_RETRY_ADVICE_SECONDS) else 0,
+)
 
 /** A sealed unlock refusal's attempt (§11.4), for every code but `device_secret`, which depends on a PIN change's state. */
 internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): UnlockAttempt = when (code) {

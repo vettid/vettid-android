@@ -267,6 +267,7 @@ fun ReleaseUpdateFlowContent(state: ReleaseUpdateFlowUiState, actions: ReleaseUp
                 // (§11.14.9) Also on the PIN step: a change being decided holds the update ("still checking").
                 if (p.step == UpdateStep.FAILED || p.failureCode == ReleaseUpdateManager.CODE_CHANGE_HELD) {
                     NoticeCard(NoticeKind.WARNING, stringResource(R.string.release_update_failed_title), failureText(p))
+                    RetryWait(p, state.retryWaitSeconds)
                     if (p.failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
                 }
                 UpdatePin(state, actions, p)
@@ -290,6 +291,7 @@ fun ReleaseUpdateFlowContent(state: ReleaseUpdateFlowUiState, actions: ReleaseUp
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.m)) {
                 NoticeCard(NoticeKind.URGENT, stringResource(R.string.release_update_new_failed_why), failureText(p))
+                RetryWait(p, state.retryWaitSeconds)
                 if (p.failure == FailureKind.RELEASE_LOG_UPDATE_APP) GetTheUpdate()
                 UpdatePin(state, actions, p)
             }
@@ -305,6 +307,21 @@ fun ReleaseUpdateFlowContent(state: ReleaseUpdateFlowUiState, actions: ReleaseUp
             modifier = Modifier.testTag("release_update_return_confirm"),
         )
     }
+}
+
+/**
+ * (Owner a, #28178, as the unlock screen) A refused relay registration's wait, counted down beside its text; the PIN stays
+ * usable (advice only). Beside no other failure.
+ */
+@Composable
+private fun RetryWait(p: UpdateProgress, seconds: Long) {
+    if (p.failure != FailureKind.RETRY || seconds <= 0) return
+    Text(
+        stringResource(R.string.unlock_service_wait, formatWait(seconds)),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("release_update_retry_wait"),
+    )
 }
 
 @Composable

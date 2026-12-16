@@ -3,6 +3,7 @@ package com.vettid.feature.onboarding
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vettid.core.data.policy.PinPolicy
+import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.OwnerCheckRepository
 import com.vettid.core.data.vault.ReleaseNotes
 import com.vettid.core.data.vault.ReleaseNotesRepository
@@ -138,6 +139,11 @@ data class ReleaseUpdateFlowUiState(
     val pin: String = "",
     /** The enclave's backoff, counted down here (§11.8). */
     val waitSeconds: Long = 0,
+    /**
+     * A refused relay registration's wait ([UpdateProgress.retryAfterSeconds]), counted down beside its text. Advice only (owner
+     * a, #28178, as the unlock screen): the PIN stays usable.
+     */
+    val retryWaitSeconds: Long = 0,
     /** "Return to release N" asks first. */
     val abandonConfirm: Boolean = false,
     /** (Rule 3, the release gate) The update is required: an open vault shows nothing else, so there is no "Not now". */
@@ -153,7 +159,7 @@ data class ReleaseUpdateFlowUiState(
 
     val retryAllowed: Boolean get() = pinAllowed && PinPolicy.wellFormed(pin)
 
-    override fun toString(): String = "ReleaseUpdateFlowUiState(step=${progress?.step}, wait=$waitSeconds)"
+    override fun toString(): String = "ReleaseUpdateFlowUiState(step=${progress?.step}, wait=$waitSeconds, retryWait=$retryWaitSeconds)"
 }
 
 /** What the update's screens can ask for. */
@@ -179,6 +185,12 @@ class ReleaseUpdateFlowViewModel @Inject constructor(private val updates: Releas
     val uiState: StateFlow<ReleaseUpdateFlowUiState> = state.asStateFlow()
     private var ticker: Job? = null
 
+    /** The clock a refused registration's wait is counted on ([RetryAdvice]); tests set a virtual one. */
+    @androidx.annotation.VisibleForTesting
+    internal var elapsed: () -> Long = android.os.SystemClock::elapsedRealtime
+
+    private val retryAdvice = RetryAdvice(viewModelScope, { elapsed() }) { n -> set { it.copy(retryWaitSeconds = n) } }
+
     /** (§11.14.9 step 2; chosen) Which PIN the vault expects, read when a step waits for the PIN. */
     private val keypad = KeypadReading { updates.pinGeneration }
 
@@ -200,6 +212,13 @@ class ReleaseUpdateFlowViewModel @Inject constructor(private val updates: Releas
                 val before = last
                 val changed = before == null || before.copy(starting = p?.starting ?: false) != p
                 if (p != null && p.waitSeconds > 0 && changed) startWait(p.waitSeconds)
+                // A new `retry` answer: its wait, as advice. Any other answer (a new attempt under way too) drops it.
+                val retrying = p?.failure == FailureKind.RETRY && p.retryAfterSeconds > 0
+                if (retrying && changed) {
+                    retryAdvice.start(p.retryAfterSeconds)
+                } else if (!retrying && state.value.retryWaitSeconds > 0) {
+                    retryAdvice.drop()
+                }
                 last = p
             }
         }

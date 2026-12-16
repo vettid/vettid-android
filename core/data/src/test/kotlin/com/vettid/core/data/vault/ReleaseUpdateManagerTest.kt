@@ -338,6 +338,49 @@ class ReleaseUpdateManagerTest {
         assertEquals(listOf(5L, 5L, null), ops.unlocks.map { it.approve })
     }
 
+    /**
+     * (Owner a, #28178, as the unlock screen) A `retry` keeps its relay's wait, as advice: never the backoff's hold
+     * ([UpdateProgress.waitSeconds]); a new attempt drops it, and no other failure carries one.
+     */
+    @Test
+    fun aRetryBeforeTheMoveKeepsItsWaitAsAdvice() = runTest {
+        val ops = Ops()
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
+        ops.results += UpdateStepResult.Failed(FailureKind.NETWORK, null, 90)
+        val m = manager(ops)
+        m.start("246813", offer)
+        runCurrent()
+        var p = m.progress.value!!
+        assertEquals(UpdateStep.FAILED, p.step)
+        assertEquals(FailureKind.RETRY, p.failure)
+        assertEquals(90L, p.retryAfterSeconds)
+        assertEquals("the advice became a hold", 0L, p.waitSeconds)
+        m.retry("246813")
+        runCurrent()
+        p = m.progress.value!!
+        assertEquals(FailureKind.NETWORK, p.failure)
+        assertEquals("another failure carried a wait", 0L, p.retryAfterSeconds)
+    }
+
+    @Test
+    fun aRetryOnTheNewReleaseKeepsItsWaitAtMostAnHour() = runTest {
+        val ops = Ops()
+        ops.results += UpdateStepResult.Moved
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 7200)
+        ops.results += UpdateStepResult.Opened
+        val m = manager(ops)
+        m.start("246813", offer)
+        runCurrent()
+        val p = m.progress.value!!
+        assertEquals(UpdateStep.NEW_RELEASE_FAILED, p.step)
+        assertEquals(3600L, p.retryAfterSeconds)
+        assertEquals(0L, p.waitSeconds)
+        m.retry("246813")
+        runCurrent()
+        assertEquals(UpdateStep.DONE, m.progress.value!!.step)
+        assertEquals(0L, m.progress.value!!.retryAfterSeconds)
+    }
+
     @Test
     fun aNewReleaseThatDoesNotOpenOffersTheWayBack() = runTest {
         val ops = Ops()
