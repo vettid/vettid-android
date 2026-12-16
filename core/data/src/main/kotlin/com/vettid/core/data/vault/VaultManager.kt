@@ -6050,8 +6050,11 @@ class VaultManager(
     }
 }
 
-/** (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. */
-internal const val MAX_RETRY_ADVICE_SECONDS = 3600L
+/**
+ * (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. Public so that a screen
+ * counting a wait down caps it too, whatever path brought it.
+ */
+const val MAX_RETRY_ADVICE_SECONDS = 3600L
 
 /**
  * The lost-ok unlock refused ([code], `retry` when none): this phone's own unlock, nothing of the recovery used. A `retry` keeps

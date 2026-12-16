@@ -7,6 +7,7 @@ import com.vettid.core.data.vault.AccountRepository
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.KeptTransfer
 import com.vettid.core.data.vault.LockNotice
+import com.vettid.core.data.vault.MAX_RETRY_ADVICE_SECONDS
 import com.vettid.core.data.vault.MoveRepository
 import com.vettid.core.data.vault.MoveUnconfirmed
 import com.vettid.core.data.vault.OwnerCheckRepository
@@ -743,8 +744,10 @@ class UnlockViewModel @Inject constructor(
      * Shows [UnlockUiState.retryWaitSeconds] until [retryUntil] on [elapsed]; display only, Unlock stays usable meanwhile.
      * Each step reads the clock again, so a step late (deep sleep, a busy main thread) shows the time really left.
      */
-    private fun startRetryWait(seconds: Long) {
-        if (seconds <= 0) return
+    private fun startRetryWait(asked: Long) {
+        if (asked <= 0) return
+        // At most an hour here too, whatever path brought it (the sealed refusal caps it already), so `* 1000` cannot overflow.
+        val seconds = asked.coerceAtMost(MAX_RETRY_ADVICE_SECONDS)
         retryTicker?.cancel()
         retryUntil = elapsed() + seconds * MS_PER_SECOND
         state.update { it.copy(retryWaitSeconds = seconds) }
