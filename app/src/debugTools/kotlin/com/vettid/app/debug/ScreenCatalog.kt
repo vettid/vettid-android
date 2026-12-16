@@ -1889,6 +1889,23 @@ object ScreenCatalog {
         "release_update.failed" to {
             ReleaseUpdateFlowContent(updateFlow(UpdateStep.FAILED) { it.copy(failure = FailureKind.NETWORK) }, NoUpdate)
         },
+        // (Owner a, #28178, as the unlock screen) The vault's relay refused its registration: the generic text and the wait,
+        // counted down; the PIN stays usable.
+        "release_update.failed_retry_wait" to {
+            ReleaseUpdateFlowContent(
+                updateFlow(UpdateStep.FAILED) { it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryUntilMs = 1) }
+                    .copy(retryWaitSeconds = 95),
+                NoUpdate,
+            )
+        },
+        "release_update.new_failed_retry_wait" to {
+            ReleaseUpdateFlowContent(
+                updateFlow(UpdateStep.NEW_RELEASE_FAILED) {
+                    it.copy(failure = FailureKind.RETRY, failureCode = "retry", retryUntilMs = 1, canAbandon = true)
+                }.copy(retryWaitSeconds = 95),
+                NoUpdate,
+            )
+        },
         "release_update.new_failed" to {
             ReleaseUpdateFlowContent(
                 updateFlow(UpdateStep.NEW_RELEASE_FAILED) { it.copy(failure = FailureKind.NO_RESPONSE, canAbandon = true) }.copy(pin = "246813"),

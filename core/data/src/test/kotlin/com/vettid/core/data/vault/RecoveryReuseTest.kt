@@ -334,6 +334,17 @@ class RecoveryReuseTest {
         assertEquals(listOf(Identity.NEW), q.order)
     }
 
+    /** (Owner a, #28178) The last refusal's relay wait goes with its code, as advice; an earlier one's does not. */
+    @Test
+    fun noneOkCarriesTheLastRefusalsWait() = runTest {
+        val p = LostPorts(
+            mapOf(Identity.NEW to LostOkAnswer.Refused("device_secret"), Identity.EARLIER to LostOkAnswer.Refused("retry", 120)),
+        )
+        assertEquals(LostOk.Result.NoneOk("retry", 120), LostOk(p).run(newRegistered = true))
+        val q = LostPorts(mapOf(Identity.NEW to LostOkAnswer.Refused("retry", 120), Identity.EARLIER to LostOkAnswer.Refused("bad_pin")))
+        assertEquals(LostOk.Result.NoneOk("bad_pin", 0), LostOk(q).run(newRegistered = true))
+    }
+
     @Test
     fun anIdentityThatNeverRegisteredIsNotTried() = runTest {
         val p = LostPorts(mapOf(Identity.EARLIER to LostOkAnswer.Ok))

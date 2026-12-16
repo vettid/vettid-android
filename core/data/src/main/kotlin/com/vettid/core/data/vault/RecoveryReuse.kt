@@ -469,8 +469,11 @@ internal sealed interface LostOkAnswer {
     /** `transfer_incomplete`: the state is still under `DEK_0`; only an open repeats the recovery. */
     data object TransferIncomplete : LostOkAnswer
 
-    /** Any other refusal (`device_secret`, `bad_pin`, a wait, no answer, no bundle). */
-    data class Refused(val code: String) : LostOkAnswer
+    /**
+     * Any other refusal (`device_secret`, `bad_pin`, a wait, no answer, no bundle); a `retry`'s relay wait in
+     * [retryAfterSeconds] (advice, at most an hour), else 0.
+     */
+    data class Refused(val code: String, val retryAfterSeconds: Long = 0) : LostOkAnswer
 }
 
 /** The lost-ok unlock in [Rules.lostOkOrder]: the first identity answered `ok` is the one that pairs. */
@@ -484,21 +487,21 @@ internal class LostOk(private val ports: Ports) {
 
         data class TransferIncomplete(val identity: Identity) : Result
 
-        /** Neither unlock succeeded: keep everything, read status again later; [code] is the last refusal. */
-        data class NoneOk(val code: String) : Result
+        /** Neither unlock succeeded: keep everything, read status again later; [code] is the last refusal, with its wait. */
+        data class NoneOk(val code: String, val retryAfterSeconds: Long = 0) : Result
     }
 
     @Suppress("ReturnCount")
     suspend fun run(newRegistered: Boolean): Result {
-        var last = "no_answer"
+        var last = LostOkAnswer.Refused("no_answer")
         for (id in Rules.lostOkOrder(newRegistered)) {
             when (val a = ports.unlock(id)) {
                 LostOkAnswer.Ok -> return Result.Ok(id)
                 LostOkAnswer.TransferIncomplete -> return Result.TransferIncomplete(id)
-                is LostOkAnswer.Refused -> last = a.code
+                is LostOkAnswer.Refused -> last = a
             }
         }
-        return Result.NoneOk(last)
+        return Result.NoneOk(last.code, last.retryAfterSeconds)
     }
 }
 

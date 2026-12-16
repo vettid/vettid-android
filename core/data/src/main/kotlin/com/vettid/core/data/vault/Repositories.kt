@@ -67,6 +67,11 @@ data class RecoveryOpenOutcome(
      * for a day, and K is not the vault's key: "This phone could not recover your vault…" with an Email support action.
      */
     val contactCouldNotRecover: Boolean = false,
+    /**
+     * (vettid-vault #383) This phone's own unlock ([opened]) answered `retry`: the vault's relay refused its registration and
+     * asked to be tried again after this many seconds (at most an hour). Advice only: nothing is held.
+     */
+    val retryAfterSeconds: Long = 0,
 ) {
     val ok: Boolean get() = code == "ok"
     val left: Int? get() = used?.let { (ATTEMPTS - it).coerceAtLeast(0) }

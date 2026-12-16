@@ -131,6 +131,11 @@ data class RecoveryOpenUiState(
     val openAgain: Boolean = false,
     /** (0.1.80) A new recovery code may be used with this phone (it reuses the second identity). */
     val newCodeAllowed: Boolean = false,
+    /**
+     * This phone's own unlock answered `retry` ([RecoveryOpenOutcome.retryAfterSeconds]): the seconds left of the wait the vault
+     * asked for, counted down beside its text. Advice only (owner a, #28178, as the unlock screen): the PIN stays usable.
+     */
+    val retryWaitSeconds: Long = 0,
 ) {
     val canContinue: Boolean get() = pinValid && password.isNotEmpty()
 
@@ -153,7 +158,8 @@ data class RecoveryOpenUiState(
             else -> null
         }
 
-    override fun toString(): String = "RecoveryOpenUiState(step=$step, outcome=${outcome?.code}, failure=$failure, used=$used)"
+    override fun toString(): String =
+        "RecoveryOpenUiState(step=$step, outcome=${outcome?.code}, failure=$failure, used=$used, retryWait=$retryWaitSeconds)"
 
     companion object {
         private const val LOW = 3
@@ -163,6 +169,7 @@ data class RecoveryOpenUiState(
 }
 
 private const val CODE_OPEN_AGAIN = "open_again"
+private const val CODE_RETRY = "retry"
 private const val CODE_START_NEW = "start_new"
 
 enum class OpenWarning { SECOND, FEW_LEFT }
@@ -182,6 +189,12 @@ class RecoveryOpenViewModel @Inject constructor(
 
     // Declared above `init`: viewModelScope runs on Main.immediate, so `init` can reach this before a later declaration is set.
     private var refreshing: Job? = null
+
+    /** The clock a refused registration's wait is counted on ([RetryAdvice]); tests set a virtual one. */
+    @androidx.annotation.VisibleForTesting
+    internal var elapsed: () -> Long = android.os.SystemClock::elapsedRealtime
+
+    private val retryAdvice = RetryAdvice(viewModelScope, { elapsed() }) { n -> state.update { it.copy(retryWaitSeconds = n) } }
 
     init {
         refresh()
@@ -220,7 +233,13 @@ class RecoveryOpenViewModel @Inject constructor(
                 }
                 next.copy(undecided = undecided, newCodeAllowed = allowed)
             }
+            dropRetryOffFinish()
         }
+    }
+
+    /** Back to the entries (the rule no longer owes the lost-ok unlock): its wait goes with its answer. */
+    private fun dropRetryOffFinish() {
+        if (state.value.step != OpenStep.FINISH) retryAdvice.drop()
     }
 
     fun setPin(v: String) = state.update { it.copy(pin = PinPolicy.digits(v)) }
@@ -243,6 +262,7 @@ class RecoveryOpenViewModel @Inject constructor(
         val finishing = s.step == OpenStep.FINISH
         val ready = if (finishing) s.pinValid else s.step == OpenStep.CHECK && s.canContinue
         if (!ready) return
+        retryAdvice.drop()
         state.update { it.copy(step = OpenStep.SENDING, failure = null, failureCode = null) }
         viewModelScope.launch {
             val out = try {
@@ -278,12 +298,7 @@ class RecoveryOpenViewModel @Inject constructor(
                 it.copy(step = OpenStep.ANSWERED, outcome = out, failure = null, pin = "", lostOk = false)
             }
             // This phone's own unlock while finishing an `ok` recovery (a wrong PIN, a wait): nothing of the recovery used.
-            out.opened -> state.update {
-                // Resuming a lost `ok`, the vault's `device_secret`: this phone is not in its unlock keys, the recovery
-                // did not complete onto it (as without a bundle): said so, with the way back.
-                val shown = if (it.lostOk && out.code == CODE_DEVICE_SECRET_ANSWER) out.copy(code = CODE_NO_BUNDLE_ANSWER) else out
-                it.copy(step = OpenStep.FINISH, outcome = shown, failure = null, pin = "")
-            }
+            out.opened -> ownUnlockAnswered(out)
             else -> state.update {
                 it.copy(
                     step = OpenStep.ANSWERED,
@@ -297,15 +312,34 @@ class RecoveryOpenViewModel @Inject constructor(
         }
     }
 
+    /** This phone's own unlock while finishing an `ok` recovery answered [out] (nothing of the recovery used). */
+    private fun ownUnlockAnswered(out: RecoveryOpenOutcome) {
+        state.update {
+            // Resuming a lost `ok`, the vault's `device_secret`: this phone is not in its unlock keys, the recovery
+            // did not complete onto it (as without a bundle): said so, with the way back.
+            val shown = if (it.lostOk && out.code == CODE_DEVICE_SECRET_ANSWER) out.copy(code = CODE_NO_BUNDLE_ANSWER) else out
+            it.copy(step = OpenStep.FINISH, outcome = shown, failure = null, pin = "")
+        }
+        // A refused relay registration (a `retry`'s only, RecoveryOpenOutcome.retryAfterSeconds): how long to wait, counted
+        // down; nothing is held (advice). Any other answer carries none, so none shows.
+        retryAdvice.start(out.retryAfterSeconds)
+    }
+
     /** From an answer: back to the fields for another try (the PIN kept). */
-    fun again() = state.update { it.copy(step = OpenStep.ENTER, outcome = null, failure = null, failureCode = null, lostOk = false) }
+    fun again() {
+        retryAdvice.drop()
+        state.update { it.copy(step = OpenStep.ENTER, outcome = null, failure = null, failureCode = null, lostOk = false) }
+    }
 
     /**
      * (0.34.0) The open's answer was lost or unreadable, or the recovery ended after such an open: the PIN may finish a
      * recovery that completed on the way (an unlock with this phone's secret; no attempt is used).
      */
     /** The member chose the free lost-ok unlock: it stays until the member leaves it, whatever the rule reads later. */
-    fun finishLostOk() = state.update { it.lostOkFinish(fromRule = false) }
+    fun finishLostOk() {
+        retryAdvice.drop()
+        state.update { it.lostOkFinish(fromRule = false) }
+    }
 
     private fun RecoveryOpenUiState.lostOkFinish(fromRule: Boolean) = copy(
         step = OpenStep.FINISH, lostOk = true, lostOkFromRule = fromRule, outcome = null, failure = null, failureCode = null, password = "",
@@ -547,6 +581,7 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
     val failure = state.failure
     if (o != null && o.opened) {
         NoticeCard(NoticeKind.WARNING, stringResource(R.string.onboarding_open_answer_title), stringResource(openAnswerText(o, false).res))
+        FinishRetryWait(o, state.retryWaitSeconds)
         if (o.contactVettid || o.contactCouldNotRecover) ContactSupport()
     } else if (failure != null) {
         NoticeCard(NoticeKind.WARNING, stringResource(R.string.onboarding_open_answer_title), failureText(failure.messageRes()))
@@ -571,6 +606,18 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
             Text(stringResource(R.string.onboarding_open_back))
         }
     }
+}
+
+/** (Owner a, #28178, as the unlock screen) A refused relay registration's wait, beside its text; the PIN stays usable. */
+@Composable
+private fun FinishRetryWait(o: RecoveryOpenOutcome, seconds: Long) {
+    if (o.code != CODE_RETRY || seconds <= 0) return
+    Text(
+        stringResource(R.string.unlock_service_wait, formatWait(seconds)),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("open_finish_retry_wait"),
+    )
 }
 
 /** Recovery is ruled out for now: the contact line, and (not terminal) a new code that reuses the second identity. */
