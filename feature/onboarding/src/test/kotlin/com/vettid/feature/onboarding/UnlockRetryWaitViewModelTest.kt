@@ -227,7 +227,10 @@ class UnlockRetryWaitViewModelTest {
         assertEquals(0L, vm.uiState.value.retryWaitSeconds)
     }
 
-    /** News of a lock leaves another failure's text alone: only the `retry` advice is the attempt's to drop. */
+    /**
+     * A fresh lock (a new Unconfirmed, which runs the drop) leaves another failure's text alone: only the `retry` advice is
+     * the attempt's to drop. "Lock again" runs the same drop.
+     */
     @Test
     fun aFreshLockKeepsAnotherFailuresText() = runStopping {
         vault.unlockResults += UnlockAttempt.Failed(FailureKind.OTHER, "oops")
@@ -238,8 +241,86 @@ class UnlockRetryWaitViewModelTest {
         runCurrent()
         val before = vm.uiState.value.message
         assertTrue(before != null)
-        vault.lockNotice.value = LockNotice.ConfirmedLate
+        vault.lockNotice.value = LockNotice.Unconfirmed(ASKED, 0)
         runCurrent()
-        assertEquals(before, vm.uiState.value.message)
+        assertEquals("a fresh lock dropped another failure's text", before, vm.uiState.value.message)
+        vm.lockAgain()
+        runCurrent()
+        assertEquals("Lock again dropped another failure's text", before, vm.uiState.value.message)
+    }
+
+    /** A second Unconfirmed asked at another time is a new lock: the `retry` text and countdown go. */
+    @Test
+    fun anUnconfirmedAskedAgainIsANewLock() = runStopping {
+        vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
+        vault.lockNotice.value = LockNotice.Unconfirmed(ASKED, 0)
+        val vm = made(vault)
+        advanceUntilIdle()
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        assertEquals(120L, vm.uiState.value.retryWaitSeconds)
+        vault.lockNotice.value = LockNotice.Unconfirmed(ASKED.plusSeconds(1), 0)
+        runCurrent()
+        assertEquals("a new lock kept the retry text", null, vm.uiState.value.message)
+        assertEquals("a new lock kept the countdown", 0L, vm.uiState.value.retryWaitSeconds)
+    }
+
+    /** A failure other than `retry` answered after a fresh lock keeps its text: only the advice is dropped. */
+    @Test
+    fun anotherFailureAnsweredAfterAFreshLockIsShown() = runStopping {
+        vault.unlockResults += UnlockAttempt.Failed(FailureKind.OTHER, "oops")
+        val gate = CompletableDeferred<Unit>()
+        vault.unlockGate = gate
+        val vm = made(vault)
+        advanceUntilIdle()
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        vault.lockNotice.value = LockNotice.Unconfirmed(ASKED, 0)
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(UnlockMessage.Failed(FailureKind.OTHER, "oops"), vm.uiState.value.message)
+    }
+
+    /** A new attempt stops the earlier countdown's ticker: nothing writes the old wait back while it is on its way. */
+    @Test
+    fun aNewAttemptStopsTheTicker() = runStopping {
+        vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
+        val vm = made(vault)
+        advanceUntilIdle()
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        assertEquals(120L, vm.uiState.value.retryWaitSeconds)
+        vault.unlockGate = CompletableDeferred() // the second attempt stays on its way
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals("the old countdown's ticker ran on after a new attempt", 0L, vm.uiState.value.retryWaitSeconds)
+    }
+
+    /** A wait longer than an hour, whatever path brought it, is shown as the hour, with no overflow. */
+    @Test
+    fun aWaitIsCappedAtAnHourWhereTheCountdownStarts() = runStopping {
+        for (asked in listOf(7_200L, Long.MAX_VALUE)) {
+            val v = FakeVault(AppPhase.Locked)
+            v.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = asked)
+            val vm = made(v)
+            advanceUntilIdle()
+            vm.setPin("40281795")
+            vm.submit()
+            runCurrent()
+            assertEquals("$asked", 3_600L, vm.uiState.value.retryWaitSeconds)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals("$asked", 3_599L, vm.uiState.value.retryWaitSeconds)
+            vm.setPin("40281795")
+            vm.submit() // ends this view model's ticker
+            advanceUntilIdle()
+        }
     }
 }

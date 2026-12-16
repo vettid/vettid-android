@@ -6049,8 +6049,11 @@ class VaultManager(
     }
 }
 
-/** (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. */
-internal const val MAX_RETRY_ADVICE_SECONDS = 3600L
+/**
+ * (vettid-vault #383) The relay's `retry_after` is at most an hour; advice beyond it is not shown. Public so that a screen
+ * counting a wait down caps it too, whatever path brought it.
+ */
+const val MAX_RETRY_ADVICE_SECONDS = 3600L
 
 /** A sealed unlock refusal's attempt (§11.4), for every code but `device_secret`, which depends on a PIN change's state. */
 internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): UnlockAttempt = when (code) {
