@@ -688,7 +688,11 @@ class ReleaseUpdateManager(
                     if (refusedAsTakenBefore(typed, vaultOpen = true)) return@launch
                     if (!userGuidUsable()) {
                         // Before the lock, as at the start.
-                        set { it.copy(failure = FailureKind.NOT_SUPPORTED, failureCode = UnlockAttempt.CODE_NO_USER_GUID) }
+                        set {
+                            it.copy(
+                                failure = FailureKind.NOT_SUPPORTED, failureCode = UnlockAttempt.CODE_NO_USER_GUID, retryAfterSeconds = 0,
+                            )
+                        }
                         return@launch
                     }
                     try {
@@ -801,7 +805,7 @@ class ReleaseUpdateManager(
     private fun refusedWhileChangeUnresolved(): Boolean {
         if (!ops.changeUnresolved()) return false
         val why = ops.changeHold.value ?: FailureKind.CHANGE_UNRESOLVED
-        set { it.copy(failure = why, failureCode = CODE_CHANGE_HELD) }
+        set { it.copy(failure = why, failureCode = CODE_CHANGE_HELD, retryAfterSeconds = 0) }
         return true
     }
 

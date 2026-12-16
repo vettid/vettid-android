@@ -4855,7 +4855,7 @@ class VaultManager(
             !u.ok -> if (u.result.code == CODE_TRANSFER_INCOMPLETE) {
                 LostOkAnswer.TransferIncomplete
             } else {
-                LostOkAnswer.Refused(u.result.code ?: CODE_RETRY)
+                LostOkAnswer.Refused(u.result.code ?: CODE_RETRY, retryAdviceSeconds(u.result.code, u.result.retryAfterSeconds))
             }
             d.recoveryOpenedNotFinished -> LostOkAnswer.Ok
             else -> LostOkAnswer.Refused(CODE_NO_BUNDLE)
@@ -4897,6 +4897,7 @@ class VaultManager(
                 RecoveryOpenOutcome(
                     result.code, used, opened = true, attemptUsed = false,
                     contactVettid = Rules.showContact(reuse.keyInUse, refusal, since, now, scale),
+                    retryAfterSeconds = result.retryAfterSeconds,
                 )
             }
         }
@@ -6058,9 +6059,12 @@ internal const val MAX_RETRY_ADVICE_SECONDS = 3600L
  * code has none.
  */
 internal fun lostOkRefusal(code: String?, retryAfterSeconds: Long, used: Int?): RecoveryOpenOutcome = RecoveryOpenOutcome(
-    code ?: "retry", used, opened = true, attemptUsed = false,
-    retryAfterSeconds = if (code == "retry") retryAfterSeconds.coerceIn(0, MAX_RETRY_ADVICE_SECONDS) else 0,
+    code ?: "retry", used, opened = true, attemptUsed = false, retryAfterSeconds = retryAdviceSeconds(code, retryAfterSeconds),
 )
+
+/** A refused unlock's wait to show as advice: a `retry`'s, at most an hour (vettid-vault #383); none for any other code. */
+internal fun retryAdviceSeconds(code: String?, retryAfterSeconds: Long): Long =
+    if (code == "retry") retryAfterSeconds.coerceIn(0, MAX_RETRY_ADVICE_SECONDS) else 0
 
 /** A sealed unlock refusal's attempt (§11.4), for every code but `device_secret`, which depends on a PIN change's state. */
 internal fun sealedUnlockRefusal(code: String?, retryAfterSeconds: Long): UnlockAttempt = when (code) {

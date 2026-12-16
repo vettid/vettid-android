@@ -23,6 +23,16 @@ class LostOkRefusalTest {
     @Test
     fun anotherRefusalHasNoWait() = assertEquals(0L, lostOkRefusal("bad_pin", 30, 2).retryAfterSeconds)
 
+    /** The reuse path's unlock answers through the same rule. */
+    @Test
+    fun theAdviceRuleIsTheSameForEveryLostOkUnlock() {
+        assertEquals(120L, retryAdviceSeconds("retry", 120))
+        assertEquals(3600L, retryAdviceSeconds("retry", 7200))
+        assertEquals(0L, retryAdviceSeconds("retry", -5))
+        assertEquals(0L, retryAdviceSeconds("backoff", 120))
+        assertEquals(0L, retryAdviceSeconds(null, 120))
+    }
+
     /** No code reads as `retry`, as before, but with no wait: the vault named none. */
     @Test
     fun noCodeIsARetryWithoutAWait() {

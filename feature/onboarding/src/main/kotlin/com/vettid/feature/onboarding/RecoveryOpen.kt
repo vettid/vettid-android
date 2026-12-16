@@ -233,6 +233,8 @@ class RecoveryOpenViewModel @Inject constructor(
                 }
                 next.copy(undecided = undecided, newCodeAllowed = allowed)
             }
+            // Back to the entries (the rule no longer owes the lost-ok unlock): its wait goes with its answer.
+            if (state.value.step != OpenStep.FINISH) retryAdvice.drop()
         }
     }
 

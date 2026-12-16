@@ -230,6 +230,7 @@ class ReleaseUpdateFlowViewModel @Inject constructor(private val updates: Releas
         val s = state.value
         if (!s.retryAllowed) return
         val taken = keypad.take(s.pinAllowed)
+        retryAdvice.drop() // a new attempt: the last one's advice goes at once (as on the unlock screen)
         set { it.copy(pin = "") }
         updates.retry(s.pin, taken)
     }
@@ -243,6 +244,7 @@ class ReleaseUpdateFlowViewModel @Inject constructor(private val updates: Releas
         set { it.copy(abandonConfirm = false) }
         if (!s.retryAllowed || s.progress?.step != UpdateStep.NEW_RELEASE_FAILED) return
         val taken = keypad.take(s.pinAllowed)
+        retryAdvice.drop()
         set { it.copy(pin = "") }
         updates.abandon(s.pin, taken)
     }
