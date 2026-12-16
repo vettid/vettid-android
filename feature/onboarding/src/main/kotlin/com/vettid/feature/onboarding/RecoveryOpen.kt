@@ -233,9 +233,13 @@ class RecoveryOpenViewModel @Inject constructor(
                 }
                 next.copy(undecided = undecided, newCodeAllowed = allowed)
             }
-            // Back to the entries (the rule no longer owes the lost-ok unlock): its wait goes with its answer.
-            if (state.value.step != OpenStep.FINISH) retryAdvice.drop()
+            dropRetryOffFinish()
         }
+    }
+
+    /** Back to the entries (the rule no longer owes the lost-ok unlock): its wait goes with its answer. */
+    private fun dropRetryOffFinish() {
+        if (state.value.step != OpenStep.FINISH) retryAdvice.drop()
     }
 
     fun setPin(v: String) = state.update { it.copy(pin = PinPolicy.digits(v)) }
@@ -294,15 +298,7 @@ class RecoveryOpenViewModel @Inject constructor(
                 it.copy(step = OpenStep.ANSWERED, outcome = out, failure = null, pin = "", lostOk = false)
             }
             // This phone's own unlock while finishing an `ok` recovery (a wrong PIN, a wait): nothing of the recovery used.
-            out.opened -> state.update {
-                // Resuming a lost `ok`, the vault's `device_secret`: this phone is not in its unlock keys, the recovery
-                // did not complete onto it (as without a bundle): said so, with the way back.
-                val shown = if (it.lostOk && out.code == CODE_DEVICE_SECRET_ANSWER) out.copy(code = CODE_NO_BUNDLE_ANSWER) else out
-                it.copy(step = OpenStep.FINISH, outcome = shown, failure = null, pin = "")
-            }.also {
-                // A refused relay registration: how long to wait, counted down; nothing is held (advice).
-                if (out.code == CODE_RETRY) retryAdvice.start(out.retryAfterSeconds)
-            }
+            out.opened -> ownUnlockAnswered(out)
             else -> state.update {
                 it.copy(
                     step = OpenStep.ANSWERED,
@@ -314,6 +310,19 @@ class RecoveryOpenViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /** This phone's own unlock while finishing an `ok` recovery answered [out] (nothing of the recovery used). */
+    private fun ownUnlockAnswered(out: RecoveryOpenOutcome) {
+        state.update {
+            // Resuming a lost `ok`, the vault's `device_secret`: this phone is not in its unlock keys, the recovery
+            // did not complete onto it (as without a bundle): said so, with the way back.
+            val shown = if (it.lostOk && out.code == CODE_DEVICE_SECRET_ANSWER) out.copy(code = CODE_NO_BUNDLE_ANSWER) else out
+            it.copy(step = OpenStep.FINISH, outcome = shown, failure = null, pin = "")
+        }
+        // A refused relay registration (a `retry`'s only, RecoveryOpenOutcome.retryAfterSeconds): how long to wait, counted
+        // down; nothing is held (advice). Any other answer carries none, so none shows.
+        retryAdvice.start(out.retryAfterSeconds)
     }
 
     /** From an answer: back to the fields for another try (the PIN kept). */
@@ -572,15 +581,7 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
     val failure = state.failure
     if (o != null && o.opened) {
         NoticeCard(NoticeKind.WARNING, stringResource(R.string.onboarding_open_answer_title), stringResource(openAnswerText(o, false).res))
-        // (Owner a, #28178, as the unlock screen) A refused relay registration's wait, beside its text; the PIN stays usable.
-        if (o.code == CODE_RETRY && state.retryWaitSeconds > 0) {
-            Text(
-                stringResource(R.string.unlock_service_wait, formatWait(state.retryWaitSeconds)),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testTag("open_finish_retry_wait"),
-            )
-        }
+        FinishRetryWait(o, state.retryWaitSeconds)
         if (o.contactVettid || o.contactCouldNotRecover) ContactSupport()
     } else if (failure != null) {
         NoticeCard(NoticeKind.WARNING, stringResource(R.string.onboarding_open_answer_title), failureText(failure.messageRes()))
@@ -605,6 +606,18 @@ private fun OpenFinish(state: RecoveryOpenUiState, vm: RecoveryOpenViewModel, on
             Text(stringResource(R.string.onboarding_open_back))
         }
     }
+}
+
+/** (Owner a, #28178, as the unlock screen) A refused relay registration's wait, beside its text; the PIN stays usable. */
+@Composable
+private fun FinishRetryWait(o: RecoveryOpenOutcome, seconds: Long) {
+    if (o.code != CODE_RETRY || seconds <= 0) return
+    Text(
+        stringResource(R.string.unlock_service_wait, formatWait(seconds)),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("open_finish_retry_wait"),
+    )
 }
 
 /** Recovery is ruled out for now: the contact line, and (not terminal) a new code that reuses the second identity. */
