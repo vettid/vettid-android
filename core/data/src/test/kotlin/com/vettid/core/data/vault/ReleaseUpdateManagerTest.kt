@@ -363,12 +363,15 @@ class ReleaseUpdateManagerTest {
         assertEquals("another failure carried a wait", 0L, p.retryUntilMs)
     }
 
-    /** Each `retry` refusal gets its own end, read on the clock when it comes: never one kept from the refusal before. */
+    /**
+     * Each `retry` refusal gets its own end, read on the clock when it comes: never one kept from the refusal before, and
+     * never the later of the two (the second wait is shorter, so its end comes first).
+     */
     @Test
     fun eachRetryRefusalGetsAFreshEnd() = runTest {
         val ops = Ops()
         ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 30)
         var now = REALTIME_MS
         val m = manager(ops) { now }
         m.start("246813", offer)
@@ -381,12 +384,12 @@ class ReleaseUpdateManagerTest {
         val p = m.progress.value!!
         assertEquals(UpdateStep.FAILED, p.step)
         assertEquals(FailureKind.RETRY, p.failure)
-        assertEquals("the second refusal kept the first one's end", REALTIME_MS + 40_000 + 90_000, p.retryUntilMs)
+        assertEquals("the second refusal kept the first one's end", REALTIME_MS + 40_000 + 30_000, p.retryUntilMs)
     }
 
     /**
-     * On the new release, a wrong PIN's and a backoff's seconds are the PIN step's hold (waitSeconds), never advice: after
-     * a `retry` refusal's advice, each leaves retryUntilMs at 0.
+     * On the new release, a wrong PIN's and a backoff's seconds are the PIN step's hold (waitSeconds), never advice: each
+     * ends with retryUntilMs at 0 (a `retry` refusal's advice comes first, as context).
      */
     @Test
     fun aWrongPinOrABackoffOnTheNewReleaseCarriesNoAdvice() = runTest {
@@ -406,7 +409,7 @@ class ReleaseUpdateManagerTest {
             assertEquals(kind.name, UpdateStep.NEW_RELEASE_FAILED, p.step)
             assertEquals(kind.name, kind, p.failure)
             assertEquals(kind.name, hold, p.waitSeconds)
-            assertEquals("$kind carried a wait as advice", 0L, p.retryUntilMs)
+            assertEquals("${kind.name} carried a wait as advice", 0L, p.retryUntilMs)
         }
     }
 
