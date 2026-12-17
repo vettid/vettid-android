@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import com.vettid.core.data.vault.AppPhase
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.LockNotice
+import com.vettid.core.data.vault.MoveUnconfirmed
 import com.vettid.core.data.vault.UnlockAttempt
 import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.CompletableDeferred
@@ -320,7 +321,61 @@ class UnlockRetryWaitViewModelTest {
             assertEquals("$asked", 3_599L, vm.uiState.value.retryWaitSeconds)
             vm.setPin("40281795")
             vm.submit() // ends this view model's ticker
-            advanceUntilIdle()
+            // Bounded in virtual time: a ticker the new attempt left running fails here instead of running on.
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals("$asked: the countdown ran on after a new attempt", 0L, vm.uiState.value.retryWaitSeconds)
         }
+    }
+
+    /** A wrong PIN's answer is no relay refusal: its backoff is the PIN's wait, and no retry advice is shown beside it. */
+    @Test
+    fun aWrongPinShowsNoRetryAdvice() = runStopping {
+        vault.unlockResults += UnlockAttempt.BadPin(retryAfterSeconds = 30)
+        val vm = made(vault)
+        advanceUntilIdle()
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        val s = vm.uiState.value
+        assertEquals(UnlockMessage.BadPin, s.message)
+        assertEquals("the wrong PIN's backoff", 30L, s.waitSeconds)
+        assertEquals("a wrong PIN started the retry advice", 0L, s.retryWaitSeconds)
+    }
+
+    /** A `retry` that asks for no wait, or a negative one, shows no countdown. */
+    @Test
+    fun aZeroOrNegativeWaitShowsNone() = runStopping {
+        for (asked in listOf(0L, -5L)) {
+            val v = FakeVault(AppPhase.Locked)
+            v.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = asked)
+            val vm = made(v)
+            advanceUntilIdle()
+            vm.setPin("40281795")
+            vm.submit()
+            runCurrent()
+            assertEquals("$asked", UnlockMessage.Failed(FailureKind.RETRY, "retry"), vm.uiState.value.message)
+            assertEquals("$asked showed a countdown", 0L, vm.uiState.value.retryWaitSeconds)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals("$asked showed a countdown later", 0L, vm.uiState.value.retryWaitSeconds)
+        }
+    }
+
+    /** (0.1.54 point 3) The way back stays usable during the advice: like Unlock, it is held by nothing the vault doesn't enforce. */
+    @Test
+    fun theWayBackStaysUsableDuringTheAdvice() = runStopping {
+        vault.unlockResults += UnlockAttempt.Failed(FailureKind.RETRY, "retry", retryAfterSeconds = 120)
+        vault.moveUnconfirmed.value = MoveUnconfirmed(4, "04".repeat(48), 5, "05".repeat(48), failed = true)
+        val vm = made(vault)
+        advanceUntilIdle()
+        assertTrue("setup: the way back is offered", vm.uiState.value.returnOffered)
+        vm.setPin("40281795")
+        vm.submit()
+        runCurrent()
+        assertEquals("setup: the advice", 120L, vm.uiState.value.retryWaitSeconds)
+        assertTrue("the advice held the way back", vm.uiState.value.returnPinAllowed)
+        vm.setPin("40281795")
+        assertTrue("the advice held the way back's PIN", vm.uiState.value.returnSubmitAllowed)
     }
 }
