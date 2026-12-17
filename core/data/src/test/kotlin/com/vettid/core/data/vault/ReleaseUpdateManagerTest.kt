@@ -88,8 +88,8 @@ class ReleaseUpdateManagerTest {
         override fun moveMarker() = marker
     }
 
-    private fun TestScope.manager(ops: Ops) =
-        ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid }, realtimeMs = { REALTIME_MS })
+    private fun TestScope.manager(ops: Ops, realtimeMs: () -> Long = { REALTIME_MS }) =
+        ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid }, realtimeMs = realtimeMs)
 
     @Test
     fun lockThenApproveThenMovedThenReopenWithTheSamePin() = runTest {
@@ -361,6 +361,53 @@ class ReleaseUpdateManagerTest {
         p = m.progress.value!!
         assertEquals(FailureKind.NETWORK, p.failure)
         assertEquals("another failure carried a wait", 0L, p.retryUntilMs)
+    }
+
+    /** Each `retry` refusal gets its own end, read on the clock when it comes: never one kept from the refusal before. */
+    @Test
+    fun eachRetryRefusalGetsAFreshEnd() = runTest {
+        val ops = Ops()
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
+        var now = REALTIME_MS
+        val m = manager(ops) { now }
+        m.start("246813", offer)
+        runCurrent()
+        val first = m.progress.value!!.retryUntilMs
+        assertEquals(REALTIME_MS + 90_000, first)
+        now += 40_000
+        m.retry("246813")
+        runCurrent()
+        val p = m.progress.value!!
+        assertEquals(UpdateStep.FAILED, p.step)
+        assertEquals(FailureKind.RETRY, p.failure)
+        assertEquals("the second refusal kept the first one's end", REALTIME_MS + 40_000 + 90_000, p.retryUntilMs)
+    }
+
+    /**
+     * On the new release, a wrong PIN's and a backoff's seconds are the PIN step's hold (waitSeconds), never advice: after
+     * a `retry` refusal's advice, each leaves retryUntilMs at 0.
+     */
+    @Test
+    fun aWrongPinOrABackoffOnTheNewReleaseCarriesNoAdvice() = runTest {
+        val ops = Ops()
+        ops.results += UpdateStepResult.Moved
+        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
+        ops.results += UpdateStepResult.BadPin(30)
+        ops.results += UpdateStepResult.Backoff(60)
+        val m = manager(ops)
+        m.start("246813", offer)
+        runCurrent()
+        assertEquals("setup: the refusal's advice", REALTIME_MS + 90_000, m.progress.value!!.retryUntilMs)
+        for ((kind, hold) in listOf(FailureKind.BAD_PIN to 30L, FailureKind.BACKOFF to 60L)) {
+            m.retry("246813")
+            runCurrent()
+            val p = m.progress.value!!
+            assertEquals(kind.name, UpdateStep.NEW_RELEASE_FAILED, p.step)
+            assertEquals(kind.name, kind, p.failure)
+            assertEquals(kind.name, hold, p.waitSeconds)
+            assertEquals("$kind carried a wait as advice", 0L, p.retryUntilMs)
+        }
     }
 
     @Test
