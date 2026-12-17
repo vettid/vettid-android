@@ -80,6 +80,28 @@ class RetryWaitElsewhereViewModelTest {
         assertEquals(0L, vm.uiState.value.retryWaitSeconds)
     }
 
+    /** A new attempt's own `retry` refusal, after `retry()` dropped the old countdown, brings the advice back with its new wait. */
+    @Test
+    fun aNewAttemptsRefusalBringsTheAdviceBack() = runStopping {
+        val updates = FakeReleaseUpdates(ReleaseUpdateOffer(rel(4), rel(5)))
+        val vm = flow(updates)
+        updates.progress.value = retrying(UpdateStep.FAILED, 90)
+        runCurrent()
+        assertEquals(90L, vm.uiState.value.retryWaitSeconds)
+        vm.setPin("246813")
+        vm.retry()
+        assertEquals(0L, vm.uiState.value.retryWaitSeconds)
+        updates.progress.value = retrying(UpdateStep.FAILED, 90).copy(step = UpdateStep.APPROVING, failure = null, retryUntilMs = 0)
+        runCurrent()
+        advanceTimeBy(10_000)
+        updates.progress.value = retrying(UpdateStep.FAILED, 45)
+        runCurrent()
+        assertEquals("the new refusal's advice did not come back", 45L, vm.uiState.value.retryWaitSeconds)
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals("the new wait is not counted down", 30L, vm.uiState.value.retryWaitSeconds)
+    }
+
     @Test
     fun theNewReleasesFailedStepCountsTheWaitDownToItsEnd() = runStopping {
         val updates = FakeReleaseUpdates(ReleaseUpdateOffer(rel(4), rel(5)))
