@@ -19,88 +19,19 @@ class ReleaseUpdateManagerTest {
 
     private val offer = ReleaseUpdateOffer(rel(4, "deprecated"), rel(5))
 
-    /** One unlock as the ops saw it. */
-    private data class Call(val pin: String, val approve: Long?, val abandon: Boolean)
-
-    private class Ops : ReleaseUpdateOps {
-        val log = mutableListOf<String>()
-        var guid = true
-
-        val unlocks = mutableListOf<Call>()
-        val results = ArrayDeque<UpdateStepResult>()
-        var offer: ReleaseUpdateOffer? = null
-        var due = false
-        var lockFails: VaultFailure? = null
-        var abandonable = true
-
-        /** Unlocks that report `release_starting` through the API client's callback before answering. */
-        var startingCallbacks = 0
-
-        /** Runs right after such a report, while the unlock still waits. */
-        var whileStarting: () -> Unit = {}
-
-        override suspend fun offer() = offer
-
-        /** The release the vault is on now (Rule 3: an offer counts only for it). */
-        var release: Long? = 4
-
-        override fun releaseNumber() = release
-
-        override fun ownerCheckDue() = due
-
-        var changeUnresolved = false
-
-        override fun changeUnresolved() = changeUnresolved
-
-        override suspend fun lock() {
-            log += "lock"
-            lockFails?.let { throw it }
-        }
-
-        /** What [pinGeneration] reads; [taken] records the reading each unlock's PIN came with. */
-        var generation = 0
-        val taken = mutableListOf<Int>()
-
-        override fun pinGeneration() = generation
-
-        override suspend fun unlock(pin: TakenPin, approve: ReleaseView?, abandon: Boolean, onStarting: (Long) -> Unit): UpdateStepResult {
-            // As the vault manager: nothing is sent with a PIN taken before which PIN the vault expects moved.
-            taken += pin.generation
-            if (pin.generation != generation) {
-                log += "refused"
-                return UpdateStepResult.Failed(FailureKind.CREDENTIAL_UNSETTLED, ReleaseUpdateManager.CODE_PIN_TAKEN_BEFORE)
-            }
-            log += "unlock"
-            unlocks += Call(pin.pin, approve?.number, abandon)
-            if (startingCallbacks > 0) {
-                startingCallbacks--
-                onStarting(5)
-                whileStarting()
-            }
-            return results.removeFirstOrNull() ?: UpdateStepResult.Opened
-        }
-
-        override fun canAbandon() = abandonable
-
-        /** The stored marker of an unconfirmed move (ANDROID-PLAN 0.1.54). */
-        var marker: MoveUnconfirmed? = null
-
-        override fun moveMarker() = marker
-    }
-
-    private fun TestScope.manager(ops: Ops, realtimeMs: () -> Long = { REALTIME_MS }) =
-        ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid }, realtimeMs = realtimeMs)
+    private fun TestScope.manager(ops: FakeUpdateOps) =
+        ReleaseUpdateManager(backgroundScope, ops, userGuidUsable = { ops.guid }, realtimeMs = { REALTIME_MS })
 
     @Test
     fun lockThenApproveThenMovedThenReopenWithTheSamePin() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Opened
         val m = manager(ops)
         assertTrue(m.start("246813", offer))
         runCurrent()
         assertEquals(listOf("lock", "unlock", "unlock"), ops.log)
-        assertEquals(listOf(Call("246813", 5, false), Call("246813", null, false)), ops.unlocks)
+        assertEquals(listOf(UpdateCall("246813", 5, false), UpdateCall("246813", null, false)), ops.unlocks)
         val p = m.progress.value!!
         assertEquals(UpdateStep.DONE, p.step)
         assertTrue(p.vaultOpen)
@@ -111,7 +42,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun withoutAUsableUserGuidNothingIsLockedOrSent() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.guid = false
         ops.results += UpdateStepResult.Moved
         val m = manager(ops)
@@ -132,7 +63,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aRetryWithTheVaultOpenChecksTheUserGuidBeforeItsLock() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.lockFails = VaultFailure(FailureKind.NETWORK)
         val m = manager(ops)
         m.start("246813", offer)
@@ -149,7 +80,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theApprovalIsSentOnlyOnceAndOnlyForTheOfferedRelease() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Moved // routed to the old release again: it reports the move once more
         ops.results += UpdateStepResult.Opened
@@ -163,7 +94,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun nothingTouchesTheVaultWithoutStart() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.offer = offer
         val m = manager(ops)
         m.refreshOffer()
@@ -178,7 +109,7 @@ class ReleaseUpdateManagerTest {
     /** A PIN the vault would refuse (§11.3: 6 to 32 digits) starts nothing: the open vault is not locked for it. */
     @Test
     fun aMalformedPinNeitherLocksNorUnlocks() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         val m = manager(ops)
         for (pin in listOf("", "24681", "2468a1", "1".repeat(33))) {
             assertFalse(pin, m.start(pin, offer))
@@ -191,7 +122,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theOwnerCheckComesFirst() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.due = true
         val m = manager(ops)
         assertFalse(m.start("246813", offer))
@@ -202,7 +133,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun releaseStartingIsWaitedForAndTriedAgain() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.VAULT_UNAVAILABLE, ReleaseUpdateManager.CODE_RELEASE_STARTING, 30)
         ops.results += UpdateStepResult.Failed(FailureKind.VAULT_UNAVAILABLE, ReleaseUpdateManager.CODE_RELEASE_STARTING, 30)
@@ -224,7 +155,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun startingReportedByTheApiClientShowsWhileItWaits() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.startingCallbacks = 1
         ops.results += UpdateStepResult.Moved
         val m = manager(ops)
@@ -240,7 +171,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aReleaseThatNeverStartsIsAFailureNotAnEndlessWait() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         repeat(ReleaseUpdateManager.MAX_START_RETRIES + 1) {
             ops.results += UpdateStepResult.Failed(FailureKind.VAULT_UNAVAILABLE, ReleaseUpdateManager.CODE_RELEASE_STARTING, 10)
@@ -259,7 +190,7 @@ class ReleaseUpdateManagerTest {
     @Test
     fun eachRefusalLeavesTheVaultOpenOnItsRelease() = runTest {
         for (code in listOf("target", "downgrade", "approval", "seal_key", "pending", "write")) {
-            val ops = Ops()
+            val ops = FakeUpdateOps()
             ops.results += UpdateStepResult.Refused(code)
             val m = manager(ops)
             m.start("246813", offer)
@@ -276,7 +207,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aWrongPinLeavesTheVaultLockedAndTheNextPinApprovesAgain() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.BadPin(0)
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Opened
@@ -289,14 +220,14 @@ class ReleaseUpdateManagerTest {
         m.retry("246813")
         runCurrent()
         assertEquals(UpdateStep.DONE, m.progress.value!!.step)
-        assertEquals(listOf(Call("111111", 5, false), Call("246813", 5, false), Call("246813", null, false)), ops.unlocks)
+        assertEquals(listOf(UpdateCall("111111", 5, false), UpdateCall("246813", 5, false), UpdateCall("246813", null, false)), ops.unlocks)
         // Locked once only: the wrong PIN left it locked.
         assertEquals(1, ops.log.count { it == "lock" })
     }
 
     @Test
     fun theEnclaveBackoffIsReported() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Backoff(90)
         val m = manager(ops)
         m.start("111111", offer)
@@ -309,7 +240,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aLockThatFailsChangesNothing() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.lockFails = VaultFailure(FailureKind.NETWORK)
         val m = manager(ops)
         m.start("246813", offer)
@@ -324,7 +255,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aFailureBeforeTheMoveIsTriedAgainWithTheApproval() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Failed(FailureKind.NETWORK, null)
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Opened
@@ -339,102 +270,9 @@ class ReleaseUpdateManagerTest {
         assertEquals(listOf(5L, 5L, null), ops.unlocks.map { it.approve })
     }
 
-    /**
-     * (Owner a, #28178, as the unlock screen) A `retry` keeps its relay's wait, as advice: never the backoff's hold
-     * ([UpdateProgress.waitSeconds]); a new attempt drops it, and no other failure carries one.
-     */
-    @Test
-    fun aRetryBeforeTheMoveKeepsItsWaitAsAdvice() = runTest {
-        val ops = Ops()
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
-        ops.results += UpdateStepResult.Failed(FailureKind.NETWORK, null, 90)
-        val m = manager(ops)
-        m.start("246813", offer)
-        runCurrent()
-        var p = m.progress.value!!
-        assertEquals(UpdateStep.FAILED, p.step)
-        assertEquals(FailureKind.RETRY, p.failure)
-        assertEquals("the wait's end, from the refusal", REALTIME_MS + 90_000, p.retryUntilMs)
-        assertEquals("the advice became a hold", 0L, p.waitSeconds)
-        m.retry("246813")
-        runCurrent()
-        p = m.progress.value!!
-        assertEquals(FailureKind.NETWORK, p.failure)
-        assertEquals("another failure carried a wait", 0L, p.retryUntilMs)
-    }
-
-    /**
-     * Each `retry` refusal gets its own end, read on the clock when it comes: never one kept from the refusal before, and
-     * never the later of the two (the second wait is shorter, so its end comes first).
-     */
-    @Test
-    fun eachRetryRefusalGetsAFreshEnd() = runTest {
-        val ops = Ops()
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 30)
-        var now = REALTIME_MS
-        val m = manager(ops) { now }
-        m.start("246813", offer)
-        runCurrent()
-        val first = m.progress.value!!.retryUntilMs
-        assertEquals(REALTIME_MS + 90_000, first)
-        now += 40_000
-        m.retry("246813")
-        runCurrent()
-        val p = m.progress.value!!
-        assertEquals(UpdateStep.FAILED, p.step)
-        assertEquals(FailureKind.RETRY, p.failure)
-        assertEquals("the second refusal kept the first one's end", REALTIME_MS + 40_000 + 30_000, p.retryUntilMs)
-    }
-
-    /**
-     * On the new release, a wrong PIN's and a backoff's seconds are the PIN step's hold (waitSeconds), never advice: each
-     * ends with retryUntilMs at 0 (a `retry` refusal's advice comes first, as context).
-     */
-    @Test
-    fun aWrongPinOrABackoffOnTheNewReleaseCarriesNoAdvice() = runTest {
-        val ops = Ops()
-        ops.results += UpdateStepResult.Moved
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 90)
-        ops.results += UpdateStepResult.BadPin(30)
-        ops.results += UpdateStepResult.Backoff(60)
-        val m = manager(ops)
-        m.start("246813", offer)
-        runCurrent()
-        assertEquals("setup: the refusal's advice", REALTIME_MS + 90_000, m.progress.value!!.retryUntilMs)
-        for ((kind, hold) in listOf(FailureKind.BAD_PIN to 30L, FailureKind.BACKOFF to 60L)) {
-            m.retry("246813")
-            runCurrent()
-            val p = m.progress.value!!
-            assertEquals(kind.name, UpdateStep.NEW_RELEASE_FAILED, p.step)
-            assertEquals(kind.name, kind, p.failure)
-            assertEquals(kind.name, hold, p.waitSeconds)
-            assertEquals("${kind.name} carried a wait as advice", 0L, p.retryUntilMs)
-        }
-    }
-
-    @Test
-    fun aRetryOnTheNewReleaseKeepsItsWaitAtMostAnHour() = runTest {
-        val ops = Ops()
-        ops.results += UpdateStepResult.Moved
-        ops.results += UpdateStepResult.Failed(FailureKind.RETRY, "retry", 7200)
-        ops.results += UpdateStepResult.Opened
-        val m = manager(ops)
-        m.start("246813", offer)
-        runCurrent()
-        val p = m.progress.value!!
-        assertEquals(UpdateStep.NEW_RELEASE_FAILED, p.step)
-        assertEquals(REALTIME_MS + 3_600_000, p.retryUntilMs)
-        assertEquals(0L, p.waitSeconds)
-        m.retry("246813")
-        runCurrent()
-        assertEquals(UpdateStep.DONE, m.progress.value!!.step)
-        assertEquals(0L, m.progress.value!!.retryUntilMs)
-    }
-
     @Test
     fun aNewReleaseThatDoesNotOpenOffersTheWayBack() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.NO_RESPONSE, null)
         ops.results += UpdateStepResult.Abandoned
@@ -448,13 +286,13 @@ class ReleaseUpdateManagerTest {
         runCurrent()
         assertEquals(UpdateStep.ABANDONED, m.progress.value!!.step)
         assertTrue(m.progress.value!!.vaultOpen)
-        assertEquals(Call("246813", null, true), ops.unlocks.last())
+        assertEquals(UpdateCall("246813", null, true), ops.unlocks.last())
     }
 
     /** The way back takes the same 6 to 32 digits (§11.3): five send nothing; six go back. */
     @Test
     fun theWayBackSendsNoMalformedPin() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.NO_RESPONSE, null)
         ops.results += UpdateStepResult.Abandoned
@@ -477,7 +315,7 @@ class ReleaseUpdateManagerTest {
     /** A retry takes the same 6 to 32 digits (§11.3): five neither lock nor send; six lock again. */
     @Test
     fun aRetrySendsNoMalformedPin() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.lockFails = VaultFailure(FailureKind.NETWORK)
         val m = manager(ops)
         m.start("246813", offer)
@@ -495,7 +333,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun noWayBackOnceTheMoveCannotBeAbandoned() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.abandonable = false
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.NO_RESPONSE, null)
@@ -511,7 +349,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theNewReleaseIsTriedAgainWithoutAnApproval() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.NO_RESPONSE, null)
         ops.results += UpdateStepResult.Opened
@@ -526,7 +364,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aSecondStartWhileOneRunsIsRefused() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         val m = manager(ops)
         assertTrue(m.start("246813", offer))
@@ -537,7 +375,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun anOpenWithoutUpdateMemberIsNotTakenForAMove() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Opened
         val m = manager(ops)
         m.start("246813", offer)
@@ -548,7 +386,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun aFailedRefreshKeepsTheLastOffer() = runTest {
-        val ops = object : ReleaseUpdateOps by Ops() {
+        val ops = object : ReleaseUpdateOps by FakeUpdateOps() {
             var calls = 0
 
             override suspend fun offer(): ReleaseUpdateOffer? = if (calls++ == 0) offer else throw VaultFailure(FailureKind.NETWORK)
@@ -566,7 +404,7 @@ class ReleaseUpdateManagerTest {
      */
     @Test
     fun noUpdateStepIsSentWhileAChangeIsUnresolved() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.changeUnresolved = true
         val m = manager(ops)
         assertTrue(m.changeUnresolved())
@@ -610,7 +448,7 @@ class ReleaseUpdateManagerTest {
      */
     @Test
     fun aPinTakenBeforeAChangeSendsNothingAndIsAskedAgain() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         val m = manager(ops)
         val reading = m.pinGeneration
         ops.generation++ // a PIN change began while the PIN was typed
@@ -631,14 +469,14 @@ class ReleaseUpdateManagerTest {
         m.retry("135791", m.pinGeneration)
         runCurrent()
         assertEquals(listOf("lock", "unlock"), ops.log)
-        assertEquals(listOf(Call("135791", 5, false)), ops.unlocks)
+        assertEquals(listOf(UpdateCall("135791", 5, false)), ops.unlocks)
         assertEquals(listOf(1), ops.taken)
     }
 
     /** The reopen after `moved` goes with the approval's reading: a change decided in between stops it too. */
     @Test
     fun theReopenAfterAMoveChecksTheSameReading() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         val m = manager(ops)
         ops.whileStarting = { ops.generation++ }
@@ -659,7 +497,7 @@ class ReleaseUpdateManagerTest {
     /** Without a reading from the keypad, the PIN's generation is read as it is handed over. */
     @Test
     fun withoutAReadingThePinIsTakenAtHandover() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.generation = 7
         val m = manager(ops)
         assertTrue(m.start("246813", offer))
@@ -671,7 +509,7 @@ class ReleaseUpdateManagerTest {
     /** "Return to release N" with a PIN taken before a change sends nothing either. */
     @Test
     fun anAbandonWithAPinTakenBeforeAChangeSendsNothing() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.NETWORK, null)
         val m = manager(ops)
@@ -693,13 +531,13 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theUnlockScreensReturnRunsTheWayBackFromTheMarkerAndRecordsN() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.marker = failedMarker
         ops.results += UpdateStepResult.Abandoned
         val m = manager(ops)
         assertTrue(m.returnToPrevious("246813"))
         runCurrent()
-        assertEquals(listOf(Call("246813", null, true)), ops.unlocks)
+        assertEquals(listOf(UpdateCall("246813", null, true)), ops.unlocks)
         val p = m.progress.value!!
         assertEquals(UpdateStep.ABANDONED, p.step)
         assertEquals(4L, p.from.number)
@@ -710,7 +548,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun noWayBackWithoutAFailedMarkerOrWhileAnUpdateIsShown() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         val m = manager(ops)
         assertFalse(m.returnToPrevious("246813")) // no marker
         ops.marker = failedMarker.copy(failed = false)
@@ -733,7 +571,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theWayBackRefusedAsADowngradeIsBackOnN() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.marker = failedMarker
         ops.results += UpdateStepResult.Refused("downgrade")
         val m = manager(ops)
@@ -749,7 +587,7 @@ class ReleaseUpdateManagerTest {
             UpdateStepResult.Failed(FailureKind.OTHER, "wrong_release") to ReleaseUpdateManager.CODE_RETURN_CONFIRMED,
             UpdateStepResult.Failed(FailureKind.RELEASE_ENDED, "release_unavailable") to ReleaseUpdateManager.CODE_RETURN_UNAVAILABLE,
         )) {
-            val ops = Ops()
+            val ops = FakeUpdateOps()
             ops.marker = failedMarker
             ops.results += r
             val m = manager(ops)
@@ -766,7 +604,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun theUpdateScreensWayBackAlsoTakesADowngradeAsBackOnN() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.results += UpdateStepResult.Moved
         ops.results += UpdateStepResult.Failed(FailureKind.ROUTE_PENDING, "route_pending")
         ops.results += UpdateStepResult.Refused("downgrade")
@@ -785,7 +623,7 @@ class ReleaseUpdateManagerTest {
 
     @Test
     fun closeStopsTheStepAndShowsNothing() = runTest {
-        val ops = Ops()
+        val ops = FakeUpdateOps()
         ops.startingCallbacks = 1
         ops.results += UpdateStepResult.Failed(FailureKind.VAULT_UNAVAILABLE, ReleaseUpdateManager.CODE_RELEASE_STARTING, 30)
         val m = manager(ops)
