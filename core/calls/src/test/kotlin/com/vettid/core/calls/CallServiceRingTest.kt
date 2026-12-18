@@ -62,6 +62,7 @@ class CallServiceRingTest {
     @Before
     fun setUp() {
         CallService.host = host
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         // The app's launcher activity, which the notification opens.
         val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
         shadowOf(context.packageManager).addResolveInfoForIntent(

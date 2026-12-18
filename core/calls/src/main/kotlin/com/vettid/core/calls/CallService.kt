@@ -1,11 +1,13 @@
 package com.vettid.core.calls
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -277,8 +279,9 @@ class CallService : Service() {
             // A CallStyle needs the service or a full-screen intent: without both, the plain heads-up.
             val n = ringing(app, host, live, fullScreen = fullScreenAllowed(app) && openApp(app) != null)
             // Not posted (notifications not allowed, refused): the app rings the call itself.
-            val posted = runCatching { NotificationManagerCompat.from(app).notify(RING_ID, n) }.isSuccess &&
-                NotificationManagerCompat.from(app).areNotificationsEnabled()
+            val allowed = ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED && NotificationManagerCompat.from(app).areNotificationsEnabled()
+            val posted = allowed && runCatching { NotificationManagerCompat.from(app).notify(RING_ID, n) }.isSuccess
             if (!posted) host.ringingNotShown(live.callId)
             ringWatchJob?.cancel()
             ringWatchJob = ringWatch.launch {
