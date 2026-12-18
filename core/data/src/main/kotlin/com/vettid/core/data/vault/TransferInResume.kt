@@ -623,7 +623,7 @@ internal object TransferInResume {
             } catch (e: RelayException) {
                 failures++ // a status came back: nothing was leased; tried again with backoff
                 // The relay refused to look (rate limited, or a signature it found stale): at the end, one more look.
-                if (e.status == RelayException.HTTP_TOO_MANY || e.staleSignature) refusedRetryMs = e.retryAfterSeconds * MS
+                if (e.status == RelayException.HTTP_TOO_MANY || e.staleSignature) refusedRetryMs = e.waitMs
             } catch (_: Exception) {
                 failures++ // e.g. a body that could not be read: it may have been answered and leased, as late as now
                 mayHoldLease(maxOf(settle.now(), leaseStart))

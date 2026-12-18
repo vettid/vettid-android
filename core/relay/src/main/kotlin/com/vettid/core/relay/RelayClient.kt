@@ -63,7 +63,18 @@ class RelayException(
      */
     val staleSignature: Boolean get() = status == HTTP_UNAUTHORIZED && (code == TIMESTAMP_STALE || code == REPLAY_DETECTED)
 
+    /**
+     * The wait this refusal asks for, in ms: its `retry_after` taken as at most [MAX_WAIT_S] (an hour, as the vault's
+     * `relayWait` and the Go client's `maxRetryAfter`), and 0 for none or a negative one (the caller's own backoff then
+     * applies). Every wait on a relay's `retry_after` goes through it: a relay, or a proxy in front of it, that asks for
+     * days must not stop the app for days.
+     */
+    val waitMs: Long get() = retryAfterSeconds.toLong().coerceIn(0, MAX_WAIT_S) * MS_PER_S
+
     companion object {
+        /** The longest wait a relay's `retry_after` is taken as (an hour). */
+        const val MAX_WAIT_S = 3_600L
+        private const val MS_PER_S = 1000L
         const val HTTP_UNAUTHORIZED = 401
         const val HTTP_TOO_MANY = 429
         const val HTTP_SERVER_ERROR = 500
@@ -268,8 +279,8 @@ class RelayClient(
 
     /** The wait before attempt [i]: the refusal's `retry_after` (with jitter), else the backoff. */
     private fun retryWait(e: IOException?, i: Int): Long =
-        if (e is RelayException && e.retryAfterSeconds > 0) {
-            e.retryAfterSeconds * MS_PER_S + random.nextLong(JITTER_MS)
+        if (e is RelayException && e.waitMs > 0) {
+            e.waitMs + random.nextLong(JITTER_MS)
         } else {
             backoffMillis(i)
         }
