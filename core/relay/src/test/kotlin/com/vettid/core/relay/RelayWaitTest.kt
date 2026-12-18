@@ -54,7 +54,8 @@ class RelayWaitTest {
     private fun pauseAfter(answer: MockResponse): Long = runBlocking {
         server.enqueue(answer)
         val sleeps = mutableListOf<Long>()
-        val client = RelayClient(server.url("/").toString(), Ed25519PrivateKey.generate(), OkHttpClient(), sleep = {})
+        // One attempt: the client retries a wait of 30 s or less itself, and the collector's own pause is what is measured.
+        val client = RelayClient(server.url("/").toString(), Ed25519PrivateKey.generate(), OkHttpClient(), maxAttempts = 1, sleep = {})
         val collector = MailboxCollector(client, wait = Duration.ZERO, sleep = {
             sleeps += it
             throw Paused()
@@ -82,6 +83,17 @@ class RelayWaitTest {
     fun aCollectorWaitsAtMostAnHourForAHugeRetryAfterHeader() {
         val ms = pauseAfter(refused("slow down", header = "1000000"))
         assertTrue("paused $ms ms", ms in 3_600_000L until 3_600_250L)
+    }
+
+    /** A `retry_after` past an Int (and past a Long) is the hour too, not no wait. */
+    @Test
+    fun aRetryAfterPastAnIntIsTheHour() {
+        for (asked in listOf("99999999999", "99999999999999999999999")) {
+            val ms = pauseAfter(refused("""{"code":"rate_limited","message":"","retry_after":$asked}"""))
+            assertTrue("retry_after $asked: paused $ms ms", ms in 3_600_000L until 3_600_250L)
+            val header = pauseAfter(refused("slow down", header = asked))
+            assertTrue("Retry-After $asked: paused $header ms", header in 3_600_000L until 3_600_250L)
+        }
     }
 
     /** A wait within the hour is kept as asked. */
