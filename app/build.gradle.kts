@@ -1010,6 +1010,7 @@ abstract class CallsApkCheck : DefaultTask() {
             "android.permission.FOREGROUND_SERVICE_MICROPHONE",
             "android.permission.FOREGROUND_SERVICE_CAMERA",
             "android.permission.MANAGE_OWN_CALLS",
+            "android.permission.USE_FULL_SCREEN_INTENT",
         )
     }
 }

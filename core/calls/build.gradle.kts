@@ -59,9 +59,19 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.kotlinx.coroutines.test)
+    // (C3) CallService's notifications under Robolectric.
+    testImplementation(libs.robolectric)
 
     // FrameFormatDeviceTest: the native frame cryptor against CallFrames, on a phone (its own test APK).
     androidTestImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
+}
+
+android {
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        // Robolectric's API 36 runtime reaches into the JDK's file descriptor internals.
+        all { it.jvmArgs("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED") }
+    }
 }

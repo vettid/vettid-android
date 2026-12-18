@@ -4,4 +4,9 @@
     <string name="core_calls_notification_ongoing">Call in progress</string>
     <string name="core_calls_notification_public">VettID call</string>
     <string name="core_calls_notification_unnamed">VettID call</string>
+    <!-- (C3) The ringing notification when Android shows no call screen for it (no service, no full screen): copies of
+         :feature:calls' owner-approved calls_incoming, calls_answer and calls_decline (2026-10-12), word for word. -->
+    <string name="core_calls_notification_incoming">%1$s is calling</string>
+    <string name="core_calls_notification_answer">Answer</string>
+    <string name="core_calls_notification_decline">Decline</string>
 </resources>

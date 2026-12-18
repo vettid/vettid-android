@@ -240,6 +240,27 @@ class CallsController(
     private val testLog: (String) -> Unit = {},
     /** (C4) Whether the camera permission is granted: asked only when video is first used (ANDROID-PLAN 0.1.148). */
     private val cameraGranted: () -> Boolean = { false },
+    /** (C3) [CallServiceHost.actsFromNotification]. */
+    private val notificationActs: () -> Boolean = { true },
+    /**
+     * (C3) [CallServiceHost.cover]: the app lock's cover is up (no caller's name on the ringing notification), for the
+     * re-posts when it changes. The flow may lag (its timer does not run in deep sleep): each post decides with
+     * [coveredNow] too.
+     */
+    override val cover: StateFlow<Boolean> = MutableStateFlow(false),
+    /** (C3) Whether opening the app would show the app lock now (`AppLock.wouldShowLock`), read at every post. */
+    private val coveredNow: () -> Boolean = { false },
+    /**
+     * (C3) Whether the app is in front. The app plays the ringtone itself (when the notification cannot) only then:
+     * the member silenced the Calls channel or turned notifications off, and nothing rings from the background
+     * (owner decision a, Ground Control #30147).
+     */
+    private val appInFront: () -> Boolean = { true },
+    /**
+     * (C3) Whether a ringing call's notification can ring: notifications allowed and the Calls channel not turned off.
+     * When it can, the notification plays the ringtone; when it cannot, the app rings itself, as before.
+     */
+    private val notificationRings: () -> Boolean = { false },
 ) : CallAccess, CallServiceHost, CallScreenCalls {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
@@ -541,7 +562,7 @@ class CallsController(
                 microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo && engines.video, callId = liveCallId()))
             withVideo && !engines.video -> machine.answer(withVideo = false)
             withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER, callId = liveCallId()))
-            else -> machine.answer(withVideo)
+            else -> machine.answer(withVideo, liveCallId())
         }
     }
 
@@ -603,7 +624,46 @@ class CallsController(
     private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId
 
 
-    override fun decline() = machine.decline()
+    override fun decline() = machine.decline(liveCallId())
+
+    override fun answerFromNotification(callId: String) {
+        if (microphoneGranted()) machine.answer(withVideo = false, callId = callId)
+    }
+
+    override fun declineFromNotification(callId: String) = machine.decline(callId)
+
+    override fun ringingName(connectionId: String): String? =
+        if (coveredNow() || cover.value) null else displayName(connectionId)
+
+    override fun microphoneAllowed(): Boolean = microphoneGranted()
+
+    override fun actsFromNotification(): Boolean = notificationActs()
+
+    /** (C3) The ringing call whose notification could not be posted: the app rings it. */
+    @Volatile
+    private var appRings: String? = null
+
+    override fun ringingNotShown(callId: String?) {
+        appRings = callId
+        applyRingtone()
+    }
+
+    /** (C3) The app came to the front or went: the app's own ringtone follows it. */
+    fun frontChanged() = applyRingtone()
+
+    private val ringLock = Any()
+
+    /**
+     * (C3) Plays the app's own ringtone, or stops it, from the call as it is now (never a state read earlier): ringing,
+     * the app in front, and its notification unable to ring (or not posted for this call). One at a time, so a ring
+     * cannot start after the call that asked for it has ended.
+     */
+    private fun applyRingtone() = synchronized(ringLock) {
+        val live = machine.state.value as? CallState.Live
+        val ringing = live?.phase == CallPhase.INCOMING
+        if (!ringing) appRings = null
+        tones.ringtone(ringing && appInFront() && (!notificationRings() || appRings == live?.callId))
+    }
 
     override fun hangUp() = machine.hangUp()
 
@@ -921,14 +981,13 @@ class CallsController(
     private fun around(s: CallState) {
         publish()
         val live = s as? CallState.Live
-        tones.ringtone(live?.phase == CallPhase.INCOMING)
+        val ringing = live?.phase == CallPhase.INCOMING
+        // (C3) The call service rings a ringing call through its notification, from the background too; the app plays
+        // the ringtone itself only when that notification cannot ring, and only in front.
+        applyRingtone()
         tones.ringBack(live?.phase == CallPhase.RINGING)
-        if (live != null && live.phase != CallPhase.INCOMING) {
-            audio.start()
-            startService()
-        } else {
-            audio.stop()
-        }
+        if (live != null && !ringing) audio.start() else audio.stop()
+        if (live != null) startService()
         keepAlive(live)
         if (live?.phase == CallPhase.ACTIVE) {
             if (longCall == null) {
