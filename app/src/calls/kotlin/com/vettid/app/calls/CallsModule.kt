@@ -1,6 +1,7 @@
 package com.vettid.app.calls
 
 import com.vettid.core.data.lock.AppLock
+import com.vettid.core.data.lock.coversApp
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -132,6 +133,13 @@ object CallsModule {
      */
     internal val TEST_BUILD: Boolean = BuildConfig.CALLS_TEST
 
+    /**
+     * (C3) Whether a ringing call's notification Answer and Decline act while the app lock covers the app (true), or open
+     * the app, which asks for the lock first (false). True by the owner's decision (a, Ground Control #30042), as on iOS:
+     * the app lock guards the app's screens, and answering shows nothing of the vault.
+     */
+    internal const val NOTIFICATION_ACTS_PAST_APP_LOCK: Boolean = true
+
     /** The logcat tag of a call-test build's tap log ([CallsController]'s testLog). */
     private const val TEST_LOG_TAG = "VettIdCallTest"
 
@@ -220,6 +228,9 @@ object CallsModule {
         // Call-test builds only: the taps and the route and mute changes (states only), for a phone run's logcat.
         testLog = { line -> if (TEST_BUILD) Log.i(TEST_LOG_TAG, line) },
         cameraGranted = { ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED },
+        // (C3) A ringing call's Answer and Decline act at once unless the app lock covers the app and they may not pass it.
+        notificationActs = { NOTIFICATION_ACTS_PAST_APP_LOCK || !appLock.state.value.coversApp() },
+        notificationRings = { CallService.canRing(context) },
     ).also { controller ->
         CallService.host = controller
         // The member's lock waits (two seconds at most) for a live call's hang-up to reach the vault.

@@ -1291,6 +1291,44 @@ class CallsControllerTest {
         assertEquals(1, vault.gateway.sent.count { it.startsWith("list") })
     }
 
+    /**
+     * (C3) A ringing call starts the call service (it rings through its notification, from the background too), and
+     * the app plays the ringtone itself only when that notification cannot ring; the microphone waits for the answer.
+     */
+    @Test
+    fun aRingingCallStartsTheServiceAndRingsThroughItsNotification() = ringsThrough(canRing = true)
+
+    @Test
+    fun aRingingCallTheNotificationCannotRingIsRungByTheApp() = ringsThrough(canRing = false)
+
+    private fun ringsThrough(canRing: Boolean) = runTest {
+        var acts = true
+        val c = CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
+            now = { T0.plusMillis(testScheduler.currentTime) },
+            notificationActs = { acts },
+            notificationRings = { canRing },
+        )
+        vault.unlocked.value = true
+        runCurrent()
+        vault.gateway.incoming = true
+        val offer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T63", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
+        assertTrue("the service is started for the ringing call", services > 0)
+        assertEquals("the app rings only when the notification cannot", !canRing, audio.ringtone)
+        assertTrue(c.microphoneAllowed())
+        microphone = false
+        assertFalse(c.microphoneAllowed())
+        assertTrue(c.actsFromNotification())
+        acts = false
+        assertFalse(c.actsFromNotification())
+        c.decline()
+        runCurrent()
+        assertFalse(audio.ringtone)
+    }
+
     /** Review N5: removing the gate on Answer used to fail no test. */
     @Test
     fun noAnswerWithoutTheMicrophone() = runTest {

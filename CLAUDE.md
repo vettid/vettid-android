@@ -236,6 +236,17 @@ The A2 exit test:
   a read (or a history read) that a lock overtook applies nothing (the check and the writes under one monitor with the lock's
   resets, `applyLock`); `call.start`'s `unsupported_type` ends `FAILED`; microphone, audio route, tones,
   `CallService` of types `phoneCall|microphone` (and `camera` while video is on, C4); the end at lock and after 12 h) on `VaultManager.vaultApi()`.
+  **Ringing with the app closed (C3, part 1; no Telecom yet):** a ringing call starts `CallService` too, from the background,
+  as `phoneCall` alone with the ringing notification (`CallService.ringing`: `CallStyle.forIncomingCall` on `calls_v2`,
+  `FLAG_INSISTENT`, a full-screen intent to the launcher activity, which never shows over the lock screen; the public
+  version names nobody); the microphone type is added once answered, and the ongoing call is a new, silent notification.
+  When Android refuses the service (an app's other foreground service is no exemption) the same notification is posted by
+  itself (`ringWithoutService`), as a plain heads-up ("%1$s is calling", copies of the approved texts) when the
+  full-screen intent is not allowed, and cancelled when the call stops ringing. Answer and Decline act on their own call
+  only, as foreground-service intents, and past the app lock (owner decision a, GC #30042;
+  `CallsModule.NOTIFICATION_ACTS_PAST_APP_LOCK`); without the microphone, Answer opens the app. The app plays the
+  ringtone itself only when the notification cannot ring (`CallService.canRing`). `USE_FULL_SCREEN_INTENT` is declared
+  (and in the calls APK check's permissions). Tests: `CallServiceRingTest` (Robolectric).
   `VaultCallSignalling` is where a call's checks are asked for: nothing reaches `CallMachine` that has not passed
   `callIncoming` / `callAccept`, each against the fingerprint the connection's details show. Only `CallApi` makes
   `IncomingCall`, `OutgoingCall`, `AcceptedCall`, `CallKeys` (`@MadeByCallApi`; tests opt in, production code never).

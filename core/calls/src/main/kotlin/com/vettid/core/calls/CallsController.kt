@@ -240,6 +240,13 @@ class CallsController(
     private val testLog: (String) -> Unit = {},
     /** (C4) Whether the camera permission is granted: asked only when video is first used (ANDROID-PLAN 0.1.148). */
     private val cameraGranted: () -> Boolean = { false },
+    /** (C3) [CallServiceHost.actsFromNotification]. */
+    private val notificationActs: () -> Boolean = { true },
+    /**
+     * (C3) Whether a ringing call's notification can ring: notifications allowed and the Calls channel not turned off.
+     * When it can, the notification plays the ringtone; when it cannot, the app rings itself, as before.
+     */
+    private val notificationRings: () -> Boolean = { false },
 ) : CallAccess, CallServiceHost, CallScreenCalls {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
@@ -605,6 +612,10 @@ class CallsController(
 
     override fun decline() = machine.decline()
 
+    override fun microphoneAllowed(): Boolean = microphoneGranted()
+
+    override fun actsFromNotification(): Boolean = notificationActs()
+
     override fun hangUp() = machine.hangUp()
 
     /**
@@ -921,14 +932,13 @@ class CallsController(
     private fun around(s: CallState) {
         publish()
         val live = s as? CallState.Live
-        tones.ringtone(live?.phase == CallPhase.INCOMING)
+        val ringing = live?.phase == CallPhase.INCOMING
+        // (C3) The call service rings a ringing call through its notification, from the background too; the app plays
+        // the ringtone itself only when that notification cannot ring.
+        tones.ringtone(ringing && !notificationRings())
         tones.ringBack(live?.phase == CallPhase.RINGING)
-        if (live != null && live.phase != CallPhase.INCOMING) {
-            audio.start()
-            startService()
-        } else {
-            audio.stop()
-        }
+        if (live != null && !ringing) audio.start() else audio.stop()
+        if (live != null) startService()
         keepAlive(live)
         if (live?.phase == CallPhase.ACTIVE) {
             if (longCall == null) {
