@@ -228,8 +228,10 @@ class CallServiceRingTest {
     fun aRefusedServiceStillRingsAndEndsNothing() {
         host.state.value = ringing()
         CallService.start(refusing)
+        val first = posted(RING_ID)
         CallService.start(refusing) // again for the same call (another of its states): posted once
         val n = posted(RING_ID)
+        assertTrue("not posted again for the same call", n === first)
         assertNotNull("it rings by itself", n)
         assertTrue(n!!.flags and Notification.FLAG_INSISTENT != 0)
         assertEquals(emptyList<String>(), host.did)

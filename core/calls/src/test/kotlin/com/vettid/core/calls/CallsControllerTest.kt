@@ -1324,6 +1324,10 @@ class CallsControllerTest {
         assertEquals(!canRing, audio.ringtone)
         c.ringingNotShown((c.state.value as CallState.Live).callId)
         assertTrue(audio.ringtone)
+        // And it keeps ringing through the call's other changes while it rings.
+        c.setMuted(true)
+        runCurrent()
+        assertTrue(audio.ringtone)
         assertTrue(c.microphoneAllowed())
         microphone = false
         assertFalse(c.microphoneAllowed())
