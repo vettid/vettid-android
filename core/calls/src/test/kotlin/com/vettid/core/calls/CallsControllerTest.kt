@@ -1378,6 +1378,21 @@ class CallsControllerTest {
         assertFalse(audio.ringtone)
     }
 
+    /** (C3) No name on the ringing notification while the app lock's cover is up; the name otherwise. */
+    @Test
+    fun theRingingNameFollowsTheCover() = runTest {
+        val cover = MutableStateFlow(false)
+        val c = CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
+            now = { T0.plusMillis(testScheduler.currentTime) }, cover = cover,
+        )
+        val named = c.displayName("conn-1")
+        assertTrue("the fake names the connection", named != null)
+        assertEquals(named, c.ringingName("conn-1"))
+        cover.value = true
+        assertNull(c.ringingName("conn-1"))
+    }
+
     /** A ringing notification said not posted after its call ended starts nothing: the ring reads the call as it is now. */
     @Test
     fun aRingNotShownAfterTheCallEndedStartsNothing() = runTest {
