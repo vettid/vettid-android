@@ -19,12 +19,12 @@ import androidx.core.content.ContextCompat
 import com.vettid.core.data.account.AccountNames
 import com.vettid.core.notify.Channels
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -301,19 +301,20 @@ class CallService : Service() {
         internal fun ringWithoutService(app: Context, host: CallServiceHost, live: CallState.Live) {
             // A CallStyle needs the service or a full-screen intent: without both, the plain heads-up.
             val fullScreen = fullScreenAllowed(app) && openApp(app) != null
-            val n = ringing(app, host, live, fullScreen)
-            // Not posted (notifications not allowed, refused): the app rings the call itself.
             val allowed = ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED && NotificationManagerCompat.from(app).areNotificationsEnabled()
-            val posted = allowed && runCatching { NotificationManagerCompat.from(app).notify(RING_ID, n) }.isSuccess
-            if (!posted) host.ringingNotShown(live.callId)
             ringWatchJob?.cancel()
-            ringWatchJob = ringWatch.launch {
-                // Posted again when the cover changes (with or without the name) while it rings.
-                host.cover.drop(1).takeWhile { stillRings(host, live) }.collect {
-                    if (allowed && stillRings(host, live)) {
-                        runCatching { NotificationManagerCompat.from(app).notify(RING_ID, ringing(app, host, live, fullScreen)) }
-                    }
+            // One collector posts it first and again whenever the cover changes while it rings (with or without the
+            // name): subscribed before the first post, so no change of the cover falls between the two. Started at once,
+            // in this call.
+            var first = true
+            ringWatchJob = ringWatch.launch(start = CoroutineStart.UNDISPATCHED) {
+                host.cover.takeWhile { stillRings(host, live) }.collect {
+                    val posted = allowed &&
+                        runCatching { NotificationManagerCompat.from(app).notify(RING_ID, ringing(app, host, live, fullScreen)) }.isSuccess
+                    // Not posted (notifications not allowed, refused): the app rings the call itself.
+                    if (first && !posted) host.ringingNotShown(live.callId)
+                    first = false
                 }
             }
             ringStopJob?.cancel()

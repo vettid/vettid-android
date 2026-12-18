@@ -233,6 +233,7 @@ object CallsModule {
         notificationRings = { CallService.canRing(context) },
         // (C3) No caller's name on the ringing notification while the app lock's cover is up.
         cover = appLock.coverFlow(scope),
+        coveredNow = appLock::wouldShowLock,
         appInFront = { com.vettid.app.notify.AppForeground.visible },
     ).also { controller ->
         // (C3) Nothing of an earlier process rings: its ringing notification, if one was left, goes.

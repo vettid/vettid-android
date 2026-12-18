@@ -46,7 +46,9 @@ class CallServiceRingTest {
         override fun declineFromNotification(callId: String) {
             did += "decline $callId"
         }
-        override fun ringingName(connectionId: String): String? = if (cover.value) null else name
+        /** Called as a ringing notification is made: the cover may come up meanwhile. */
+        var whileNaming: () -> Unit = {}
+        override fun ringingName(connectionId: String): String? = (if (cover.value) null else name).also { whileNaming() }
         override fun microphoneAllowed(): Boolean = microphone
         override fun actsFromNotification(): Boolean = acts
         override fun ringingNotShown(callId: String?) {
@@ -377,6 +379,26 @@ class CallServiceRingTest {
         host.state.value = CallState.Idle
         shadowOf(Looper.getMainLooper()).idle()
         assertNull(posted(RING_ID))
+    }
+
+    /**
+     * Posted without the service: a cover that comes up while the first notification is made is not lost: it is posted
+     * again without the name.
+     */
+    @Test
+    fun aCoverDuringTheFirstPostIsNotLost() {
+        host.state.value = ringing()
+        CallService.fullScreenForTest = true
+        var once = true
+        host.whileNaming = {
+            if (once) {
+                once = false
+                host.cover.value = true
+            }
+        }
+        CallService.start(refusing)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("VettID call", personName(posted(RING_ID)!!))
     }
 
     /** Without the notification permission (notifications otherwise on) nothing is posted, and that is said. */

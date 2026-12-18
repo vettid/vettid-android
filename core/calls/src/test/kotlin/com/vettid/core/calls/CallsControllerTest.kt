@@ -1339,6 +1339,10 @@ class CallsControllerTest {
         assertFalse(audio.ringtone)
     }
 
+    /** The controller a test's other thread reaches (theRingtoneIsDecidedOneAtATime). */
+    @Volatile
+    private var c2: CallsController? = null
+
     private fun TestScope.ringingController(front: () -> Boolean, canRing: Boolean): CallsController {
         val c = CallsController(
             vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
@@ -1391,6 +1395,61 @@ class CallsControllerTest {
         assertEquals(named, c.ringingName("conn-1"))
         cover.value = true
         assertNull(c.ringingName("conn-1"))
+    }
+
+    /** (C3) The cover's flow may lag (its timer does not run in deep sleep): the name is decided by the lock's look now. */
+    @Test
+    fun theRingingNameAsksTheLockNow() = runTest {
+        var coveredNow = true
+        val c = CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
+            now = { T0.plusMillis(testScheduler.currentTime) }, cover = MutableStateFlow(false), coveredNow = { coveredNow },
+        )
+        assertNull("the flow still says uncovered, the lock would show", c.ringingName("conn-1"))
+        coveredNow = false
+        assertEquals(c.displayName("conn-1"), c.ringingName("conn-1"))
+    }
+
+    /**
+     * (C3) The app's ringtone is decided one at a time: a decision that read the call as ringing (here: in front) cannot
+     * land after a later one that stopped it. Two threads: the first decision is held between its look and its ring while
+     * the app goes to the background and the second decides; the ring must end off.
+     */
+    @Test
+    fun theRingtoneIsDecidedOneAtATime() = runTest {
+        var front = true
+        val holdFirst = java.util.concurrent.CountDownLatch(1)
+        val armed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val c = CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
+            now = { T0.plusMillis(testScheduler.currentTime) },
+            notificationRings = {
+                if (armed.compareAndSet(true, false)) {
+                    // The first decision has looked (in front); the second runs now, on another thread.
+                    val second = Thread {
+                        front = false
+                        c2?.frontChanged()
+                        holdFirst.countDown()
+                    }
+                    second.start()
+                    // With the lock the second waits for this one; without it, it decides first.
+                    holdFirst.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+                true
+            },
+            appInFront = { front },
+        )
+        c2 = c
+        vault.unlocked.value = true
+        runCurrent()
+        vault.gateway.incoming = true
+        offer()
+        val id = (c.state.value as CallState.Live).callId
+        armed.set(true)
+        c.ringingNotShown(id) // the notification was not posted: the app would ring, in front
+        holdFirst.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        Thread.sleep(50)
+        assertFalse("a ring decided while in front landed after the app went to the background", audio.ringtone)
     }
 
     /** A ringing notification said not posted after its call ended starts nothing: the ring reads the call as it is now. */

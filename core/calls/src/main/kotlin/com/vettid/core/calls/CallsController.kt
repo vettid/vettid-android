@@ -242,8 +242,14 @@ class CallsController(
     private val cameraGranted: () -> Boolean = { false },
     /** (C3) [CallServiceHost.actsFromNotification]. */
     private val notificationActs: () -> Boolean = { true },
-    /** (C3) [CallServiceHost.cover]: the app lock's cover is up (no caller's name on the ringing notification). */
+    /**
+     * (C3) [CallServiceHost.cover]: the app lock's cover is up (no caller's name on the ringing notification), for the
+     * re-posts when it changes. The flow may lag (its timer does not run in deep sleep): each post decides with
+     * [coveredNow] too.
+     */
     override val cover: StateFlow<Boolean> = MutableStateFlow(false),
+    /** (C3) Whether opening the app would show the app lock now (`AppLock.wouldShowLock`), read at every post. */
+    private val coveredNow: () -> Boolean = { false },
     /**
      * (C3) Whether the app is in front. The app plays the ringtone itself (when the notification cannot) only then:
      * the member silenced the Calls channel or turned notifications off, and nothing rings from the background
@@ -626,7 +632,8 @@ class CallsController(
 
     override fun declineFromNotification(callId: String) = machine.decline(callId)
 
-    override fun ringingName(connectionId: String): String? = if (cover.value) null else displayName(connectionId)
+    override fun ringingName(connectionId: String): String? =
+        if (coveredNow() || cover.value) null else displayName(connectionId)
 
     override fun microphoneAllowed(): Boolean = microphoneGranted()
 
