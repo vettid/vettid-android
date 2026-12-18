@@ -578,7 +578,7 @@ internal class CallMachine(
             is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId, m.video, m.cameraRefused)
             // Not answered while the vault is not open: the lock's hang-up behind this (the hook's, or the one the
             // controller posts at every close, a lock an unlock overtook included) declines the call.
-            is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed && m.callId.isFor(s)) answerIncoming(s, m.video)
+            is Msg.Answer -> if (s != null && s.ringsFor(m.callId) && !closed) answerIncoming(s, m.video)
             is Msg.SetVideo -> if (s != null) memberSetsVideo(s, m.on)
             is Msg.AnswerVideo -> if (s != null) memberAnswersVideo(s, m.accept)
             is Msg.Camera -> if (s != null && s.videoOn) {
@@ -599,7 +599,7 @@ internal class CallMachine(
             }
             is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.packets)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
-            is Msg.Decline -> if (s != null && s.phase == CallPhase.INCOMING && m.callId.isFor(s)) {
+            is Msg.Decline -> if (s != null && s.ringsFor(m.callId)) {
                 s.memberEnded = true
                 finish(s, CallEnd.DECLINED_HERE, CallReason.DECLINE)
             }
@@ -894,10 +894,10 @@ internal class CallMachine(
         }
     }
 
-    @Suppress("ReturnCount")
-    /** Whether a member's action for this call id (null: whichever rings) is for [s]. */
-    private fun String?.isFor(s: Session): Boolean = this == null || this == s.callId
+    /** Whether [s] rings and a member's action for [callId] (null: whichever rings) is for it. */
+    private fun Session.ringsFor(callId: String?): Boolean = phase == CallPhase.INCOMING && (callId == null || callId == this.callId)
 
+    @Suppress("ReturnCount")
     private fun answerIncoming(s: Session, withVideo: Boolean = false) {
         val offer = s.offer ?: return
         cancelTimer(s, TimerKind.RING_IN)

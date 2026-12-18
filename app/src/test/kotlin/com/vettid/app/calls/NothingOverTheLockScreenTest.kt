@@ -13,12 +13,21 @@ import org.junit.Test
 class NothingOverTheLockScreenTest {
     private val root = File("..").canonicalFile
 
-    private val forbidden = listOf("showWhenLocked", "turnScreenOn", "setShowWhenLocked", "setTurnScreenOn", "FLAG_SHOW_WHEN_LOCKED", "FLAG_TURN_SCREEN_ON")
+    private val forbidden = listOf(
+        "showWhenLocked",
+        "turnScreenOn",
+        "setShowWhenLocked",
+        "setTurnScreenOn",
+        "FLAG_SHOW_WHEN_LOCKED",
+        "FLAG_TURN_SCREEN_ON",
+    )
+
+    private val skipped = setOf("build", ".gradle", "debugTools", "androidTest", "test")
 
     @Test
     fun noActivityShowsOverTheLockScreen() {
         val files = root.walkTopDown()
-            .onEnter { it.name != "build" && it.name != ".gradle" && it.name != "debugTools" && it.name != "androidTest" && it.name != "test" }
+            .onEnter { it.name !in skipped }
             .filter { it.isFile && (it.extension == "kt" || it.name == "AndroidManifest.xml") }
             .filter { "/src/" in it.path }
             .toList()
