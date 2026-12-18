@@ -231,6 +231,9 @@ object CallsModule {
         // (C3) A ringing call's Answer and Decline act at once unless the app lock covers the app and they may not pass it.
         notificationActs = { NOTIFICATION_ACTS_PAST_APP_LOCK || !appLock.state.value.coversApp() },
         notificationRings = { CallService.canRing(context) },
+        // (C3) No caller's name on the ringing notification while the app lock's cover is up.
+        cover = appLock.coverFlow(scope),
+        appInFront = { com.vettid.app.notify.AppForeground.visible },
     ).also { controller ->
         // (C3) Nothing of an earlier process rings: its ringing notification, if one was left, goes.
         CallService.clearLeftover(context)
@@ -239,6 +242,8 @@ object CallsModule {
         manager.onBeforeLock { controller.endCallBeforeLock() }
         // (C4) A change of the default network restarts a live call's ICE (the machine ignores it with no call).
         DefaultNetworkWatch.register(context) { controller.networkChanged() }
+        // (C3) The app's own ringtone (when the notification cannot ring) plays only with the app in front.
+        scope.launch { com.vettid.app.notify.AppForeground.visibleFlow.collect { controller.frontChanged() } }
         // (C4, GC #21334) The camera stops when the app goes to the background (no activity of the app started: not a
         // dialog or the app switcher), and comes back with it; (GC #21845) and while the lock or the daily check
         // covers the call screen.

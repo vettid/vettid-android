@@ -1339,6 +1339,72 @@ class CallsControllerTest {
         assertFalse(audio.ringtone)
     }
 
+    private fun TestScope.ringingController(front: () -> Boolean, canRing: Boolean): CallsController {
+        val c = CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, MediaConfig(),
+            now = { T0.plusMillis(testScheduler.currentTime) },
+            notificationRings = { canRing },
+            appInFront = front,
+        )
+        vault.unlocked.value = true
+        runCurrent()
+        vault.gateway.incoming = true
+        return c
+    }
+
+    private suspend fun TestScope.offer(id: String = "01JB2Z6V9K3M4N5P6Q7R8S9T63") {
+        val offer = Inner(id = id, type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Offer(VaultMessage(offer)))
+        runCurrent()
+    }
+
+    /**
+     * (C3, owner decision a, #30147) The app's own ringtone, when the notification cannot ring, plays
+     * only with the app in front: none from the background; it starts when the app comes to the front, and stops when it
+     * goes.
+     */
+    @Test
+    fun theAppRingsItselfOnlyInFront() = runTest {
+        var front = false
+        val c = ringingController({ front }, canRing = false)
+        offer()
+        assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
+        assertFalse("no ringtone of the app's own from the background", audio.ringtone)
+        front = true
+        c.frontChanged()
+        assertTrue(audio.ringtone)
+        front = false
+        c.frontChanged()
+        assertFalse(audio.ringtone)
+    }
+
+    /** A ringing notification said not posted after its call ended starts nothing: the ring reads the call as it is now. */
+    @Test
+    fun aRingNotShownAfterTheCallEndedStartsNothing() = runTest {
+        val c = ringingController({ true }, canRing = true)
+        offer()
+        val id = (c.state.value as CallState.Live).callId
+        c.decline()
+        runCurrent()
+        c.ringingNotShown(id)
+        assertFalse(audio.ringtone)
+    }
+
+    /** Answer and Decline from a notification act on their own call only. */
+    @Test
+    fun notificationActionsActOnTheirOwnCall() = runTest {
+        val c = ringingController({ true }, canRing = true)
+        offer()
+        val id = checkNotNull((c.state.value as CallState.Live).callId)
+        c.declineFromNotification("another-call")
+        c.answerFromNotification("another-call")
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
+        c.answerFromNotification(id)
+        runCurrent()
+        assertTrue((c.state.value as CallState.Live).phase != CallPhase.INCOMING)
+    }
+
     /** Review N5: removing the gate on Answer used to fail no test. */
     @Test
     fun noAnswerWithoutTheMicrophone() = runTest {

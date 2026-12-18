@@ -23,7 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 
 /** What the call service shows and can do; the calls controller is it. */
@@ -38,11 +41,23 @@ interface CallServiceHost {
 
     fun hangUp()
 
-    /** (C3) Answers the ringing call from its notification: voice only (the notification has no room for video). */
-    fun answer(withVideo: Boolean)
+    /**
+     * (C3) Answers the ringing call [callId] from its notification: voice only (the notification has no room for video);
+     * another call that rings by then is not answered.
+     */
+    fun answerFromNotification(callId: String)
 
-    /** (C3) Declines the ringing call from its notification. */
-    fun decline()
+    /** (C3) Declines the ringing call [callId] from its notification; another call is not declined. */
+    fun declineFromNotification(callId: String)
+
+    /**
+     * (C3) The name for the ringing notification: [displayName], but none while the app lock's [cover] is up (no names
+     * whenever opening VettID would show the app lock).
+     */
+    fun ringingName(connectionId: String): String?
+
+    /** (C3) The app lock's cover is up: the ringing notification is posted again, without the name, when it changes. */
+    val cover: StateFlow<Boolean>
 
     /**
      * (C3) Whether the microphone permission is granted. Without it, the notification's Answer opens the app, whose call
@@ -117,7 +132,8 @@ class CallService : Service() {
         }
         scope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.cancel() }
         scope.launch {
-            current.state.collect { s ->
+            // The cover too: the ringing notification is posted again with or without the name.
+            combine(current.state, current.cover) { s, _ -> s }.collect { s ->
                 val shown = s is CallState.Live && foreground(current, s)
                 if (!shown) stop()
             }
@@ -137,10 +153,10 @@ class CallService : Service() {
         when (intent?.action) {
             ACTION_HANG_UP -> host?.hangUp()
             ACTION_ANSWER -> if (forThisCall) {
-                host?.answer(withVideo = false)
+                host?.answerFromNotification(checkNotNull(live?.callId))
                 return true
             }
-            ACTION_DECLINE -> if (forThisCall) host?.decline()
+            ACTION_DECLINE -> if (forThisCall) host?.declineFromNotification(checkNotNull(live?.callId))
         }
         return false
     }
@@ -267,6 +283,13 @@ class CallService : Service() {
         @Volatile
         private var ringWatchJob: kotlinx.coroutines.Job? = null
 
+        @Volatile
+        private var ringStopJob: kotlinx.coroutines.Job? = null
+
+        /** Whether [live], rung without the service, still rings. */
+        private fun stillRings(host: CallServiceHost, live: CallState.Live): Boolean =
+            (host.state.value as? CallState.Live)?.let { it.phase == CallPhase.INCOMING && it.callId == live.callId } ?: false
+
         /** The call last rung without the service: posted once, not again for each of its states. */
         @Volatile
         internal var ringedCall: String? = null
@@ -277,7 +300,8 @@ class CallService : Service() {
          */
         internal fun ringWithoutService(app: Context, host: CallServiceHost, live: CallState.Live) {
             // A CallStyle needs the service or a full-screen intent: without both, the plain heads-up.
-            val n = ringing(app, host, live, fullScreen = fullScreenAllowed(app) && openApp(app) != null)
+            val fullScreen = fullScreenAllowed(app) && openApp(app) != null
+            val n = ringing(app, host, live, fullScreen)
             // Not posted (notifications not allowed, refused): the app rings the call itself.
             val allowed = ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED && NotificationManagerCompat.from(app).areNotificationsEnabled()
@@ -285,7 +309,17 @@ class CallService : Service() {
             if (!posted) host.ringingNotShown(live.callId)
             ringWatchJob?.cancel()
             ringWatchJob = ringWatch.launch {
-                host.state.first { s -> (s as? CallState.Live)?.let { it.phase != CallPhase.INCOMING || it.callId != live.callId } ?: true }
+                // Posted again when the cover changes (with or without the name) while it rings.
+                host.cover.drop(1).takeWhile { stillRings(host, live) }.collect {
+                    if (allowed && stillRings(host, live)) {
+                        runCatching { NotificationManagerCompat.from(app).notify(RING_ID, ringing(app, host, live, fullScreen)) }
+                    }
+                }
+            }
+            ringStopJob?.cancel()
+            ringStopJob = ringWatch.launch {
+                host.state.first { !stillRings(host, live) }
+                ringWatchJob?.cancel()
                 // The service, if it starts (the member answered), cancels it as well.
                 cancelRinging(app)
             }
@@ -300,9 +334,14 @@ class CallService : Service() {
         fun clearLeftover(context: Context) = cancelRinging(context.applicationContext)
 
         /** Whether Android lets this app open a full-screen intent (since Android 14 the member may have to allow it). */
-        private fun fullScreenAllowed(context: Context): Boolean =
+        private fun fullScreenAllowed(context: Context): Boolean = fullScreenForTest ?: (
             Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
                 context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+            )
+
+        /** Tests: what Android answers for the full-screen intent (Robolectric cannot say no). Null: ask Android. */
+        @Volatile
+        internal var fullScreenForTest: Boolean? = null
 
         /**
          * (C3) The ringing call's notification: the connection's name (none when the member's notifications show no names),
@@ -313,7 +352,7 @@ class CallService : Service() {
         @Suppress("LongMethod")
         internal fun ringing(context: Context, host: CallServiceHost, live: CallState.Live, fullScreen: Boolean): Notification {
             Channels.ensure(context)
-            val named = AccountNames.isolateOrNull(host.displayName(live.connectionId))
+            val named = AccountNames.isolateOrNull(host.ringingName(live.connectionId))
             val name = named ?: context.getString(R.string.core_calls_notification_unnamed)
             val open = openApp(context)
             val acts = host.actsFromNotification()

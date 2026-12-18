@@ -39,12 +39,14 @@ class CallServiceRingTest {
         override fun hangUp() {
             did += "hangUp"
         }
-        override fun answer(withVideo: Boolean) {
-            did += "answer video=$withVideo"
+        override val cover = MutableStateFlow(false)
+        override fun answerFromNotification(callId: String) {
+            did += "answer $callId"
         }
-        override fun decline() {
-            did += "decline"
+        override fun declineFromNotification(callId: String) {
+            did += "decline $callId"
         }
+        override fun ringingName(connectionId: String): String? = if (cover.value) null else name
         override fun microphoneAllowed(): Boolean = microphone
         override fun actsFromNotification(): Boolean = acts
         override fun ringingNotShown(callId: String?) {
@@ -80,6 +82,7 @@ class CallServiceRingTest {
     fun tearDown() {
         CallService.host = null
         CallService.ringedCall = null
+        CallService.fullScreenForTest = null
     }
 
     /** A context whose foreground service starts Android refuses (a start from the background). */
@@ -147,9 +150,9 @@ class CallServiceRingTest {
         assertEquals(CALL, decline.getStringExtra("com.vettid.core.calls.CALL_ID"))
 
         start(answer)
-        assertEquals(listOf("answer video=false"), host.did)
+        assertEquals(listOf("answer $CALL"), host.did)
         start(decline)
-        assertEquals(listOf("answer video=false", "decline"), host.did)
+        assertEquals(listOf("answer $CALL", "decline $CALL"), host.did)
     }
 
     /** An Answer or Decline left from another call, or once the call no longer rings, does nothing. */
@@ -274,7 +277,7 @@ class CallServiceRingTest {
         val n = shown(start())!!
         val answer = intentOf(n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!)
         val s = start(answer)
-        assertEquals(listOf("answer video=false"), host.did)
+        assertEquals(listOf("answer $CALL"), host.did)
         assertEquals(ONGOING_ID, shadowOf(s).lastForegroundNotificationId)
         assertNull("the ringing notification is gone", posted(RING_ID))
     }
@@ -337,6 +340,98 @@ class CallServiceRingTest {
         val channel = manager.getNotificationChannel(Channels.CALLS)
         channel.importance = NotificationManager.IMPORTANCE_LOW
         manager.createNotificationChannel(channel)
+        assertFalse(CallService.canRing(context))
+    }
+
+    private fun personName(n: Notification): String? =
+        n.extras.getParcelable(Notification.EXTRA_CALL_PERSON, android.app.Person::class.java)?.name?.toString()
+            ?.filter { it.isLetter() || it == ' ' }
+
+    /**
+     * While the app lock's cover is up the ringing notification names nobody ("VettID call"), and it is posted again
+     * with or without the name when the cover changes: by the service, and when posted without it.
+     */
+    @Test
+    fun noNameUnderTheAppLocksCover() {
+        host.state.value = ringing()
+        host.cover.value = true
+        val s = start()
+        assertEquals("VettID call", personName(shown(s)!!))
+        host.cover.value = false
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Alice Example", personName(shown(s)!!))
+        host.cover.value = true
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("VettID call", personName(shown(s)!!))
+    }
+
+    @Test
+    fun noNameUnderTheCoverWithoutTheService() {
+        host.state.value = ringing()
+        CallService.fullScreenForTest = true
+        CallService.start(refusing)
+        assertEquals("Alice Example", personName(posted(RING_ID)!!))
+        host.cover.value = true
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("VettID call", personName(posted(RING_ID)!!))
+        host.state.value = CallState.Idle
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(posted(RING_ID))
+    }
+
+    /** Without the notification permission (notifications otherwise on) nothing is posted, and that is said. */
+    @Test
+    fun withoutThePermissionARingIsNotPosted() {
+        host.state.value = ringing()
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        CallService.start(refusing)
+        assertNull(posted(RING_ID))
+        assertEquals(listOf("notShown $CALL"), host.did)
+    }
+
+    /** Posted without the service: the CallStyle with its full-screen intent when Android allows that, else the plain heads-up. */
+    @Test
+    fun withoutTheServiceTheFullScreenFollowsAndroid() {
+        host.state.value = ringing()
+        CallService.fullScreenForTest = true
+        CallService.start(refusing)
+        val full = posted(RING_ID)!!
+        assertEquals("android.app.Notification\$CallStyle", full.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertNotNull(full.fullScreenIntent)
+        host.state.value = CallState.Idle
+        shadowOf(Looper.getMainLooper()).idle()
+        CallService.ringedCall = null
+        host.state.value = ringing(callId = "01JCALL1111111111111111111")
+        CallService.fullScreenForTest = false
+        CallService.start(refusing)
+        val plain = posted(RING_ID)!!
+        assertNull(plain.extras.getString(Notification.EXTRA_TEMPLATE))
+        assertNull(plain.fullScreenIntent)
+        assertEquals(listOf("Decline", "Answer"), plain.actions.map { it.title.toString() })
+    }
+
+    /** Answer and Decline are immutable PendingIntents, and the ring runs the service as phoneCall alone. */
+    @Test
+    fun theActionsAreImmutableAndTheRingIsAPhoneCallAlone() {
+        host.state.value = ringing()
+        val s = start()
+        val n = shown(s)!!
+        for (key in listOf(Notification.EXTRA_ANSWER_INTENT, Notification.EXTRA_DECLINE_INTENT)) {
+            val pi = n.extras.getParcelable(key, PendingIntent::class.java)!!
+            assertTrue("$key immutable", shadowOf(pi).flags and PendingIntent.FLAG_IMMUTABLE != 0)
+        }
+        val type = org.robolectric.shadows.ShadowService::class.java.getDeclaredField("foregroundServiceType")
+            .apply { isAccessible = true }.getInt(shadowOf(s))
+        assertEquals(android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL, type)
+    }
+
+    /** A Calls channel with no sound cannot ring. */
+    @Test
+    fun aChannelWithoutSoundCannotRing() {
+        // As the member left it: the channel there before the app looks, high, with no sound.
+        manager.createNotificationChannel(
+            android.app.NotificationChannel(Channels.CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) },
+        )
         assertFalse(CallService.canRing(context))
     }
 

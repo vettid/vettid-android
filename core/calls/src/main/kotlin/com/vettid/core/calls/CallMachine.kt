@@ -160,7 +160,8 @@ internal class CallMachine(
 
     private sealed interface Msg {
         data class Call(val connectionId: String, val video: Boolean = false, val cameraRefused: Boolean = false) : Msg
-        data class Answer(val video: Boolean = false) : Msg
+        /** [callId]: the call the member answered (null: whichever rings); another call it does not answer. */
+        data class Answer(val video: Boolean = false, val callId: String? = null) : Msg
 
         /** (C4) How many video streams the stack receives now. */
         class VideoStreams(val seq: Int, val packets: Map<Long, Long>) : Msg
@@ -179,7 +180,8 @@ internal class CallMachine(
 
         /** (C4) The other camera. */
         data object SwitchCamera : Msg
-        data object Decline : Msg
+        /** [callId]: the call the member declined (null: whichever rings); another call it does not decline. */
+        data class Decline(val callId: String? = null) : Msg
         data object StopRinging : Msg
         data class HangUp(val reason: CallEnd) : Msg
         data class Mute(val muted: Boolean) : Msg
@@ -506,7 +508,7 @@ internal class CallMachine(
     fun callWithoutCamera(connectionId: String) = post(Msg.Call(connectionId, video = false, cameraRefused = true))
 
     /** Answers the ringing call. */
-    fun answer(withVideo: Boolean = false) = post(Msg.Answer(withVideo))
+    fun answer(withVideo: Boolean = false, callId: String? = null) = post(Msg.Answer(withVideo, callId))
 
     /** (C4) The member adds video to the call ([on]) or drops it. Dropping takes effect here at once (GC #21315). */
     fun setVideo(on: Boolean) = post(Msg.SetVideo(on))
@@ -532,7 +534,7 @@ internal class CallMachine(
     val notices: SharedFlow<CallLine> = noticesFlow.asSharedFlow()
 
     /** Declines the ringing call. */
-    fun decline() = post(Msg.Decline)
+    fun decline(callId: String? = null) = post(Msg.Decline(callId))
 
     /**
      * Stops the ringing call on this phone only, as its ring timer does: nothing is sent, so the member's other devices
@@ -576,7 +578,7 @@ internal class CallMachine(
             is Msg.Call -> if (s == null && !closed) startOutgoing(m.connectionId, m.video, m.cameraRefused)
             // Not answered while the vault is not open: the lock's hang-up behind this (the hook's, or the one the
             // controller posts at every close, a lock an unlock overtook included) declines the call.
-            is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed) answerIncoming(s, m.video)
+            is Msg.Answer -> if (s != null && s.phase == CallPhase.INCOMING && !closed && m.callId.isFor(s)) answerIncoming(s, m.video)
             is Msg.SetVideo -> if (s != null) memberSetsVideo(s, m.on)
             is Msg.AnswerVideo -> if (s != null) memberAnswersVideo(s, m.accept)
             is Msg.Camera -> if (s != null && s.videoOn) {
@@ -597,7 +599,7 @@ internal class CallMachine(
             }
             is Msg.VideoStreams -> if (s != null && s.seq == m.seq) onVideoStreams(s, m.packets)
             Msg.StopRinging -> if (s != null && s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
-            Msg.Decline -> if (s != null && s.phase == CallPhase.INCOMING) {
+            is Msg.Decline -> if (s != null && s.phase == CallPhase.INCOMING && m.callId.isFor(s)) {
                 s.memberEnded = true
                 finish(s, CallEnd.DECLINED_HERE, CallReason.DECLINE)
             }
@@ -893,6 +895,9 @@ internal class CallMachine(
     }
 
     @Suppress("ReturnCount")
+    /** Whether a member's action for this call id (null: whichever rings) is for [s]. */
+    private fun String?.isFor(s: Session): Boolean = this == null || this == s.callId
+
     private fun answerIncoming(s: Session, withVideo: Boolean = false) {
         val offer = s.offer ?: return
         cancelTimer(s, TimerKind.RING_IN)

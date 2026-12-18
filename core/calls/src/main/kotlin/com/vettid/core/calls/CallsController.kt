@@ -242,6 +242,14 @@ class CallsController(
     private val cameraGranted: () -> Boolean = { false },
     /** (C3) [CallServiceHost.actsFromNotification]. */
     private val notificationActs: () -> Boolean = { true },
+    /** (C3) [CallServiceHost.cover]: the app lock's cover is up (no caller's name on the ringing notification). */
+    override val cover: StateFlow<Boolean> = MutableStateFlow(false),
+    /**
+     * (C3) Whether the app is in front. The app plays the ringtone itself (when the notification cannot) only then:
+     * the member silenced the Calls channel or turned notifications off, and nothing rings from the background
+     * (owner decision a, Ground Control #30147).
+     */
+    private val appInFront: () -> Boolean = { true },
     /**
      * (C3) Whether a ringing call's notification can ring: notifications allowed and the Calls channel not turned off.
      * When it can, the notification plays the ringtone; when it cannot, the app rings itself, as before.
@@ -548,7 +556,7 @@ class CallsController(
                 microphoneFlow.tryEmit(MicrophoneRequest(null, video = withVideo && engines.video, callId = liveCallId()))
             withVideo && !engines.video -> machine.answer(withVideo = false)
             withVideo && !cameraGranted() -> cameraFlow.tryEmit(CameraRequest(CameraUse.ANSWER, callId = liveCallId()))
-            else -> machine.answer(withVideo)
+            else -> machine.answer(withVideo, liveCallId())
         }
     }
 
@@ -610,7 +618,15 @@ class CallsController(
     private fun liveCallId(): String? = (machine.state.value as? CallState.Live)?.callId
 
 
-    override fun decline() = machine.decline()
+    override fun decline() = machine.decline(liveCallId())
+
+    override fun answerFromNotification(callId: String) {
+        if (microphoneGranted()) machine.answer(withVideo = false, callId = callId)
+    }
+
+    override fun declineFromNotification(callId: String) = machine.decline(callId)
+
+    override fun ringingName(connectionId: String): String? = if (cover.value) null else displayName(connectionId)
 
     override fun microphoneAllowed(): Boolean = microphoneGranted()
 
@@ -621,10 +637,25 @@ class CallsController(
     private var appRings: String? = null
 
     override fun ringingNotShown(callId: String?) {
-        val live = machine.state.value as? CallState.Live ?: return
-        if (live.phase != CallPhase.INCOMING || live.callId != callId) return
         appRings = callId
-        tones.ringtone(true)
+        applyRingtone()
+    }
+
+    /** (C3) The app came to the front or went: the app's own ringtone follows it. */
+    fun frontChanged() = applyRingtone()
+
+    private val ringLock = Any()
+
+    /**
+     * (C3) Plays the app's own ringtone, or stops it, from the call as it is now (never a state read earlier): ringing,
+     * the app in front, and its notification unable to ring (or not posted for this call). One at a time, so a ring
+     * cannot start after the call that asked for it has ended.
+     */
+    private fun applyRingtone() = synchronized(ringLock) {
+        val live = machine.state.value as? CallState.Live
+        val ringing = live?.phase == CallPhase.INCOMING
+        if (!ringing) appRings = null
+        tones.ringtone(ringing && appInFront() && (!notificationRings() || appRings == live?.callId))
     }
 
     override fun hangUp() = machine.hangUp()
@@ -945,9 +976,8 @@ class CallsController(
         val live = s as? CallState.Live
         val ringing = live?.phase == CallPhase.INCOMING
         // (C3) The call service rings a ringing call through its notification, from the background too; the app plays
-        // the ringtone itself only when that notification cannot ring.
-        if (!ringing) appRings = null
-        tones.ringtone(ringing && (!notificationRings() || appRings == live?.callId))
+        // the ringtone itself only when that notification cannot ring, and only in front.
+        applyRingtone()
         tones.ringBack(live?.phase == CallPhase.RINGING)
         if (live != null && !ringing) audio.start() else audio.stop()
         if (live != null) startService()
