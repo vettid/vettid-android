@@ -144,15 +144,17 @@ class CallService : Service() {
     }
 
     /**
-     * Shows the service. (C3) While the call rings, with `phoneCall` alone and the ringing notification. Otherwise with both types; if Android refuses the microphone type (the permission was taken away,
-     * or the app is not in front), with `phoneCall` alone, which keeps the call's process alive. False if neither
-     * was taken. (C4) While the call has video, the camera type too, first; refused (the camera permission taken away,
-     * the app not in front), the call goes on without it.
+     * Shows the service. (C3) While the call rings, with `phoneCall` alone and the ringing notification. Otherwise with
+     * both types; if Android refuses the microphone type (the permission was taken away, or the app is not in front),
+     * with `phoneCall` alone, which keeps the call's process alive. False if neither was taken. (C4) While the call has
+     * video, the camera type too, first; refused (the camera permission taken away, the app not in front), the call
+     * goes on without it.
      */
     private fun foreground(host: CallServiceHost?, live: CallState.Live?): Boolean {
         // A call answered from the notification is shown answered while its state still says it rings.
         val answered = live?.callId != null && live.callId == answeredCall
-        if (host != null && live != null && live.phase == CallPhase.INCOMING && !answered) {
+        val rings = live?.phase == CallPhase.INCOMING && !answered
+        if (host != null && live != null && rings) {
             val n = ringing(this, host, live, fullScreen = true)
             return runCatching {
                 ServiceCompat.startForeground(this, RING_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
@@ -230,10 +232,10 @@ class CallService : Service() {
             val nm = NotificationManagerCompat.from(context)
             if (!nm.areNotificationsEnabled()) return false
             Channels.ensure(context)
-            val channel = nm.getNotificationChannel(Channels.CALLS) ?: return false
+            val channel = nm.getNotificationChannel(Channels.CALLS)
             // A channel the member made silent (or without a sound) would ring nothing: the app rings then, as it did
             // before calls rang through the notification (chosen; not in the spec).
-            return channel.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT && channel.sound != null
+            return channel != null && channel.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT && channel.sound != null
         }
 
         /** The calls controller of this process; the service has nothing to show without it. */

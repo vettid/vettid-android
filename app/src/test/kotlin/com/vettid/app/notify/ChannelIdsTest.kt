@@ -91,7 +91,8 @@ class ChannelIdsTest {
         val service = posting.single().second
         val builders = Regex("""Builder\(\s*[^,()]+,\s*Channels\.CALLS\s*\)""").findAll(service).count()
         assertTrue(builders > 0)
-        assertEquals("every Calls notification but the ringing one is silent", builders - 1, Regex("""\.setSilent\(true\)""").findAll(service).count())
+        val silent = Regex("""\.setSilent\(true\)""").findAll(service).count()
+        assertEquals("every Calls notification but the ringing one is silent", builders - 1, silent)
         assertEquals("one ringing notification", 1, Regex("""CallStyle\.forIncomingCall\(""").findAll(service).count())
         assertTrue("the ringing loops", service.contains("Notification.FLAG_INSISTENT"))
     }

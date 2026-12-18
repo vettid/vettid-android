@@ -87,7 +87,7 @@ class CallServiceRingTest {
             override fun getApplicationContext(): Context = this
 
             override fun startForegroundService(service: Intent?) =
-                throw IllegalStateException("startForegroundService() not allowed due to mAllowStartForeground false")
+                error("startForegroundService() not allowed due to mAllowStartForeground false")
         }
 
     private fun start(intent: Intent? = null): CallService {
@@ -118,7 +118,8 @@ class CallServiceRingTest {
         assertEquals(Notification.CATEGORY_CALL, n.category)
         assertNotNull("full screen when Android allows it", n.fullScreenIntent)
         assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility)
-        assertEquals("the lock screen names nobody", "VettID call", n.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        val publicTitle = n.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        assertEquals("the lock screen names nobody", "VettID call", publicTitle)
         assertNull(n.publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
         val person = n.extras.getParcelable(Notification.EXTRA_CALL_PERSON, android.app.Person::class.java)
         assertEquals("Alice Example", person?.name?.toString()?.filter { it.isLetter() || it == ' ' })
@@ -247,12 +248,14 @@ class CallServiceRingTest {
         val n = CallService.ringing(context, host, ringing(), fullScreen = false)
         assertNull(n.extras.getString(Notification.EXTRA_TEMPLATE))
         assertNull(n.fullScreenIntent)
-        assertEquals("Alice Example is calling", n.extras.getCharSequence(Notification.EXTRA_TITLE).toString().filter { it.isLetterOrDigit() || it == ' ' })
+        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        assertEquals("Alice Example is calling", title.filter { it.isLetterOrDigit() || it == ' ' })
         assertEquals(listOf("Decline", "Answer"), n.actions.map { it.title.toString() })
         assertTrue(n.flags and Notification.FLAG_INSISTENT != 0)
         assertEquals(Notification.CATEGORY_CALL, n.category)
         host.name = null
-        assertEquals("VettID call", CallService.ringing(context, host, ringing(), fullScreen = false).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        val unnamed = CallService.ringing(context, host, ringing(), fullScreen = false)
+        assertEquals("VettID call", unnamed.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
     }
 
     /** The plain heads-up's texts are copies of :feature:calls' owner-approved ones. */
@@ -317,7 +320,9 @@ class CallServiceRingTest {
         shadowOf(Looper.getMainLooper()).idle()
         val n = posted(RING_ID)
         assertNotNull(n)
-        val answer = intentOf(n!!.actions?.lastOrNull()?.actionIntent ?: n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!)
+        val answerIntent = n!!.actions?.lastOrNull()?.actionIntent
+            ?: n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!
+        val answer = intentOf(answerIntent)
         assertEquals("01JCALL1111111111111111111", answer.getStringExtra("com.vettid.core.calls.CALL_ID"))
         host.state.value = CallState.Idle
         shadowOf(Looper.getMainLooper()).idle()
