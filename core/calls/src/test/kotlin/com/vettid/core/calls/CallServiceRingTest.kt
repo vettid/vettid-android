@@ -47,6 +47,9 @@ class CallServiceRingTest {
         }
         override fun microphoneAllowed(): Boolean = microphone
         override fun actsFromNotification(): Boolean = acts
+        override fun ringingNotShown(callId: String?) {
+            did += "notShown $callId"
+        }
     }
 
     private val context: Context get() = RuntimeEnvironment.getApplication()
@@ -75,7 +78,17 @@ class CallServiceRingTest {
     @After
     fun tearDown() {
         CallService.host = null
+        CallService.ringedCall = null
     }
+
+    /** A context whose foreground service starts Android refuses (a start from the background). */
+    private val refusing: Context
+        get() = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+
+            override fun startForegroundService(service: Intent?) =
+                throw IllegalStateException("startForegroundService() not allowed due to mAllowStartForeground false")
+        }
 
     private fun start(intent: Intent? = null): CallService {
         service = Robolectric.buildService(CallService::class.java, intent).create()
@@ -214,13 +227,8 @@ class CallServiceRingTest {
     @Test
     fun aRefusedServiceStillRingsAndEndsNothing() {
         host.state.value = ringing()
-        val refusing = object : android.content.ContextWrapper(context) {
-            override fun getApplicationContext(): Context = this
-
-            override fun startForegroundService(service: Intent?) =
-                throw IllegalStateException("startForegroundService() not allowed due to mAllowStartForeground false")
-        }
         CallService.start(refusing)
+        CallService.start(refusing) // again for the same call (another of its states): posted once
         val n = posted(RING_ID)
         assertNotNull("it rings by itself", n)
         assertTrue(n!!.flags and Notification.FLAG_INSISTENT != 0)
@@ -251,6 +259,77 @@ class CallServiceRingTest {
         assertEquals("%1\$s is calling", context.getString(R.string.core_calls_notification_incoming))
         assertEquals("Answer", context.getString(R.string.core_calls_notification_answer))
         assertEquals("Decline", context.getString(R.string.core_calls_notification_decline))
+    }
+
+    /** Answered from the notification: the ongoing call is shown at once, with the microphone, though the state still rings. */
+    @Test
+    fun anAnswerFromTheNotificationShowsTheCallAtOnce() {
+        host.state.value = ringing()
+        val n = shown(start())!!
+        val answer = intentOf(n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!)
+        val s = start(answer)
+        assertEquals(listOf("answer video=false"), host.did)
+        assertEquals(ONGOING_ID, shadowOf(s).lastForegroundNotificationId)
+        assertNull("the ringing notification is gone", posted(RING_ID))
+    }
+
+    /** A ringing notification that could not be posted is said, so the app rings the call itself. */
+    @Test
+    fun aRingNotPostedIsSaid() {
+        host.state.value = ringing()
+        shadowOf(manager).setNotificationsEnabled(false)
+        CallService.start(refusing)
+        assertEquals(listOf("notShown $CALL"), host.did)
+    }
+
+    /** Each call's actions are its own PendingIntents: a new call's post does not rewrite an earlier call's. */
+    @Test
+    fun eachCallHasItsOwnActions() {
+        val a = CallService.ringing(context, host, ringing(), fullScreen = true)
+        val b = CallService.ringing(context, host, ringing(callId = "01JCALL1111111111111111111"), fullScreen = true)
+        val answerA = a.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!
+        val answerB = b.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!
+        assertEquals(CALL, intentOf(answerA).getStringExtra("com.vettid.core.calls.CALL_ID"))
+        assertEquals("01JCALL1111111111111111111", intentOf(answerB).getStringExtra("com.vettid.core.calls.CALL_ID"))
+    }
+
+    /** A ringing notification never outlives the longest ring (a dead process left it, nothing took it away). */
+    @Test
+    fun theRingingNotificationTimesOut() {
+        val n = CallService.ringing(context, host, ringing(), fullScreen = true)
+        assertTrue(n.timeoutAfter in 93_000L..120_000L)
+        assertTrue(CallService.ringing(context, host, ringing(), fullScreen = false).timeoutAfter in 93_000L..120_000L)
+        CallService.start(refusing.also { host.state.value = ringing() })
+        assertNotNull(posted(RING_ID))
+        CallService.clearLeftover(context)
+        assertNull("a new process clears what an old one left", posted(RING_ID))
+    }
+
+    /** A second call rung without the service replaces the first's notification and its watch. */
+    @Test
+    fun aSecondCallReplacesTheFirst() {
+        host.state.value = ringing()
+        CallService.start(refusing)
+        host.state.value = ringing(callId = "01JCALL1111111111111111111")
+        CallService.start(refusing)
+        shadowOf(Looper.getMainLooper()).idle()
+        val n = posted(RING_ID)
+        assertNotNull(n)
+        val answer = intentOf(n!!.actions?.lastOrNull()?.actionIntent ?: n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)!!)
+        assertEquals("01JCALL1111111111111111111", answer.getStringExtra("com.vettid.core.calls.CALL_ID"))
+        host.state.value = CallState.Idle
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(posted(RING_ID))
+    }
+
+    /** A Calls channel made silent (or with no sound) cannot ring: the app rings then. */
+    @Test
+    fun aSilentChannelCannotRing() {
+        assertTrue(CallService.canRing(context))
+        val channel = manager.getNotificationChannel(Channels.CALLS)
+        channel.importance = NotificationManager.IMPORTANCE_LOW
+        manager.createNotificationChannel(channel)
+        assertFalse(CallService.canRing(context))
     }
 
     @Test

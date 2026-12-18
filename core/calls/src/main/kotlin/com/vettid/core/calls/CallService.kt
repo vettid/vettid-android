@@ -54,6 +54,12 @@ interface CallServiceHost {
      * (owner decision a, Ground Control #30042).
      */
     fun actsFromNotification(): Boolean
+
+    /**
+     * (C3) The ringing notification of [callId] could not be posted (refused by Android, notifications off): the app
+     * rings the call itself.
+     */
+    fun ringingNotShown(callId: String?)
 }
 
 /**
@@ -81,11 +87,14 @@ class CallService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** The call this service answered from its notification (its state may still say it rings for a moment). */
+    private var answeredCall: String? = null
+
     @Suppress("ReturnCount")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val current = host
-        act(current, intent)
         val live = current?.state?.value as? CallState.Live
+        if (act(current, intent)) answeredCall = live?.callId
         if (current == null || live == null) {
             // Started with nothing to show (the process was restarted, or the call ended meanwhile): go away at once.
             foreground(null, null)
@@ -114,16 +123,24 @@ class CallService : Service() {
         return START_NOT_STICKY
     }
 
-    /** What the notification's actions ask: Hang up any live call; Answer and Decline only the call they were for. */
-    private fun act(host: CallServiceHost?, intent: Intent?) {
+    /**
+     * What the notification's actions ask: Hang up any live call; Answer and Decline only the call they were for. True
+     * when it answered: the service then shows the call as answered at once, with the microphone, while the tap that
+     * started it still lets Android give the microphone to a service started from the background.
+     */
+    private fun act(host: CallServiceHost?, intent: Intent?): Boolean {
         val live = host?.state?.value as? CallState.Live
         val forThisCall = live != null && live.phase == CallPhase.INCOMING && live.callId != null &&
             live.callId == intent?.getStringExtra(EXTRA_CALL_ID)
         when (intent?.action) {
             ACTION_HANG_UP -> host?.hangUp()
-            ACTION_ANSWER -> if (forThisCall) host?.answer(withVideo = false)
+            ACTION_ANSWER -> if (forThisCall) {
+                host?.answer(withVideo = false)
+                return true
+            }
             ACTION_DECLINE -> if (forThisCall) host?.decline()
         }
+        return false
     }
 
     /**
@@ -133,7 +150,9 @@ class CallService : Service() {
      * the app not in front), the call goes on without it.
      */
     private fun foreground(host: CallServiceHost?, live: CallState.Live?): Boolean {
-        if (host != null && live != null && live.phase == CallPhase.INCOMING) {
+        // A call answered from the notification is shown answered while its state still says it rings.
+        val answered = live?.callId != null && live.callId == answeredCall
+        if (host != null && live != null && live.phase == CallPhase.INCOMING && !answered) {
             val n = ringing(this, host, live, fullScreen = true)
             return runCatching {
                 ServiceCompat.startForeground(this, RING_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
@@ -200,6 +219,9 @@ class CallService : Service() {
         private const val REQUEST_ANSWER = 2
         private const val REQUEST_DECLINE = 3
 
+        /** The longest a call rings here ([CallTimings.maxIncomingRing], 93 s) and a little more. */
+        private const val RING_TIMEOUT_MS = 100_000L
+
         /**
          * (C3) Whether a ringing call's notification can be heard: notifications allowed, and the Calls channel not
          * turned off.
@@ -209,7 +231,9 @@ class CallService : Service() {
             if (!nm.areNotificationsEnabled()) return false
             Channels.ensure(context)
             val channel = nm.getNotificationChannel(Channels.CALLS) ?: return false
-            return channel.importance != NotificationManagerCompat.IMPORTANCE_NONE
+            // A channel the member made silent (or without a sound) would ring nothing: the app rings then, as it did
+            // before calls rang through the notification (chosen; not in the spec).
+            return channel.importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT && channel.sound != null
         }
 
         /** The calls controller of this process; the service has nothing to show without it. */
@@ -226,7 +250,10 @@ class CallService : Service() {
             if (!started) {
                 val h = host ?: return
                 val live = h.state.value as? CallState.Live ?: return
-                if (live.phase == CallPhase.INCOMING) ringWithoutService(app, h, live)
+                if (live.phase == CallPhase.INCOMING && ringedCall != live.callId) {
+                    ringedCall = live.callId
+                    ringWithoutService(app, h, live)
+                }
             }
         }
 
@@ -236,14 +263,21 @@ class CallService : Service() {
         @Volatile
         private var ringWatchJob: kotlinx.coroutines.Job? = null
 
+        /** The call last rung without the service: posted once, not again for each of its states. */
+        @Volatile
+        internal var ringedCall: String? = null
+
         /**
          * (C3) Rings [live] with no service: its notification posted by itself (with the full-screen intent only when
          * Android allows it), and cancelled once that call stops ringing.
          */
         internal fun ringWithoutService(app: Context, host: CallServiceHost, live: CallState.Live) {
-            val n = ringing(app, host, live, fullScreen = fullScreenAllowed(app))
-            // Notifications not allowed: nothing is posted, and the app rings itself (CallsController, canRing).
-            runCatching { NotificationManagerCompat.from(app).notify(RING_ID, n) }
+            // A CallStyle needs the service or a full-screen intent: without both, the plain heads-up.
+            val n = ringing(app, host, live, fullScreen = fullScreenAllowed(app) && openApp(app) != null)
+            // Not posted (notifications not allowed, refused): the app rings the call itself.
+            val posted = runCatching { NotificationManagerCompat.from(app).notify(RING_ID, n) }.isSuccess &&
+                NotificationManagerCompat.from(app).areNotificationsEnabled()
+            if (!posted) host.ringingNotShown(live.callId)
             ringWatchJob?.cancel()
             ringWatchJob = ringWatch.launch {
                 host.state.first { s -> (s as? CallState.Live)?.let { it.phase != CallPhase.INCOMING || it.callId != live.callId } ?: true }
@@ -253,6 +287,12 @@ class CallService : Service() {
         }
 
         private fun cancelRinging(context: Context) = NotificationManagerCompat.from(context).cancel(RING_ID)
+
+        /**
+         * (C3) At the start of a process: a ringing notification a dead process posted by itself (no service took it
+         * away) would loop its sound until tapped. Nothing of an earlier process rings.
+         */
+        fun clearLeftover(context: Context) = cancelRinging(context.applicationContext)
 
         /** Whether Android lets this app open a full-screen intent (since Android 14 the member may have to allow it). */
         private fun fullScreenAllowed(context: Context): Boolean =
@@ -294,6 +334,8 @@ class CallService : Service() {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPublicVersion(public)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                // Never longer than a call can ring here, even if nothing is left to take it away.
+                .setTimeoutAfter(RING_TIMEOUT_MS)
             if (open != null) builder.setContentIntent(open)
             if (fullScreen) {
                 builder.setStyle(NotificationCompat.CallStyle.forIncomingCall(Person.Builder().setName(name).build(), decline, answer))
@@ -317,7 +359,9 @@ class CallService : Service() {
          * notification allows from the background, and the service shows itself at once in [onStartCommand].
          */
         private fun action(context: Context, action: String, request: Int, callId: String?): PendingIntent {
+            // The call's own PendingIntent (the identifier): an earlier call's notification keeps its own call id.
             val intent = Intent(context, CallService::class.java).setAction(action).putExtra(EXTRA_CALL_ID, callId)
+                .setIdentifier(callId)
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             return if (action == ACTION_HANG_UP) {
                 PendingIntent.getService(context, request, intent, flags)

@@ -616,6 +616,17 @@ class CallsController(
 
     override fun actsFromNotification(): Boolean = notificationActs()
 
+    /** (C3) The ringing call whose notification could not be posted: the app rings it. */
+    @Volatile
+    private var appRings: String? = null
+
+    override fun ringingNotShown(callId: String?) {
+        val live = machine.state.value as? CallState.Live ?: return
+        if (live.phase != CallPhase.INCOMING || live.callId != callId) return
+        appRings = callId
+        tones.ringtone(true)
+    }
+
     override fun hangUp() = machine.hangUp()
 
     /**
@@ -935,7 +946,8 @@ class CallsController(
         val ringing = live?.phase == CallPhase.INCOMING
         // (C3) The call service rings a ringing call through its notification, from the background too; the app plays
         // the ringtone itself only when that notification cannot ring.
-        tones.ringtone(ringing && !notificationRings())
+        if (!ringing) appRings = null
+        tones.ringtone(ringing && (!notificationRings() || appRings == live?.callId))
         tones.ringBack(live?.phase == CallPhase.RINGING)
         if (live != null && !ringing) audio.start() else audio.stop()
         if (live != null) startService()

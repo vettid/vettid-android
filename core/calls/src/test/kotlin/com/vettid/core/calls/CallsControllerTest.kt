@@ -1318,6 +1318,12 @@ class CallsControllerTest {
         assertEquals(CallPhase.INCOMING, (c.state.value as CallState.Live).phase)
         assertTrue("the service is started for the ringing call", services > 0)
         assertEquals("the app rings only when the notification cannot", !canRing, audio.ringtone)
+        assertFalse("no call audio while it rings", audio.on)
+        // A notification that could not be posted after all: the app rings, for this call only.
+        c.ringingNotShown("another-call")
+        assertEquals(!canRing, audio.ringtone)
+        c.ringingNotShown((c.state.value as CallState.Live).callId)
+        assertTrue(audio.ringtone)
         assertTrue(c.microphoneAllowed())
         microphone = false
         assertFalse(c.microphoneAllowed())

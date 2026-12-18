@@ -232,6 +232,8 @@ object CallsModule {
         notificationActs = { NOTIFICATION_ACTS_PAST_APP_LOCK || !appLock.state.value.coversApp() },
         notificationRings = { CallService.canRing(context) },
     ).also { controller ->
+        // (C3) Nothing of an earlier process rings: its ringing notification, if one was left, goes.
+        CallService.clearLeftover(context)
         CallService.host = controller
         // The member's lock waits (two seconds at most) for a live call's hang-up to reach the vault.
         manager.onBeforeLock { controller.endCallBeforeLock() }
