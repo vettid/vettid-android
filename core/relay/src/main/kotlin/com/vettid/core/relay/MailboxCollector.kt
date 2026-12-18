@@ -82,11 +82,11 @@ class MailboxCollector(
             } catch (e: RelayException) {
                 if (!e.retryable) throw e
                 failures++
-                sleep(retryDelay(failures, e.retryAfterSeconds))
+                sleep(retryDelay(failures, e.waitMs))
             } catch (_: IOException) {
                 if (useSocket) pollUntil = Instant.now(clock).plus(fallback)
                 failures++
-                sleep(retryDelay(failures, 0))
+                sleep(retryDelay(failures, 0L))
             }
         }
     }
@@ -176,8 +176,9 @@ class MailboxCollector(
         false
     }
 
-    private fun retryDelay(failures: Int, retryAfterSeconds: Int): Long {
-        if (retryAfterSeconds > 0) return retryAfterSeconds * MS_PER_S + random.nextLong(JITTER_MS)
+    /** The pause before the next round: a relay's wait ([RelayException.waitMs], at most an hour), else the backoff. */
+    private fun retryDelay(failures: Int, waitMs: Long): Long {
+        if (waitMs > 0) return waitMs + random.nextLong(JITTER_MS)
         val cap = minOf(BASE_MS shl minOf(failures, MAX_SHIFT), MAX_DELAY_MS)
         return random.nextLong(cap / 2, cap + 1)
     }
@@ -188,7 +189,6 @@ class MailboxCollector(
         const val MAX_SHIFT = 7
         const val MAX_DELAY_MS = 30_000L
         const val JITTER_MS = 250L
-        const val MS_PER_S = 1000L
     }
 }
 

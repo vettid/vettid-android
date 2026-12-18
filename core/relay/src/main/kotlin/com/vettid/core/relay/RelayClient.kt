@@ -63,7 +63,18 @@ class RelayException(
      */
     val staleSignature: Boolean get() = status == HTTP_UNAUTHORIZED && (code == TIMESTAMP_STALE || code == REPLAY_DETECTED)
 
+    /**
+     * The wait this refusal asks for, in ms: its `retry_after` taken as at most [MAX_RETRY_WAIT_S] (an hour, as the vault's
+     * `relayWait` and the Go client's `maxRetryAfter`), and 0 for none or a negative one (the caller's own backoff then
+     * applies). Every wait on a relay's `retry_after` goes through it: a relay, or a proxy in front of it, that asks for
+     * days must not stop the app for days.
+     */
+    val waitMs: Long get() = retryAfterSeconds.toLong().coerceIn(0, MAX_RETRY_WAIT_S) * MS_PER_S
+
     companion object {
+        /** The longest wait a relay's `retry_after` is taken as (an hour). */
+        const val MAX_RETRY_WAIT_S = 3_600L
+        private const val MS_PER_S = 1000L
         const val HTTP_UNAUTHORIZED = 401
         const val HTTP_TOO_MANY = 429
         const val HTTP_SERVER_ERROR = 500
@@ -268,8 +279,8 @@ class RelayClient(
 
     /** The wait before attempt [i]: the refusal's `retry_after` (with jitter), else the backoff. */
     private fun retryWait(e: IOException?, i: Int): Long =
-        if (e is RelayException && e.retryAfterSeconds > 0) {
-            e.retryAfterSeconds * MS_PER_S + random.nextLong(JITTER_MS)
+        if (e is RelayException && e.waitMs > 0) {
+            e.waitMs + random.nextLong(JITTER_MS)
         } else {
             backoffMillis(i)
         }
@@ -356,9 +367,20 @@ class RelayClient(
     private fun signer(method: String, path: String, bodyHash: ByteArray) =
         RequestSigner { RelayAuth.headers(key, method, path, Instant.now(clock), bodyHash) }
 
+    /**
+     * A `retry_after` or `Retry-After` in whole seconds: negative is 0, and one past an Int (any run of digits, however long)
+     * is [Int.MAX_VALUE], so [RelayException.waitMs] takes it as its cap rather than as no wait. Null for anything else (a
+     * decimal, an HTTP date).
+     */
+    private fun retrySeconds(raw: String?): Int? {
+        val s = raw?.trim() ?: return null
+        return s.toLongOrNull()?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt()
+            ?: if (s.isNotEmpty() && s.all { it in '0'..'9' }) Int.MAX_VALUE else null
+    }
+
     private fun errorOf(resp: Response): RelayException {
         val text = resp.body.bytesAtMost(ERROR_BODY_LIMIT.toLong())
-        val headerRetry = resp.header("Retry-After")?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val headerRetry = retrySeconds(resp.header("Retry-After")) ?: 0
         val o = try {
             StrictJson.parseObject(text)
         } catch (_: CryptoException) {
@@ -368,7 +390,7 @@ class RelayClient(
         if (o == null || code.isNullOrEmpty()) {
             return RelayException(resp.code, "http_${resp.code}", String(text, Charsets.UTF_8).trim().take(MAX_MESSAGE), headerRetry)
         }
-        val retry = (o["retry_after"] as? JsonNumber)?.raw?.toIntOrNull()?.coerceAtLeast(0) ?: headerRetry
+        val retry = retrySeconds((o["retry_after"] as? JsonNumber)?.raw) ?: headerRetry
         val quota = (o["quota"] as? JsonString)?.value?.takeIf { code == RelayException.QUOTA_EXCEEDED }
         return RelayException(resp.code, code, (o["message"] as? JsonString)?.value ?: "", retry, quota)
     }
