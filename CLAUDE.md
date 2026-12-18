@@ -244,8 +244,12 @@ The A2 exit test:
   itself (`ringWithoutService`), as a plain heads-up ("%1$s is calling", copies of the approved texts) when the
   full-screen intent is not allowed, and cancelled when the call stops ringing. Answer and Decline act on their own call
   only, as foreground-service intents, and past the app lock (owner decision a, GC #30042;
-  `CallsModule.NOTIFICATION_ACTS_PAST_APP_LOCK`); without the microphone, Answer opens the app. The app plays the
-  ringtone itself only when the notification cannot ring (`CallService.canRing`). `USE_FULL_SCREEN_INTENT` is declared
+  `CallsModule.NOTIFICATION_ACTS_PAST_APP_LOCK`), carrying their call id into the machine; without the microphone,
+  Answer opens the app. The ringing notification names nobody while the app lock's cover is up (`ringingName`;
+  re-posted when the cover changes); the ongoing call's notice keeps the name (owner decision 2026-11-02). The app
+  plays the ringtone itself only when the notification cannot ring (`CallService.canRing`: notifications on, the
+  channel at default importance or above with a sound) or was not posted for the call, and only while the app is in
+  front (owner decision a, GC #30147), decided under one lock from the current state (`applyRingtone`). `USE_FULL_SCREEN_INTENT` is declared
   (and in the calls APK check's permissions). Tests: `CallServiceRingTest` (Robolectric).
   `VaultCallSignalling` is where a call's checks are asked for: nothing reaches `CallMachine` that has not passed
   `callIncoming` / `callAccept`, each against the fingerprint the connection's details show. Only `CallApi` makes
