@@ -151,6 +151,65 @@ class CallTextsTest {
         assertEquals("1", map["callsPathUnknown"])
     }
 
+    /** (C5) The kept calls' paths: a count line (forced relays apart) and the newest ten, newest first. */
+    @Test
+    fun theTestScreenShowsTheKeptPathRecords() {
+        val relay = com.vettid.core.calls.CandidateInfo("relay", "udp", "cellular")
+        val host = com.vettid.core.calls.CandidateInfo("host", "udp", "wifi")
+        val records = listOf(
+            com.vettid.core.calls.CallPathRecord(true, relay, host, relayOnly = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host),
+            com.vettid.core.calls.CallPathRecord(false, host, host),
+            com.vettid.core.calls.CallPathRecord(null),
+        )
+        val none = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics()).toMap()
+        assertEquals("n=0 direct 0 relayed 0 (forced 0) unknown 0", none["pathRecords"])
+        assertEquals("-", none["pathRecent"])
+        assertEquals("relayed 0 of 0 (-), direct via prflx 0; left out: forced 0, unknown 0; answered 0 (forced here 0)", none["pathShare"])
+        // The note to clear both phones after a forced run is on the screen itself.
+        assertEquals(CallTest.PATH_NOTE, none["pathNote"])
+        assertTrue(CallTest.PATH_NOTE.startsWith("Clear paths on both phones"))
+        val map = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics(), records = records).toMap()
+        assertEquals("n=4 direct 1 relayed 2 (forced 1) unknown 1", map["pathRecords"])
+        assertEquals(
+            "out unknown (-) ; out direct (host; host / udp / wifi | host / udp / wifi) ; " +
+                "out relayed (this side; relay / udp / cellular | host / udp / wifi) ; " +
+                "out relayed (forced; relay / udp / cellular | host / udp / wifi)",
+            map["pathRecent"],
+        )
+        // The share counts placed calls only, without forced relays or unknown paths, and names direct via prflx.
+        val prflx = com.vettid.core.calls.CandidateInfo("prflx", "udp", "")
+        val out = listOf(
+            com.vettid.core.calls.CallPathRecord(true, relay, host, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host, relayOnly = true, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, prflx, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, host, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, host, relayOnly = true, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(null, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host, outgoing = false),
+            com.vettid.core.calls.CallPathRecord(false, host, host, outgoing = false),
+            // Answered, and relayed because this phone's switch forced it: the caller counts it as relayed.
+            com.vettid.core.calls.CallPathRecord(true, relay, host, relayOnly = true, outgoing = false),
+            com.vettid.core.calls.CallPathRecord(false, host, host, relayOnly = true, outgoing = false),
+        )
+        assertEquals(
+            "relayed 1 of 4 (25%), direct via prflx 1; left out: forced 1, unknown 1; answered 4 (forced here 1)",
+            CallTest.pathShareLine(out),
+        )
+        assertEquals("n=10 direct 5 relayed 4 (forced 2) unknown 1", CallTest.pathRecordsLine(out))
+        val third = List(3) { com.vettid.core.calls.CallPathRecord(it == 0, outgoing = true) }
+        assertEquals(
+            "relayed 1 of 3 (33%), direct via prflx 0; left out: forced 0, unknown 0; answered 0 (forced here 0)",
+            CallTest.pathShareLine(third),
+        )
+        val twoThirds = List(3) { com.vettid.core.calls.CallPathRecord(it != 0, outgoing = true) }
+        assertTrue(CallTest.pathShareLine(twoThirds).startsWith("relayed 2 of 3 (67%)"))
+        val many = List(CallTest.PATH_RECENT + 3) { com.vettid.core.calls.CallPathRecord(it % 2 == 0) }
+        val recent = CallTest.pathRecentLine(many).split(" ; ")
+        assertEquals(CallTest.PATH_RECENT, recent.size)
+        assertEquals(many.last().toString(), recent.first())
+    }
+
     /** Review P2 of #128: the microphone prompt for answering goes when the call it was for is no longer ringing. */
     @Test
     fun aMicrophonePromptForAnAnswerEndsWithTheRinging() {

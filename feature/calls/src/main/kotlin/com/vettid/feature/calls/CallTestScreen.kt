@@ -23,6 +23,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.vettid.core.calls.CallDiagnostics
+import com.vettid.core.calls.CallPathRecord
 import com.vettid.core.calls.CallPaths
 import com.vettid.core.calls.CallState
 import com.vettid.core.calls.CallsController
@@ -92,6 +93,7 @@ object CallTest {
         paths: CallPaths = CallPaths(),
         unanswered: Map<String, Int>? = null,
         tapToRing: List<Long> = emptyList(),
+        records: List<CallPathRecord> = emptyList(),
     ): List<Pair<String, String>> {
         val m = d.media
         val state = when (call) {
@@ -134,8 +136,61 @@ object CallTest {
             "callsPathUnknown" to paths.unknown.toString(),
             "incomingUnanswered" to unansweredLine(unanswered),
             "tapToRingMs" to tapToRingLine(tapToRing),
+            "pathRecords" to pathRecordsLine(records),
+            "pathShare" to pathShareLine(records),
+            "pathNote" to PATH_NOTE,
+            "pathRecent" to pathRecentLine(records),
         )
     }
+
+    /**
+     * (C5) The kept calls' paths: `n=K direct a relayed b (forced f) unknown c`, where forced counts the relayed calls
+     * this phone was made to relay ([CallPathRecord.relayOnly]), which do not count toward the share that needed TURN.
+     */
+    fun pathRecordsLine(records: List<CallPathRecord>): String {
+        val relayed = records.count { it.relayed == true }
+        val forced = records.count { it.relayed == true && it.relayOnly }
+        return "n=${records.size} direct ${records.count { it.relayed == false }} relayed $relayed (forced $forced) " +
+            "unknown ${records.count { it.relayed == null }}"
+    }
+
+    /**
+     * (C5) The share that needed TURN, over the calls this phone placed (each call between two test phones is placed by
+     * one of them, so adding up both phones' lines counts it once): `relayed x of y (z%), direct via prflx p; left out:
+     * forced f, unknown u; answered a (forced here g)`. A forced relay (this phone's switch) and a path never said are
+     * left out of y. Direct via prflx is uncertain: the other side's relay candidate may not have been signaled yet (or
+     * at all), so such a call may have gone through its relay. g counts the answered calls this phone's switch forced:
+     * the caller counts each of them as an ordinary relayed call in its own share ([PATH_NOTE]).
+     */
+    fun pathShareLine(records: List<CallPathRecord>): String {
+        val out = records.filter { it.outgoing }
+        val forced = out.count { it.relayed == true && it.relayOnly }
+        val unknown = out.count { it.relayed == null }
+        val counted = out.filter { it.relayed != null && !(it.relayed == true && it.relayOnly) }
+        val relayed = counted.count { it.relayed == true }
+        val prflx = counted.count { it.relayed == false && it.reason == "prflx" }
+        val pct = if (counted.isEmpty()) "-" else "${(relayed * PERCENT + counted.size / 2) / counted.size}%"
+        val answered = records.filter { !it.outgoing }
+        val forcedHere = answered.count { it.relayed == true && it.relayOnly }
+        return "relayed $relayed of ${counted.size} ($pct), direct via prflx $prflx; left out: forced $forced, " +
+            "unknown $unknown; answered ${answered.size} (forced here $forcedHere)"
+    }
+
+    private const val PERCENT = 100
+
+    /**
+     * (C5) Shown on the screen: the other phone counts a call this phone forced through the relay as an ordinary relayed
+     * one, so a run with the switch on skews its share until both phones forget it.
+     */
+    const val PATH_NOTE =
+        "Clear paths on both phones after a run with relayOnly on: the other phone counts a forced call as relayed."
+
+    /** (C5) The newest [PATH_RECENT] kept calls, newest first, separated by " ; "; "-" with none. */
+    fun pathRecentLine(records: List<CallPathRecord>): String =
+        if (records.isEmpty()) "-" else records.takeLast(PATH_RECENT).asReversed().joinToString(" ; ")
+
+    /** (C5) How many calls [pathRecentLine] shows. */
+    const val PATH_RECENT = 10
 
     /**
      * `N (timeout a, unavailable b, …)` by reason, among the last 200 calls of the vault's last `call.list` read; "-"
@@ -171,11 +226,11 @@ class CallTestViewModel @Inject constructor(private val calls: CallsController) 
             calls.testsAllowed,
             calls.state,
             calls.callDiagnostics,
-            combine(calls.diagnostics, calls.callPaths, calls.incomingUnanswered, calls.tapToRing, ::Counts),
+            combine(calls.diagnostics, calls.callPaths, calls.incomingUnanswered, calls.tapToRing, calls.callPathRecords, ::Counts),
             changed,
         ) { allowed, call, d, c, _ ->
             val config = calls.mediaConfig
-            CallTestUiState(allowed, config, CallTest.lines(allowed, config, call, d, c.all, c.paths, c.unanswered, c.tapToRing))
+            CallTestUiState(allowed, config, CallTest.lines(allowed, config, call, d, c.all, c.paths, c.unanswered, c.tapToRing, c.records))
         }.stateIn(viewModelScope, SharingStarted.Eagerly, CallTestUiState())
 
     private data class Counts(
@@ -183,6 +238,7 @@ class CallTestViewModel @Inject constructor(private val calls: CallsController) 
         val paths: CallPaths,
         val unanswered: Map<String, Int>?,
         val tapToRing: List<Long>,
+        val records: List<CallPathRecord>,
     )
 
     /** Reads the vault's call list again for the unanswered count (only while the tests are allowed). */
@@ -194,6 +250,9 @@ class CallTestViewModel @Inject constructor(private val calls: CallsController) 
         changed.value++
     }
 
+    /** (C5) Forgets the kept path records, to start a measurement. */
+    fun clearPaths() = calls.clearCallPathRecords()
+
     fun reset() {
         calls.setMediaConfig(MediaConfig())
         changed.value++
@@ -204,7 +263,7 @@ class CallTestViewModel @Inject constructor(private val calls: CallsController) 
 fun CallTestScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val vm: CallTestViewModel = hiltViewModel()
     val state by vm.uiState.collectAsStateWithLifecycle()
-    CallTestContent(state, vm::toggle, vm::reset, onBack, modifier, onRecount = vm::recount)
+    CallTestContent(state, vm::toggle, vm::reset, onBack, modifier, onRecount = vm::recount, onClearPaths = vm::clearPaths)
 }
 
 @Composable
@@ -215,6 +274,7 @@ fun CallTestContent(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onRecount: () -> Unit = {},
+    onClearPaths: () -> Unit = {},
 ) {
     Surface(modifier.fillMaxSize().testTag("calltest"), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(Spacing.l)) {
@@ -225,6 +285,10 @@ fun CallTestContent(
                 // Reads the vault's call list again for incomingUnanswered (after a call the test made).
                 TextButton(onClick = onRecount, enabled = state.allowed, modifier = Modifier.testTag("calltest_recount")) {
                     Text("Read calls")
+                }
+                // (C5) Forgets the kept path records (pathRecords, pathRecent) before a measurement.
+                TextButton(onClick = onClearPaths, enabled = state.allowed, modifier = Modifier.testTag("calltest_clear_paths")) {
+                    Text("Clear paths")
                 }
             }
             for ((label, on) in CallTest.SWITCHES) {

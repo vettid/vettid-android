@@ -235,6 +235,8 @@ object CallsModule {
         cover = appLock.coverFlow(scope),
         coveredNow = appLock::wouldShowLock,
         appInFront = { com.vettid.app.notify.AppForeground.visible },
+        // (C5) Call-test builds only: each connected call's path, kept on this phone for the call test screen.
+        pathLog = if (TEST_BUILD) PrefsCallPathLog(context) else null,
     ).also { controller ->
         // (C3) Nothing of an earlier process rings: its ringing notification, if one was left, goes.
         CallService.clearLeftover(context)
@@ -256,6 +258,12 @@ object CallsModule {
             ).collect { controller.appInBackground(!it) }
         }
     }
+
+    /** (C5) A wipe forgets a call-test build's path records, in memory too (lazy: nothing is built for it in other builds). */
+    @Provides
+    @dagger.multibindings.IntoSet
+    fun callPathsWipe(controller: dagger.Lazy<CallsController>): com.vettid.core.data.wipe.WipeHook =
+        com.vettid.core.data.wipe.WipeHook { if (TEST_BUILD) controller.get().forgetCallPathRecords() }
 
     @Provides
     fun callAccess(controller: CallsController): CallAccess = controller

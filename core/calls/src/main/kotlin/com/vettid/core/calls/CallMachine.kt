@@ -10,6 +10,7 @@ import com.vettid.core.vault.UpdateWindow
 import com.vettid.core.vault.VaultOpException
 import com.vettid.core.vault.highestSeq
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
 
@@ -64,6 +66,11 @@ internal class CallMachine(
     private val vaultOpen: () -> Boolean = { true },
     /** Call-test builds only: [tapToRing] is kept. Any other build records nothing of it (owner b, #18855). */
     private val keepTapToRing: Boolean = false,
+    /**
+     * (C5) Call-test builds only, as [keepTapToRing]: where each connected call's [CallPathRecord] is kept across
+     * restarts ([pathRecords]). Null in any other build, which records nothing of it.
+     */
+    private val pathLog: CallPathLog? = null,
 ) {
     private val stateFlow = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = stateFlow.asStateFlow()
@@ -77,6 +84,14 @@ internal class CallMachine(
 
     /** Each call that connected, counted once when it ends, by the last path the stack reported for it. */
     val paths: StateFlow<CallPaths> = pathsFlow.asStateFlow()
+
+    private val pathRecordsFlow = MutableStateFlow(readPaths().takeLast(CallPathLog.KEPT))
+
+    /**
+     * (C5) The last [CallPathLog.KEPT] connected calls' paths, oldest first, kept by [pathLog] across restarts (read by
+     * the call test screen for the share of calls that needed a relay). Empty without a [pathLog].
+     */
+    val pathRecords: StateFlow<List<CallPathRecord>> = pathRecordsFlow.asStateFlow()
 
     private val tapToRingFlow = MutableStateFlow<List<Long>>(emptyList())
 
@@ -221,10 +236,13 @@ internal class CallMachine(
         class VideoHistoryDiffers(val seq: Int) : Msg
         /** [gen]: the timer's generation ([timer]): one that is no longer the registered one is stale. */
         class Timer(val seq: Int, val kind: TimerKind, val gen: Long = 0) : Msg
-        class Path(val seq: Int, val relayed: Boolean) : Msg
+        class Path(val seq: Int, val relayed: Boolean, val local: CandidateInfo? = null, val remote: CandidateInfo? = null) : Msg
 
         /** (C4) The phone's default network changed (Wi-Fi to mobile data, or back). */
         data object NetworkChanged : Msg
+
+        /** (C5) [clearPathRecords]: handled in the loop, so it is ordered with a call's record; [done] once handled. */
+        class ClearPaths(val done: CompletableDeferred<Unit>? = null) : Msg
 
         /** (C4) This device's update offer [update] made on the engine's lane ([sdp] null: it could not be). */
         class UpdateOfferMade(val seq: Int, val update: Int, val sdp: String?, val adds: Boolean = false) : Msg
@@ -308,6 +326,16 @@ internal class CallMachine(
 
         /** The last path the stack reported for this call (relayed or direct); null while it has said nothing. */
         var relayed: Boolean? = null
+
+        /** (C5) The two ends of the candidate pair of that last report, types only. */
+        var localEnd: CandidateInfo? = null
+        var remoteEnd: CandidateInfo? = null
+
+        /** (C5) The stack reported a direct and a relayed path for this call, one after the other. */
+        var pathChanged = false
+
+        /** (C5) [MediaConfig.relayOnly] of the configuration the call's engine was made with. */
+        var relayOnly = false
 
         /** Outgoing: its tap-to-ring time is counted ([tapToRing]), once, at its first ringing or answer. */
         var ringCounted = false
@@ -528,6 +556,27 @@ internal class CallMachine(
     /** (C4, "Switch camera") The other camera (front or back), with no update. */
     fun switchCamera() = post(Msg.SwitchCamera)
 
+    /** (C5) Forgets the kept path records, here and in the path log (the call test screen, to start a measurement). */
+    fun clearPathRecords() = post(Msg.ClearPaths())
+
+    /**
+     * (C5) The wipe: forgets the kept path records as [clearPathRecords] does, and returns once the loop has, so a call
+     * that ends after it cannot write the earlier records back ([PATH_WIPE_WAIT] at most).
+     */
+    suspend fun forgetPathRecords() {
+        val done = CompletableDeferred<Unit>()
+        post(Msg.ClearPaths(done))
+        withTimeoutOrNull(PATH_WIPE_WAIT) { done.await() }
+    }
+
+    /** (C5) What [pathLog] kept; nothing when there is none or it cannot be read (a log never stops the calls). */
+    private fun readPaths(): List<CallPathRecord> = pathLog?.let { runCatching { it.read() }.getOrNull() }.orEmpty()
+
+    /** (C5) Keeps [records] in [pathLog]; one that cannot be written is left as it was (a log never stops the calls). */
+    private fun writePaths(log: CallPathLog, records: List<CallPathRecord>) {
+        runCatching { log.write(records) }
+    }
+
     private val noticesFlow = MutableSharedFlow<CallLine>(extraBufferCapacity = NOTICES_BUFFER)
 
     /** (C4) What the other side did with video, for the call screen's one-time line. */
@@ -630,7 +679,8 @@ internal class CallMachine(
             is Msg.Failed -> if (s != null && s.seq == m.seq && s.supersededBy == null) finish(s, m.reason, CallReason.FAILED)
             is Msg.VideoHistoryDiffers -> if (s != null && s.seq == m.seq && s.supersededBy == null) endForAnUndoneAdd(s)
             is Msg.Timer -> if (s != null && s.seq == m.seq) onTimer(s, m.kind, m.gen)
-            is Msg.Path -> if (s != null && s.seq == m.seq) s.relayed = m.relayed
+            is Msg.Path -> if (s != null && s.seq == m.seq) onPath(s, m)
+            is Msg.ClearPaths -> clearPaths(m.done)
             Msg.NetworkChanged -> if (s != null && updatable(s)) timer(s, TimerKind.NET_SETTLE, timings.networkSettle)
             is Msg.UpdateSent -> if (s != null && s.seq == m.seq) onUpdateSent(s, m)
             is Msg.UpdateApplied -> if (s != null && s.seq == m.seq) onUpdateApplied(s, m)
@@ -715,7 +765,9 @@ internal class CallMachine(
     /** Creates the call's engine and listens to it. False (and the call ended) if the media stack cannot be used. */
     private fun openEngine(s: Session): Boolean {
         val (engine, failure) = try {
-            engines.create(config()).let { it to if (it.suites.isEmpty()) CallEnd.NOT_ENCRYPTED else null }
+            val c = config()
+            s.relayOnly = c.relayOnly
+            engines.create(c).let { it to if (it.suites.isEmpty()) CallEnd.NOT_ENCRYPTED else null }
         } catch (_: MediaLoggingException) {
             null to CallEnd.NOT_ENCRYPTED
         } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
@@ -1500,7 +1552,7 @@ internal class CallMachine(
                 delay(timings.diagnosticsEvery.toMillis())
                 val media = runCatching { engine.diagnostics() }.getOrNull() ?: continue
                 diagnosticsFlow.update { it.copy(media = media) }
-                media.relayed?.let { r -> post(Msg.Path(s.seq, r)) }
+                media.relayed?.let { r -> post(Msg.Path(s.seq, r, media.local, media.remote)) }
                 // A second audio stream is RTP on an SSRC nobody announced, in the one section the call has: its
                 // frames go through the same decryption and are dropped, and the call does not go on beside it.
                 if (media.inboundAudioStreams > 1) post(Msg.Failed(s.seq, CallEnd.NOT_ENCRYPTED))
@@ -2445,13 +2497,41 @@ internal class CallMachine(
         tapToRingFlow.update { (it + ms).takeLast(TAP_TO_RING_KEPT) }
     }
 
-    /** A connected call ended: its path is counted, by the last one the stack reported (relayed, direct, or not said). */
-    private fun countPath(s: Session) = pathsFlow.update {
-        when (s.relayed) {
-            true -> it.copy(relayed = it.relayed + 1)
-            false -> it.copy(direct = it.direct + 1)
-            null -> it.copy(unknown = it.unknown + 1)
+    private fun onPath(s: Session, m: Msg.Path) {
+        if (s.relayed != null && s.relayed != m.relayed) s.pathChanged = true
+        s.relayed = m.relayed
+        s.localEnd = m.local
+        s.remoteEnd = m.remote
+    }
+
+    /**
+     * A connected call ended: its path is counted, by the last one the stack reported (relayed, direct, or not said), and
+     * with a [pathLog] recorded with why ([CallPathRecord]).
+     */
+    private fun countPath(s: Session) {
+        pathsFlow.update {
+            when (s.relayed) {
+                true -> it.copy(relayed = it.relayed + 1)
+                false -> it.copy(direct = it.direct + 1)
+                null -> it.copy(unknown = it.unknown + 1)
+            }
         }
+        val log = pathLog ?: return
+        val record = CallPathRecord(
+            s.relayed, s.localEnd, s.remoteEnd, s.relayOnly, s.pathChanged, outgoing = s.direction == CallDirection.OUTGOING,
+        )
+        val kept = (pathRecordsFlow.value + record).takeLast(CallPathLog.KEPT)
+        pathRecordsFlow.value = kept
+        writePaths(log, kept)
+    }
+
+    private fun clearPaths(done: CompletableDeferred<Unit>?) {
+        val log = pathLog
+        if (log != null) {
+            pathRecordsFlow.value = emptyList()
+            writePaths(log, emptyList())
+        }
+        done?.complete(Unit)
     }
 
     /** Lets the call go: its jobs, engine and keys, and what the signalling keeps of it. Publishes nothing and sends nothing. */
@@ -2496,6 +2576,9 @@ internal class CallMachine(
 
     private companion object {
         const val TAP_TO_RING_KEPT = 20
+
+        /** (C5) How long the wipe waits for the loop to forget the path records. */
+        const val PATH_WIPE_WAIT = 2_000L
 
         /** No session ([liveSeq]): seqs count up from 0. */
         const val NO_SEQ = -1

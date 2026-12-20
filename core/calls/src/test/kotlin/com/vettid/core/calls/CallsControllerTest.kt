@@ -294,10 +294,70 @@ class CallsControllerTest {
     private var microphone = true
     private var services = 0
 
-    private fun TestScope.controller(config: MediaConfig = MediaConfig(), testBuild: Boolean = false) = CallsController(
-        vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, config, testBuild,
-        now = { T0.plusMillis(testScheduler.currentTime) },
-    )
+    private fun TestScope.controller(config: MediaConfig = MediaConfig(), testBuild: Boolean = false, pathLog: CallPathLog? = null) =
+        CallsController(
+            vault, engines, backgroundScope, audio, audio, { microphone }, { services++ }, config, testBuild,
+            now = { T0.plusMillis(testScheduler.currentTime) },
+            pathLog = pathLog,
+        )
+
+    /** (C5) A [CallPathLog] in memory: what was written last, and how often it was read and written. */
+    private class MemoryPathLog(var stored: List<CallPathRecord> = emptyList()) : CallPathLog {
+        var reads = 0
+        var writes = 0
+
+        override fun read(): List<CallPathRecord> {
+            reads++
+            return stored
+        }
+
+        override fun write(records: List<CallPathRecord>) {
+            writes++
+            stored = records
+        }
+    }
+
+    /** (C5) An offer this phone answers and that connects, the stack reporting [paths] in turn, then hung up. */
+    private suspend fun TestScope.answeredCall(c: CallsController, vararg paths: Boolean?) {
+        vault.gateway.incoming = true
+        vault.gateway.channel.send(
+            CallEvent.Offer(VaultMessage(Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T90", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray()))),
+        )
+        runCurrent()
+        c.answer()
+        runCurrent()
+        engines.last.emit(MediaEvent.LocalCandidate(candidate(1)))
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        for (p in paths) {
+            engines.last.relayed = p
+            advanceTimeBy(1_500)
+        }
+        c.hangUp()
+        runCurrent()
+        c.dismiss()
+        runCurrent()
+    }
+
+    /** (C5) A call that connects, the stack reporting [paths] in turn (one diagnostics round each), then hung up. */
+    private suspend fun TestScope.connectedCall(c: CallsController, vararg paths: Boolean?) {
+        c.call("conn-1")
+        runCurrent()
+        engines.last.emit(MediaEvent.LocalCandidate(candidate(1)))
+        val answer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T61", type = "call.answer", ts = T0, body = """{"call_id":"$CALL_ID"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Answer(VaultMessage(answer)))
+        runCurrent()
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        for (p in paths) {
+            engines.last.relayed = p
+            advanceTimeBy(1_500) // a diagnostics round
+        }
+        c.hangUp()
+        runCurrent()
+        c.dismiss()
+        runCurrent()
+    }
 
     private fun record(id: String, state: String, direction: String = "out", started: Instant = T0, reason: String? = null, answered: Instant? = null, ended: Instant? = null) =
         CallRecord(id, "conn-1", direction, "audio", state, reason, started.toString(), answered?.toString(), ended?.toString())
@@ -987,6 +1047,154 @@ class CallsControllerTest {
         vault.unlocked.value = false
         runCurrent()
         assertEquals(CallPaths(direct = 1, relayed = 2, unknown = 1), c.callPaths.value)
+    }
+
+    /** (C5) A member build keeps no path record, reads and writes no path log, whatever it is given. */
+    @Test
+    fun aMemberBuildKeepsNoPathRecords() = runTest {
+        val log = MemoryPathLog(listOf(CallPathRecord(relayed = true)))
+        val c = controller(testBuild = false, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        connectedCall(c, true)
+        assertEquals(CallPaths(relayed = 1), c.callPaths.value)
+        assertEquals(emptyList<CallPathRecord>(), c.callPathRecords.value)
+        c.clearCallPathRecords()
+        runCurrent()
+        assertEquals(0, log.reads)
+        assertEquals(0, log.writes)
+    }
+
+    /**
+     * (C5) A call-test build keeps each connected call's path and why, after what an earlier process kept, writes the
+     * whole list after each call, and forgets it all on Clear.
+     */
+    @Test
+    fun aCallTestBuildKeepsEachConnectedCallsPath() = runTest {
+        val earlier = CallPathRecord(relayed = false, CandidateInfo("srflx", "udp", "cellular"), CandidateInfo("srflx", "udp", ""))
+        val log = MemoryPathLog(listOf(earlier))
+        val c = controller(testBuild = true, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        assertEquals(listOf(earlier), c.callPathRecords.value)
+
+        connectedCall(c, true)
+        connectedCall(c, false)
+        connectedCall(c) // the stack never said
+        connectedCall(c, false, true) // direct, then relayed: changed, recorded by the last
+        connectedCall(c, true, false, true) // and back: changed, as it was at the end
+        connectedCall(c, true, true) // the same twice: not changed
+        answeredCall(c, false)
+        // A call that never connected is not recorded.
+        c.call("conn-1")
+        runCurrent()
+        c.hangUp()
+        runCurrent()
+
+        val relay = CandidateInfo("relay", "udp", "wifi")
+        val host = CandidateInfo("host", "udp", "wifi")
+        val other = CandidateInfo("host", "udp", "")
+        val expected = listOf(
+            earlier,
+            CallPathRecord(true, relay, other, outgoing = true),
+            CallPathRecord(false, host, other, outgoing = true),
+            CallPathRecord(null, outgoing = true),
+            CallPathRecord(true, relay, other, changed = true, outgoing = true),
+            CallPathRecord(true, relay, other, changed = true, outgoing = true),
+            CallPathRecord(true, relay, other, outgoing = true),
+            CallPathRecord(false, host, other, outgoing = false),
+        )
+        assertEquals(expected, c.callPathRecords.value)
+        assertEquals(expected, log.stored)
+        assertEquals(listOf("srflx", "this side", "host", "-", "this side", "this side", "this side", "host"), expected.map { it.reason })
+
+        c.clearCallPathRecords()
+        runCurrent()
+        assertEquals(emptyList<CallPathRecord>(), c.callPathRecords.value)
+        assertEquals(emptyList<CallPathRecord>(), log.stored)
+    }
+
+    /** (C5) A call made with the relay-only test switch is recorded as forced: it does not count toward the share. */
+    @Test
+    fun aRelayOnlyCallIsRecordedAsForced() = runTest {
+        val log = MemoryPathLog()
+        vault.signer = "development"
+        val c = controller(testBuild = true, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        c.setMediaConfig(MediaConfig(relayOnly = true))
+        c.call("conn-1")
+        runCurrent()
+        // The switch counts as it was when the call's engine was made, not when the call ends.
+        c.setMediaConfig(MediaConfig())
+        engines.last.emit(MediaEvent.LocalCandidate(candidate(1)))
+        val answer = Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T61", type = "call.answer", ts = T0, body = """{"call_id":"$CALL_ID"}""".toByteArray())
+        vault.gateway.channel.send(CallEvent.Answer(VaultMessage(answer)))
+        runCurrent()
+        engines.last.emit(MediaEvent.Connection(MediaConnection.CONNECTED))
+        runCurrent()
+        engines.last.relayed = true
+        advanceTimeBy(1_500)
+        c.hangUp()
+        runCurrent()
+        c.dismiss()
+        runCurrent()
+        connectedCall(c, true)
+        assertEquals(listOf(true, false), log.stored.map { it.relayOnly })
+        assertEquals(listOf("forced", "this side"), log.stored.map { it.reason })
+    }
+
+    /** (C5) At most [CallPathLog.KEPT] records are kept, the oldest dropped first, on load and after a call. */
+    @Test
+    fun pathRecordsAreCapped() = runTest {
+        val kept = CallPathLog.KEPT
+        val old = List(kept + 5) { CallPathRecord(relayed = it % 2 == 0) }
+        val log = MemoryPathLog(old)
+        val c = controller(testBuild = true, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        assertEquals(old.takeLast(kept), c.callPathRecords.value)
+        connectedCall(c)
+        assertEquals(kept, log.stored.size)
+        assertEquals(old.takeLast(kept - 1) + CallPathRecord(null, outgoing = true), log.stored)
+    }
+
+    /** (C5) A log that cannot be read or written stops no call: the records are kept in memory only. */
+    @Test
+    fun aFailingPathLogStopsNoCall() = runTest {
+        val log = object : CallPathLog {
+            var writes = 0
+            override fun read(): List<CallPathRecord> = error("unreadable")
+            override fun write(records: List<CallPathRecord>) {
+                writes++
+                error("unwritable")
+            }
+        }
+        val c = controller(testBuild = true, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        assertEquals(emptyList<CallPathRecord>(), c.callPathRecords.value)
+        connectedCall(c, true)
+        connectedCall(c, false)
+        assertEquals(2, log.writes)
+        assertEquals(listOf(true, false), c.callPathRecords.value.map { it.relayed })
+        assertEquals(CallPaths(direct = 1, relayed = 1), c.callPaths.value)
+    }
+
+    /** (C5) The wipe forgets the records, in memory and in the log, before it returns; a later call starts afresh. */
+    @Test
+    fun theWipeForgetsThePathRecords() = runTest {
+        val log = MemoryPathLog(listOf(CallPathRecord(true), CallPathRecord(false)))
+        val c = controller(testBuild = true, pathLog = log)
+        vault.unlocked.value = true
+        runCurrent()
+        val wipe = backgroundScope.launch { c.forgetCallPathRecords() }
+        runCurrent()
+        assertTrue(wipe.isCompleted)
+        assertEquals(emptyList<CallPathRecord>(), c.callPathRecords.value)
+        assertEquals(emptyList<CallPathRecord>(), log.stored)
+        connectedCall(c)
+        assertEquals(listOf(CallPathRecord(null, outgoing = true)), log.stored)
     }
 
     /**
