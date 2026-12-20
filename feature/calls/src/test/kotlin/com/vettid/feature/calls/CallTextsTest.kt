@@ -165,6 +165,7 @@ class CallTextsTest {
         val none = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics()).toMap()
         assertEquals("n=0 direct 0 relayed 0 (forced 0) unknown 0", none["pathRecords"])
         assertEquals("-", none["pathRecent"])
+        assertEquals("relayed 0 of 0 (-), direct via prflx 0; left out: forced 0, unknown 0, answered 0", none["pathShare"])
         val map = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics(), records = records).toMap()
         assertEquals("n=4 direct 1 relayed 2 (forced 1) unknown 1", map["pathRecords"])
         assertEquals(
@@ -173,6 +174,27 @@ class CallTextsTest {
                 "relayed (forced; relay / udp / cellular | host / udp / wifi)",
             map["pathRecent"],
         )
+        // The share counts placed calls only, without forced relays or unknown paths, and names direct via prflx.
+        val prflx = com.vettid.core.calls.CandidateInfo("prflx", "udp", "")
+        val out = listOf(
+            com.vettid.core.calls.CallPathRecord(true, relay, host, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host, relayOnly = true, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, prflx, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, host, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(false, host, host, relayOnly = true, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(null, outgoing = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host, outgoing = false),
+            com.vettid.core.calls.CallPathRecord(false, host, host),
+        )
+        assertEquals(
+            "relayed 1 of 4 (25%), direct via prflx 1; left out: forced 1, unknown 1, answered 2",
+            CallTest.pathShareLine(out),
+        )
+        assertEquals("n=8 direct 4 relayed 3 (forced 1) unknown 1", CallTest.pathRecordsLine(out))
+        val third = List(3) { com.vettid.core.calls.CallPathRecord(it == 0, outgoing = true) }
+        assertEquals("relayed 1 of 3 (33%), direct via prflx 0; left out: forced 0, unknown 0, answered 0", CallTest.pathShareLine(third))
+        val twoThirds = List(3) { com.vettid.core.calls.CallPathRecord(it != 0, outgoing = true) }
+        assertTrue(CallTest.pathShareLine(twoThirds).startsWith("relayed 2 of 3 (67%)"))
         val many = List(CallTest.PATH_RECENT + 3) { com.vettid.core.calls.CallPathRecord(it % 2 == 0) }
         val recent = CallTest.pathRecentLine(many).split(" ; ")
         assertEquals(CallTest.PATH_RECENT, recent.size)

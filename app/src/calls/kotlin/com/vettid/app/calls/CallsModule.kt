@@ -259,6 +259,12 @@ object CallsModule {
         }
     }
 
+    /** (C5) A wipe forgets a call-test build's path records, in memory too (lazy: nothing is built for it in other builds). */
+    @Provides
+    @dagger.multibindings.IntoSet
+    fun callPathsWipe(controller: dagger.Lazy<CallsController>): com.vettid.core.data.wipe.WipeHook =
+        com.vettid.core.data.wipe.WipeHook { if (TEST_BUILD) controller.get().forgetCallPathRecords() }
+
     @Provides
     fun callAccess(controller: CallsController): CallAccess = controller
 

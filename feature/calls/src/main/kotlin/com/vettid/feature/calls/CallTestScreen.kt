@@ -137,6 +137,7 @@ object CallTest {
             "incomingUnanswered" to unansweredLine(unanswered),
             "tapToRingMs" to tapToRingLine(tapToRing),
             "pathRecords" to pathRecordsLine(records),
+            "pathShare" to pathShareLine(records),
             "pathRecent" to pathRecentLine(records),
         )
     }
@@ -151,6 +152,28 @@ object CallTest {
         return "n=${records.size} direct ${records.count { it.relayed == false }} relayed $relayed (forced $forced) " +
             "unknown ${records.count { it.relayed == null }}"
     }
+
+    /**
+     * (C5) The share that needed TURN, over the calls this phone placed (each call between two test phones is placed by
+     * one of them, so adding up both phones' lines counts it once): `relayed x of y (z%), direct via prflx p; left out:
+     * forced f, unknown u, answered a`. A forced relay (this phone's switch) and a path never said are left out of y.
+     * Direct via prflx is uncertain: the other side's relay candidate may not have been signalled yet (or at all), so
+     * such a call may have gone through its relay. Clear paths on both phones after a run with the switch on: the
+     * other phone records a call this one forced as an ordinary relayed one.
+     */
+    fun pathShareLine(records: List<CallPathRecord>): String {
+        val out = records.filter { it.outgoing == true }
+        val forced = out.count { it.relayed == true && it.relayOnly }
+        val unknown = out.count { it.relayed == null }
+        val counted = out.filter { it.relayed != null && !(it.relayed == true && it.relayOnly) }
+        val relayed = counted.count { it.relayed == true }
+        val prflx = counted.count { it.relayed == false && it.reason == "prflx" }
+        val pct = if (counted.isEmpty()) "-" else "${(relayed * PERCENT + counted.size / 2) / counted.size}%"
+        return "relayed $relayed of ${counted.size} ($pct), direct via prflx $prflx; left out: forced $forced, " +
+            "unknown $unknown, answered ${records.size - out.size}"
+    }
+
+    private const val PERCENT = 100
 
     /** (C5) The newest [PATH_RECENT] kept calls, newest first, separated by " ; "; "-" with none. */
     fun pathRecentLine(records: List<CallPathRecord>): String =

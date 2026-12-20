@@ -328,6 +328,9 @@ class CallsController(
     /** (C5) Forgets [callPathRecords] (the call test screen, before a measurement). */
     fun clearCallPathRecords() = machine.clearPathRecords()
 
+    /** (C5) The wipe: forgets [callPathRecords] before the app's files go, so no later call writes them back. */
+    suspend fun forgetCallPathRecords() = machine.forgetPathRecords()
+
     /** The last 20 outgoing calls' tap-to-ring times, for the call test screen (memory only; a call-test build only). */
     val tapToRing: StateFlow<List<Long>> = machine.tapToRing
 
