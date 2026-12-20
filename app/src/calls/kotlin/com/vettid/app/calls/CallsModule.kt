@@ -235,6 +235,8 @@ object CallsModule {
         cover = appLock.coverFlow(scope),
         coveredNow = appLock::wouldShowLock,
         appInFront = { com.vettid.app.notify.AppForeground.visible },
+        // (C5) Call-test builds only: each connected call's path, kept on this phone for the call test screen.
+        pathLog = if (TEST_BUILD) PrefsCallPathLog(context) else null,
     ).also { controller ->
         // (C3) Nothing of an earlier process rings: its ringing notification, if one was left, goes.
         CallService.clearLeftover(context)

@@ -261,6 +261,8 @@ class CallsController(
      * When it can, the notification plays the ringtone; when it cannot, the app rings itself, as before.
      */
     private val notificationRings: () -> Boolean = { false },
+    /** (C5) Where a call-test build keeps each call's path ([callPathRecords]); used only when [testBuild]. */
+    private val pathLog: CallPathLog? = null,
 ) : CallAccess, CallServiceHost, CallScreenCalls {
     init {
         // What the app starts with is never a test configuration: those are switched on by hand, after the checks.
@@ -307,6 +309,7 @@ class CallsController(
         CallMachine(
             signalling, engines, scope, now, timings = timings, config = { mediaConfig }, vaultOpen = { vault.unlockedNow },
             keepTapToRing = testBuild,
+            pathLog = pathLog?.takeIf { testBuild },
         )
 
     /** The call, for the call screens. */
@@ -315,6 +318,15 @@ class CallsController(
 
     /** (C5) Direct or relayed, per call that connected since the process started. */
     val callPaths: StateFlow<CallPaths> = machine.paths
+
+    /**
+     * (C5) Each connected call's path and why, kept on this phone across restarts, for the call test screen: a call-test
+     * build only (empty in any other).
+     */
+    val callPathRecords: StateFlow<List<CallPathRecord>> = machine.pathRecords
+
+    /** (C5) Forgets [callPathRecords] (the call test screen, before a measurement). */
+    fun clearCallPathRecords() = machine.clearPathRecords()
 
     /** The last 20 outgoing calls' tap-to-ring times, for the call test screen (memory only; a call-test build only). */
     val tapToRing: StateFlow<List<Long>> = machine.tapToRing

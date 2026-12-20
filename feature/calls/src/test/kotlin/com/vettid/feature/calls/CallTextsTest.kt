@@ -151,6 +151,34 @@ class CallTextsTest {
         assertEquals("1", map["callsPathUnknown"])
     }
 
+    /** (C5) The kept calls' paths: a count line (forced relays apart) and the newest ten, newest first. */
+    @Test
+    fun theTestScreenShowsTheKeptPathRecords() {
+        val relay = com.vettid.core.calls.CandidateInfo("relay", "udp", "cellular")
+        val host = com.vettid.core.calls.CandidateInfo("host", "udp", "wifi")
+        val records = listOf(
+            com.vettid.core.calls.CallPathRecord(true, relay, host, relayOnly = true),
+            com.vettid.core.calls.CallPathRecord(true, relay, host),
+            com.vettid.core.calls.CallPathRecord(false, host, host),
+            com.vettid.core.calls.CallPathRecord(null),
+        )
+        val none = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics()).toMap()
+        assertEquals("n=0 direct 0 relayed 0 (forced 0) unknown 0", none["pathRecords"])
+        assertEquals("-", none["pathRecent"])
+        val map = CallTest.lines(true, MediaConfig(), CallState.Idle, CallDiagnostics(), CallsDiagnostics(), records = records).toMap()
+        assertEquals("n=4 direct 1 relayed 2 (forced 1) unknown 1", map["pathRecords"])
+        assertEquals(
+            "unknown (-) ; direct (host; host / udp / wifi | host / udp / wifi) ; " +
+                "relayed (this side; relay / udp / cellular | host / udp / wifi) ; " +
+                "relayed (forced; relay / udp / cellular | host / udp / wifi)",
+            map["pathRecent"],
+        )
+        val many = List(CallTest.PATH_RECENT + 3) { com.vettid.core.calls.CallPathRecord(it % 2 == 0) }
+        val recent = CallTest.pathRecentLine(many).split(" ; ")
+        assertEquals(CallTest.PATH_RECENT, recent.size)
+        assertEquals(many.last().toString(), recent.first())
+    }
+
     /** Review P2 of #128: the microphone prompt for answering goes when the call it was for is no longer ringing. */
     @Test
     fun aMicrophonePromptForAnAnswerEndsWithTheRinging() {
