@@ -138,6 +138,7 @@ object CallTest {
             "tapToRingMs" to tapToRingLine(tapToRing),
             "pathRecords" to pathRecordsLine(records),
             "pathShare" to pathShareLine(records),
+            "pathNote" to PATH_NOTE,
             "pathRecent" to pathRecentLine(records),
         )
     }
@@ -156,24 +157,33 @@ object CallTest {
     /**
      * (C5) The share that needed TURN, over the calls this phone placed (each call between two test phones is placed by
      * one of them, so adding up both phones' lines counts it once): `relayed x of y (z%), direct via prflx p; left out:
-     * forced f, unknown u, answered a`. A forced relay (this phone's switch) and a path never said are left out of y.
-     * Direct via prflx is uncertain: the other side's relay candidate may not have been signalled yet (or at all), so
-     * such a call may have gone through its relay. Clear paths on both phones after a run with the switch on: the
-     * other phone records a call this one forced as an ordinary relayed one.
+     * forced f, unknown u; answered a (forced here g)`. A forced relay (this phone's switch) and a path never said are
+     * left out of y. Direct via prflx is uncertain: the other side's relay candidate may not have been signaled yet (or
+     * at all), so such a call may have gone through its relay. g counts the answered calls this phone's switch forced:
+     * the caller counts each of them as an ordinary relayed call in its own share ([PATH_NOTE]).
      */
     fun pathShareLine(records: List<CallPathRecord>): String {
-        val out = records.filter { it.outgoing == true }
+        val out = records.filter { it.outgoing }
         val forced = out.count { it.relayed == true && it.relayOnly }
         val unknown = out.count { it.relayed == null }
         val counted = out.filter { it.relayed != null && !(it.relayed == true && it.relayOnly) }
         val relayed = counted.count { it.relayed == true }
         val prflx = counted.count { it.relayed == false && it.reason == "prflx" }
         val pct = if (counted.isEmpty()) "-" else "${(relayed * PERCENT + counted.size / 2) / counted.size}%"
+        val answered = records.filter { !it.outgoing }
+        val forcedHere = answered.count { it.relayed == true && it.relayOnly }
         return "relayed $relayed of ${counted.size} ($pct), direct via prflx $prflx; left out: forced $forced, " +
-            "unknown $unknown, answered ${records.size - out.size}"
+            "unknown $unknown; answered ${answered.size} (forced here $forcedHere)"
     }
 
     private const val PERCENT = 100
+
+    /**
+     * (C5) Shown on the screen: the other phone counts a call this phone forced through the relay as an ordinary relayed
+     * one, so a run with the switch on skews its share until both phones forget it.
+     */
+    const val PATH_NOTE =
+        "Clear paths on both phones after a run with relayOnly on: the other phone counts a forced call as relayed."
 
     /** (C5) The newest [PATH_RECENT] kept calls, newest first, separated by " ; "; "-" with none. */
     fun pathRecentLine(records: List<CallPathRecord>): String =

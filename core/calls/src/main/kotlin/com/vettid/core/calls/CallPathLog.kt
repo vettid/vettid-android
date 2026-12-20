@@ -20,8 +20,8 @@ data class CallPathRecord(
      * chosen counts as much as a network change or an ICE restart later on.
      */
     val changed: Boolean = false,
-    /** True for a call this phone placed, false for one it answered, null when not said (a record from before). */
-    val outgoing: Boolean? = null,
+    /** True for a call this phone placed, false for one it answered. */
+    val outgoing: Boolean = true,
 ) {
     /** `direct`, `relayed` or `unknown`. */
     val path: String get() = when (relayed) {
@@ -47,16 +47,12 @@ data class CallPathRecord(
         else -> directKind(local, remote)
     }
 
-    /** One line for the call test screen: `relayed (this side; relay / udp / cellular | host / udp)`. */
+    /** One line for the call test screen: `out relayed (this side; relay / udp / cellular | host / udp)`. */
     override fun toString(): String {
         val pair = if (local == null && remote == null) "" else "; ${local ?: "-"} | ${remote ?: "-"}"
         val more = if (changed) "; changed" else ""
-        val way = when (outgoing) {
-            true -> "out "
-            false -> "in "
-            null -> ""
-        }
-        return "$way$path ($reason$pair$more)"
+        val way = if (outgoing) OUT else IN
+        return "$way $path ($reason$pair$more)"
     }
 
     /** One line of [CallPathLog]'s stored form; [decode] reads it back. */
@@ -66,11 +62,7 @@ data class CallPathRecord(
         remote?.let(::encodeEnd).orEmpty(),
         if (relayOnly) FORCED else "",
         if (changed) CHANGED else "",
-        when (outgoing) {
-            true -> OUT
-            false -> IN
-            null -> ""
-        },
+        if (outgoing) OUT else IN,
     ).joinToString(SEP)
 
     companion object {
@@ -82,6 +74,7 @@ data class CallPathRecord(
         private const val OUTGOING_AT = 5
         private const val OUT = "out"
         private const val IN = "in"
+        private val WAYS = setOf(OUT, IN)
         private const val LOCAL = 1
         private const val REMOTE = 2
         private const val FORCED_AT = 3
@@ -118,15 +111,10 @@ data class CallPathRecord(
         fun decode(line: String): CallPathRecord? {
             val f = line.split(SEP)
             val path = f.firstOrNull()
-            if (f.size != FIELDS || path !in PATHS) return null
+            if (f.size != FIELDS || path !in PATHS || f[OUTGOING_AT] !in WAYS) return null
             val relayed = if (path == UNKNOWN) null else path == RELAYED
-            val outgoing = when (f[OUTGOING_AT]) {
-                OUT -> true
-                IN -> false
-                else -> null
-            }
             return CallPathRecord(
-                relayed, decodeEnd(f[LOCAL]), decodeEnd(f[REMOTE]), f[FORCED_AT] == FORCED, f[CHANGED_AT] == CHANGED, outgoing,
+                relayed, decodeEnd(f[LOCAL]), decodeEnd(f[REMOTE]), f[FORCED_AT] == FORCED, f[CHANGED_AT] == CHANGED, f[OUTGOING_AT] == OUT,
             )
         }
     }

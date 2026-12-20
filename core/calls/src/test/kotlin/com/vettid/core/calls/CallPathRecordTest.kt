@@ -31,9 +31,9 @@ class CallPathRecordTest {
 
     @Test
     fun theLineNamesThePathTheReasonAndThePair() {
-        assertEquals("relayed (this side; relay / udp / cellular | host / udp / wifi)", CallPathRecord(true, relay, host).toString())
-        assertEquals("direct (prflx; - | prflx / udp; changed)", CallPathRecord(false, null, prflx, changed = true).toString())
-        assertEquals("unknown (-)", CallPathRecord(null).toString())
+        assertEquals("out relayed (this side; relay / udp / cellular | host / udp / wifi)", CallPathRecord(true, relay, host).toString())
+        assertEquals("out direct (prflx; - | prflx / udp; changed)", CallPathRecord(false, null, prflx, changed = true).toString())
+        assertEquals("out unknown (-)", CallPathRecord(null).toString())
         assertEquals(
             "out relayed (other side; host / udp / wifi | relay / udp / cellular)",
             CallPathRecord(true, host, relay, outgoing = true).toString(),
@@ -50,8 +50,8 @@ class CallPathRecordTest {
             CallPathRecord(true, null, relay, outgoing = true),
             CallPathRecord(false, host, host, outgoing = false),
         )
-        assertEquals("relayed|relay,udp,cellular|host,udp,wifi|forced||", records[0].encode())
-        assertEquals("unknown|||||", records[2].encode())
+        assertEquals("relayed|relay,udp,cellular|host,udp,wifi|forced||out", records[0].encode())
+        assertEquals("unknown|||||out", records[2].encode())
         assertEquals("relayed||relay,udp,cellular|||out", records[3].encode())
         assertEquals("direct|host,udp,wifi|host,udp,wifi|||in", records[4].encode())
         assertEquals(records, CallPathLog.decode(CallPathLog.encode(records)))
@@ -64,7 +64,7 @@ class CallPathRecordTest {
     fun aFieldKeepsOnlyTheStacksWordsShape() {
         val odd = CandidateInfo("Relay|x,1.2.3.4", "UDP", "wifi-but-a-very-long-network-name")
         val stored = CallPathRecord(true, odd, null).encode()
-        assertEquals("relayed|relayx1234,udp,wifi-but-a-very-||||", stored)
+        assertEquals("relayed|relayx1234,udp,wifi-but-a-very-||||out", stored)
         assertEquals(CandidateInfo("relayx1234", "udp", "wifi-but-a-very-"), CallPathRecord.decode(stored)?.local)
     }
 
@@ -73,9 +73,11 @@ class CallPathRecordTest {
         assertNull(CallPathRecord.decode("relayed||||"))
         assertNull(CallPathRecord.decode("relayed|||||||"))
         assertNull(CallPathRecord.decode("sideways|||||"))
-        assertNull(CallPathRecord.decode("relayed|relay,udp||||")?.local)
-        assertNull(CallPathRecord.decode("relayed|||||sideways")?.outgoing)
-        val text = "direct|||||\ngarbage\n\nrelayed||||forced|"
-        assertEquals(listOf(CallPathRecord(false), CallPathRecord(true)), CallPathLog.decode(text))
+        assertNull(CallPathRecord.decode("relayed|relay,udp||||out")?.local)
+        // Placed or answered is always said: a line without it is not a record.
+        assertNull(CallPathRecord.decode("relayed|||||sideways"))
+        assertNull(CallPathRecord.decode("relayed|||||"))
+        val text = "direct|||||in\ngarbage\n\nrelayed||||forced|out\ndirect|||||"
+        assertEquals(listOf(CallPathRecord(false, outgoing = false), CallPathRecord(true)), CallPathLog.decode(text))
     }
 }
