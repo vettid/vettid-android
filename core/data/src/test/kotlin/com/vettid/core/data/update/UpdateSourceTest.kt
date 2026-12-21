@@ -12,7 +12,7 @@ class UpdateSourceTest {
     @Test
     fun theAddressesAreThePlans() {
         assertEquals("https://vettid.org/download/", production.updateDirect)
-        assertEquals("https://f-droid.org/packages/com.vettid.app/", production.updateFdroid)
+        assertEquals("https://vettid.org/fdroid/", production.updateFdroid)
         assertEquals("https://vettid.org/download/staging/", staging.updateDirect)
         assertEquals(null, staging.updateFdroid)
     }
@@ -28,7 +28,7 @@ class UpdateSourceTest {
     @Test
     fun aProductionBuildInstalledByAnFdroidClientOpensTheFdroidPage() {
         for (by in listOf("org.fdroid.fdroid", "org.fdroid.basic")) {
-            assertEquals("https://f-droid.org/packages/com.vettid.app/", UpdateSource.address(production) { by })
+            assertEquals("https://vettid.org/fdroid/", UpdateSource.address(production) { by })
         }
     }
 

@@ -28,7 +28,8 @@ data class Endpoints(
     val votesBase: String? = null,
     /**
      * (ANDROID-PLAN 0.1.153 §4 "Messages") Where "Get the update" sends this build ([UpdateSource]): its channel's download
-     * page, and for an install by an F-Droid client the F-Droid page ([updateFdroid]; none for staging, whatever installed it).
+     * page, and for an install by an F-Droid client vettid.org's F-Droid page, which lists both F-Droid sources, F-Droid
+     * proper and VettID's own repository (0.1.156; [updateFdroid]; none for staging, whatever installed it).
      */
     val updateDirect: String = PRODUCTION_DOWNLOAD,
     val updateFdroid: String? = FDROID_PAGE,
@@ -36,7 +37,7 @@ data class Endpoints(
     companion object {
         const val PRODUCTION_DOWNLOAD = "https://vettid.org/download/"
         const val STAGING_DOWNLOAD = "https://vettid.org/download/staging/"
-        const val FDROID_PAGE = "https://f-droid.org/packages/com.vettid.app/"
+        const val FDROID_PAGE = "https://vettid.org/fdroid/"
         const val PRODUCTION_RELAY = "https://relay.vettid.org"
         const val PRODUCTION_VOTES = "https://votes.vettid.org"
         const val STAGING_VOTES = "https://votes.staging.vettid.org"
