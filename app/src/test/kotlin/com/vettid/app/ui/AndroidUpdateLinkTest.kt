@@ -60,7 +60,7 @@ class AndroidUpdateLinkTest {
         for (by in listOf("org.fdroid.fdroid", "org.fdroid.basic")) {
             installedBy(by)
             assertNull(AndroidUpdateLink(activity, Endpoints.PRODUCTION).open())
-            assertEquals("https://f-droid.org/packages/com.vettid.app/", opened())
+            assertEquals("https://vettid.org/fdroid/", opened())
         }
     }
 
@@ -103,7 +103,7 @@ class AndroidUpdateLinkTest {
     @Test
     fun withNoAppForTheAddressItIsHandedBack() {
         installedBy("org.fdroid.basic")
-        assertEquals("https://f-droid.org/packages/com.vettid.app/", AndroidUpdateLink(activity, Endpoints.PRODUCTION).open())
+        assertEquals("https://vettid.org/fdroid/", AndroidUpdateLink(activity, Endpoints.PRODUCTION).open())
         assertNull(opened())
     }
 }
