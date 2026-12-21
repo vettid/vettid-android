@@ -525,20 +525,21 @@ pinned yet, so no build runs the check, and:
   `updateFdroid`; `UpdateSource` in `:core:data`): every staging build
   `https://vettid.org/download/staging/`; a production build installed by
   `org.fdroid.fdroid` or `org.fdroid.basic` `https://vettid.org/fdroid/`
-  (0.1.156), vettid.org's page listing both F-Droid sources, F-Droid proper and
-  VettID's own repository, since the installer is the same for both; any other
-  production build `https://vettid.org/download/`. No Play branch. The pull
-  request that pins a channel checks that each of its addresses serves, or is
-  set up to serve, that channel's application id under VettID's signer; the
+  (0.1.156), vettid.org's page listing its two F-Droid sources, F-Droid proper
+  and VettID's own repository, since the installer is the same for both; any
+  other production build `https://vettid.org/download/`. No Play branch. The
+  pull request that pins a channel checks that each of its addresses serves, or
+  is set up to serve, that channel's application id under VettID's signer; the
   release procedure checks the first pinned release at each address before it
   is announced; and before a change to the release list or the log's pins
   leaves installed builds unable to check it, every address they open already
   serves a newer build (same application id and signer, higher `versionCode`)
   that can. For `https://vettid.org/fdroid/`, serving means VettID's own
-  F-Droid repository lists the build under VettID's signer, and the page
-  carries that repository's add link with its fingerprint, the step that makes
-  it the app's preferred repository, and the direct APK; F-Droid proper listing
-  the build is not a condition.
+  F-Droid repository's signed index lists the build under VettID's signer and
+  its APK downloads, and the page carries that repository's add link with its
+  fingerprint, the step that makes it the app's preferred repository, and the
+  direct APK at `https://vettid.org/download/`; F-Droid proper listing the
+  build is not a condition.
 
 The listing texts and five phone screenshots are in `fastlane/metadata/android/en-US/`, drafted and
 awaiting owner approval. The screenshots are the debug app's screen catalog (`--es vettid.start
