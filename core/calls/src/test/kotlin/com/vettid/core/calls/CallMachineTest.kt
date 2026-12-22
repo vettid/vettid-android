@@ -1,5 +1,6 @@
 package com.vettid.core.calls
 
+import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.vault.CallReason
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,21 @@ class CallMachineTest {
         signalling.deliver(answer())
         runCurrent()
         assertEquals(emptyList<Long>(), m.tapToRing.value)
+    }
+
+    /** The call-test screen's ICE line: the servers the placed call was given, by scheme, with a TURN entry's credential flagged. */
+    @Test
+    fun aPlacedCallsServersAreSummarised() = runTest {
+        val servers = listOf(
+            CallWire.IceServer(listOf("stun:relay.example.test:3478")),
+            CallWire.IceServer(listOf("turn:relay.example.test:3478"), "user", "credential"),
+        )
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), servers) }
+        val m = machine()
+        assertNull("nothing before the call has servers", m.diagnostics.value.ice)
+        m.call("conn-1")
+        runCurrent()
+        assertEquals("stun:1 turn:1+cred", m.diagnostics.value.ice)
     }
 
     @Test

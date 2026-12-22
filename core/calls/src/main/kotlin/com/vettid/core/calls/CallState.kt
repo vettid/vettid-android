@@ -1,5 +1,6 @@
 package com.vettid.core.calls
 
+import com.vettid.core.crypto.call.CallWire
 import java.time.Duration
 import java.time.Instant
 
@@ -156,6 +157,11 @@ data class CallDiagnostics(
     val tapToRingingMs: Long? = null,
     /** From the answer (tapped here, or received) to the first media. */
     val answerToMediaMs: Long? = null,
+    /**
+     * The ICE servers this call was given, as [iceSummary] puts them: for the call-test screen, to tell whether the vault
+     * signed a TURN entry. Null before the call has its servers.
+     */
+    val ice: String? = null,
     val media: MediaDiagnostics? = null,
     /**
      * (C4, the lead's ruling GC #21848) The call ended because the other side applied a video add this device had rolled
@@ -238,3 +244,17 @@ enum class CallNotice {
  * so a line never reaches the next one.
  */
 data class CallLine(val notice: CallNotice, val callId: String?)
+
+/**
+ * The ICE servers [servers] in brief, per entry: each URL scheme with its count, and `+cred` when the entry carries a
+ * credential (a TURN entry the device may allocate with); `none` for no server. No host, port, username or credential.
+ */
+fun iceSummary(servers: List<CallWire.IceServer>): String =
+    if (servers.isEmpty()) {
+        "none"
+    } else {
+        servers.joinToString(" ") { s ->
+            val schemes = s.urls.groupingBy { it.substringBefore(':') }.eachCount().entries.joinToString(",") { "${it.key}:${it.value}" }
+            if (s.username != null && s.credential != null) "$schemes+cred" else schemes
+        }
+    }
