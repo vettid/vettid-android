@@ -503,24 +503,6 @@ internal class CallMachine(
         var peerOffer: Pair<ReceivedUpdate, Long>? = null
     }
 
-    init {
-        scope.launch { for (m in inbox) handle(m) }
-        scope.launch {
-            // The vault's events are listened to for as long as the process lives: whatever ends the collection
-            // (it should be nothing: the signalling refuses and counts what goes wrong), it starts again.
-            while (true) {
-                try {
-                    signalling.events.collect { inbox.send(Msg.Signal(it)) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
-                    restartsFlow.update { it + 1 }
-                }
-                delay(timings.relisten.toMillis())
-            }
-        }
-    }
-
     // --- the member ---
 
     /** The vault is locking or locked on this phone ([vaultOpen] false): nothing of a call starts. */
@@ -2570,6 +2552,28 @@ internal class CallMachine(
                 }
             } finally {
                 pendingEndsFlow.update { it - 1 }
+            }
+        }
+    }
+
+    // The inbox and the vault's events are read from here, the end of the class, once every property above is set:
+    // the scope runs on Dispatchers.Default, so a message can be handled before the constructor returns, and a
+    // property declared below this block would still be null or zero (or be reset by its own initializer).
+    // Keep every property above this block.
+    init {
+        scope.launch { for (m in inbox) handle(m) }
+        scope.launch {
+            // The vault's events are listened to for as long as the process lives: whatever ends the collection
+            // (it should be nothing: the signalling refuses and counts what goes wrong), it starts again.
+            while (true) {
+                try {
+                    signalling.events.collect { inbox.send(Msg.Signal(it)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                    restartsFlow.update { it + 1 }
+                }
+                delay(timings.relisten.toMillis())
             }
         }
     }

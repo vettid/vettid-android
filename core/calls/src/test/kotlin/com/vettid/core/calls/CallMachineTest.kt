@@ -2,11 +2,13 @@ package com.vettid.core.calls
 
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.vault.CallReason
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -1894,6 +1896,29 @@ class CallMachineTest {
         m.call("conn-1")
         runCurrent()
         assertEquals(CallPhase.CALLING, m.live().phase)
+    }
+
+    /**
+     * The app's scope runs on Dispatchers.Default, so the machine can handle a message before its constructor returns.
+     * An offer already waiting is handled there on an eager dispatcher: what it set must still stand once the
+     * constructor is done (a property initialized after the loop starts would be reset, or still null).
+     */
+    @Test
+    fun anOfferHandledBeforeTheConstructorReturnsIsKept() = runTest {
+        signalling.channel.send(offer())
+        open = true
+        val eager = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val m = CallMachine(
+            signalling, engines, eager, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
+            config = { MediaConfig() }, vaultOpen = { open },
+        )
+        assertEquals("the offer was handled in the constructor", CallPhase.INCOMING, m.live().phase)
+        val ring = m.timerGenForTest("RING_IN")
+        assertEquals(1L, ring)
+        m.answer()
+        runCurrent()
+        val connect = m.timerGenForTest("CONNECT")
+        assertTrue("each timer a generation of its own: ring $ring, connect $connect", connect != null && connect > ring!!)
     }
 
     private companion object {
