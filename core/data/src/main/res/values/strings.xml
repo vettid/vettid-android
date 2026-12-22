@@ -172,6 +172,10 @@
         <item quantity="one">%1$d thing</item>
         <item quantity="other">%1$d things</item>
     </plurals>
+    <plurals name="data_feed_calls_missed_count">
+        <item quantity="one">%1$d missed call</item>
+        <item quantity="other">%1$d missed calls</item>
+    </plurals>
     <string name="data_feed_grant_shared">%1$s shared an item with you</string>
     <string name="data_feed_grant_revoked">%1$s stopped sharing an item</string>
     <string name="data_feed_share_pending">Your %1$s rule for %2$s needs a decision</string>
