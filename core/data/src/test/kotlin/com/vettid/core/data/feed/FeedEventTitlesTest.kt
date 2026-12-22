@@ -130,6 +130,16 @@ class FeedEventTitlesTest {
         assertEquals(setOf("vault.pin_changed", "credential.recovered", "recovery.device_paired"), FeedKinds.HISTORY_ONLY)
         assertFalse(FeedKinds.historyOnly("recovery.completed"))
     }
+
+    @Test
+    fun mergedMissedCallsCountCalls() {
+        fun missed(count: Int?) = FeedItem("i", 1, "call.missed", "2026-12-22T12:00:00Z", "active", "high", connectionId = "c1", count = count)
+        assertEquals(FeedText(plural = R.plurals.data_feed_calls_missed_count, quantity = 7, args = listOf(7)), FeedKinds.supporting(missed(7), names))
+        assertEquals(FeedText(plural = R.plurals.data_feed_calls_missed_count, quantity = 2, args = listOf(2)), FeedKinds.supporting(missed(2), names))
+        assertNull(FeedKinds.supporting(missed(null), names)) // one missed call: its title says it all
+        assertNull(FeedKinds.supporting(missed(1), names))
+        assertEquals(FeedText(plural = R.plurals.data_feed_things, quantity = 3, args = listOf(3)), FeedKinds.supporting(item("message.received", connectionId = "c1").copy(count = 3), names))
+    }
 }
 
 /** VAULT-MESSAGING 0.65.0 §10.4: a challenge's feed text per purpose (as vettid-ios #154). */

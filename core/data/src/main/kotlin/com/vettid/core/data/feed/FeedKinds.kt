@@ -514,9 +514,9 @@ object FeedKinds {
 
     private val AGENT_USE = setOf("leash.item.run", "leash.item.proxy", "leash.item.read")
 
-    /** The row's second line: the item's name or the batch's "3 things"; null for none. */
+    /** The row's second line: the item's name or the batch's "3 things" ("3 missed calls" for merged missed calls); null for none. */
     fun supporting(item: FeedItem, names: FeedNames): FeedText? = when {
-        (item.count ?: 0) > 1 -> things(item.count ?: 0)
+        (item.count ?: 0) > 1 -> batch(item.kind, item.count ?: 0)
         item.kind == "guide" -> item.body?.takeIf { it.isNotBlank() }?.let { FeedText(literal = it.lineSequence().first()) }
         item.kind == "device.signer_changed" -> signerChange(item.ref)
         item.kind in VOTE_NAMED -> voteLine(item, names)
@@ -556,6 +556,14 @@ object FeedKinds {
     private const val REF_PASSWORD = "password"
 
     private fun things(n: Int) = FeedText(plural = R.plurals.data_feed_things, quantity = n, args = listOf(n))
+
+    /** A batch's count: merged missed calls count calls, the other kinds things. */
+    private fun batch(kind: String, n: Int) =
+        if (kind == "call.missed") {
+            FeedText(plural = R.plurals.data_feed_calls_missed_count, quantity = n, args = listOf(n))
+        } else {
+            things(n)
+        }
 
     /**
      * Where [item] leads, before checking that it still exists (the screen's ViewModel does that). [devices]: the ids of the
