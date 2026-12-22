@@ -480,6 +480,19 @@ class ApprovalDetailViewModel @Inject constructor(
         if (showsOutcome) ApprovalsDeciding.outcomeShown(key, false)
     }
 
+    /**
+     * Where [show] lays a document out: [Dispatchers.Default] (a test sets its own dispatcher, so that its scheduler runs
+     * this too).
+     */
+    @androidx.annotation.VisibleForTesting
+    internal var documentCompute: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.Default
+
+    // init-order: before the properties below on purpose: the document is marked as loading before [uiState] takes its
+    // first value, so the screen offers only Deny from the start; its fetch reads only what is above.
+    init {
+        loadDocument()
+    }
+
     private val resumed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** The end of the session this request renews, as the device list says now; null for a first request. */
@@ -625,13 +638,6 @@ class ApprovalDetailViewModel @Inject constructor(
             if (s.documentFor == key) s.copy(document = step, documentSeen = null, documentGeneration = s.documentGeneration + 1) else s
         }
     }
-
-    /**
-     * Where [show] lays a document out: [Dispatchers.Default] (a test sets its own dispatcher, so that its scheduler runs
-     * this too).
-     */
-    @androidx.annotation.VisibleForTesting
-    internal var documentCompute: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.Default
 
     private fun stepOf(checked: ApprovalDocument.Check): DocumentStep {
         return when (checked) {
@@ -1138,10 +1144,6 @@ class ApprovalDetailViewModel @Inject constructor(
                 }
             }
         }
-    }
-
-    init {
-        loadDocument()
     }
 
     init {
