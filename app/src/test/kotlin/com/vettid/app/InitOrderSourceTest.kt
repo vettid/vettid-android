@@ -109,6 +109,7 @@ internal object InitOrder {
             """companion|init|typealias|const|lateinit|inline|suspend|annotation|value|@|\}|$)""",
     )
 
+    @Suppress("NestedBlockDepth", "LoopWithTooManyJumpStatements") // one pass over the body's members
     fun violations(text: String): List<String> {
         val m = mask(text)
         val lineOf = lineIndex(m)
@@ -160,6 +161,7 @@ internal object InitOrder {
     }
 
     /** The end of the string, character or comment at [i], or [i] when none starts there. */
+    @Suppress("NestedBlockDepth") // a small lexer: nested comments
     private fun skip(s: String, i: Int): Int = when {
         s.startsWith("//", i) -> s.indexOf('\n', i).let { if (it < 0) s.length else it }
         s.startsWith("/*", i) -> {
@@ -188,6 +190,7 @@ internal object InitOrder {
         else -> i
     }
 
+    @Suppress("NestedBlockDepth") // a small lexer: raw strings and templates
     private fun stringEnd(s: String, i: Int): Int {
         val raw = s.startsWith("\"\"\"", i)
         val quote = if (raw) "\"\"\"" else "\""
@@ -231,6 +234,7 @@ internal object InitOrder {
     }
 
     /** The `{` that opens the body of the class whose header ends at [from], or null for a class without a body. */
+    @Suppress("NestedBlockDepth") // a small lexer: the header's brackets
     private fun bodyStart(m: String, from: Int): Int? {
         var depth = 0
         var k = from
@@ -267,9 +271,8 @@ internal object InitOrder {
         var lineStart = true
         for (k in open + 1 until close) {
             val c = m[k]
-            if (lineStart && depth == 0 && parens == 0 && !c.isWhitespace() && !CONTINUATION.containsMatchIn(m.substring(k, minOf(close, k + LOOK)))) {
-                starts += k
-            }
+            val atTop = lineStart && depth == 0 && parens == 0
+            if (atTop && !c.isWhitespace() && !continues(m, k, close)) starts += k
             when (c) {
                 '{' -> depth++
                 '}' -> depth--
@@ -280,6 +283,9 @@ internal object InitOrder {
         }
         return starts
     }
+
+    /** Whether the line at [k] continues the declaration above it (`= …`, `.call()`, an accessor). */
+    private fun continues(m: String, k: Int, close: Int): Boolean = CONTINUATION.containsMatchIn(m.substring(k, minOf(close, k + LOOK)))
 
     /** Whether the property declared at [start] (up to [end]) has a backing field: an initializer or a delegate before any accessor. */
     private fun hasField(m: String, start: Int, end: Int): Boolean {
