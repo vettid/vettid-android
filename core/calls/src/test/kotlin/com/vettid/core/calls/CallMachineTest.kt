@@ -148,6 +148,28 @@ class CallMachineTest {
         assertEquals("stun:1 turn:1+cred", m.diagnostics.value.ice)
     }
 
+    /** An incoming call's servers show only once it is answered (the callee gathers nothing before); each call starts empty. */
+    @Test
+    fun anIncomingCallsServersShowOnceAnsweredAndEachCallStartsEmpty() = runTest {
+        val m = machine()
+        signalling.startResult = {
+            PlacedCall(CALL_ID, T0.plusSeconds(45), listOf(CallWire.IceServer(listOf("turn:relay.example.test:3478"), "u", "c")))
+        }
+        m.call("conn-1")
+        runCurrent()
+        assertEquals("turn:1+cred", m.diagnostics.value.ice)
+        m.hangUp()
+        runCurrent()
+
+        signalling.deliver(offer("01JB2Z6V9K3M4N5P6Q7R8S9T70"))
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, m.live().phase)
+        assertNull("a new call starts with nothing, and a ringing one has no servers yet", m.diagnostics.value.ice)
+        m.answer()
+        runCurrent()
+        assertEquals("the offer's servers (none here)", "none", m.diagnostics.value.ice)
+    }
+
     @Test
     fun anOutgoingCallFromTheTapToTheHangUp() = runTest {
         val m = machine()

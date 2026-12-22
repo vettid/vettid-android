@@ -27,6 +27,13 @@ class IceSummaryTest {
         assertEquals("turn:1", iceSummary(listOf(CallWire.IceServer(listOf("turn:relay.example.test:3478")))))
     }
 
+    /** Anything but the four ICE schemes is "other", never the text itself. */
+    @Test
+    fun otherFormsAreNotEchoed() {
+        val odd = CallWire.IceServer(listOf("relay.example.test:3478", "relay.example.test", "TURN:relay.example.test"))
+        assertEquals("other:3", iceSummary(listOf(odd)))
+    }
+
     @Test
     fun nothingOfTheServerIsShown() {
         val s = iceSummary(listOf(stun, turn))
