@@ -11,7 +11,8 @@ import java.io.File
  * a property declared below it is set lets that work find the property null or zero, or see its value reset by the
  * initializer afterwards: the calls controller's ring lock did, a crash at first launch.
  *
- * So in main code no property with a backing field follows an `init` block in its class. Exempt: an `init` block made only
+ * So in the app's code (every source set but the tests') no property with a backing field follows an `init` block in its
+ * class or object. Not covered: work started from a property's own initializer. Exempt: an `init` block made only
  * of `check`/`require` calls, and one right under a `// init-order:` comment, which says why it must come where it is.
  */
 class InitOrderSourceTest {
@@ -19,7 +20,8 @@ class InitOrderSourceTest {
     fun noPropertyFollowsAnInitBlock() {
         val root = File("..").canonicalFile
         val dirs = listOf(File(root, "app")) + File(root, "core").listFiles().orEmpty() + File(root, "feature").listFiles().orEmpty()
-        val files = dirs.map { File(it, "src/main") }.filter { it.isDirectory }
+        val files = dirs.flatMap { File(it, "src").listFiles().orEmpty().toList() }
+            .filter { it.isDirectory && !it.name.contains("test", ignoreCase = true) }
             .flatMap { d -> d.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
         assertTrue("the source was not found from ${File(".").canonicalPath}", files.size > MIN_FILES)
         val hits = files.flatMap { f -> InitOrder.violations(f.readText()).map { "${f.relativeTo(root)}:$it" } }
@@ -70,6 +72,19 @@ class InitOrderSourceTest {
         """.trimIndent()
         assertEquals(emptyList<String>(), InitOrder.violations(clean))
 
+        // A companion object, an anonymous object, a header continued on the next line, an annotation with a target.
+        val more = "class H\n    @Inject constructor(s: S) {\n    init { go() }\n    @field:Volatile private var h = 0\n" +
+            "    companion object {\n        init { go() }\n        val c = 1\n    }\n}\n" +
+            "val o = object : Runnable {\n    init { go() }\n    val r = 1\n    override fun run() = Unit\n}\n"
+        assertEquals(
+            listOf(
+                "4: H.h follows the init block at line 3",
+                "7: Companion.c follows the init block at line 6",
+                "12: object.r follows the init block at line 11",
+            ),
+            InitOrder.violations(more),
+        )
+
         // A nested class is judged on its own.
         val nested = "class O {\n    val o = 1\n    class N {\n        init { go() }\n        val n = 2\n    }\n}\n"
         assertEquals(listOf("5: N.n follows the init block at line 4"), InitOrder.violations(nested))
@@ -82,9 +97,9 @@ class InitOrderSourceTest {
 
 /** The rule of [InitOrderSourceTest] over one Kotlin source text: its violations as "line: Class.property follows …". */
 internal object InitOrder {
-    private val HEADER = Regex("""\b(class|object)\s+(\w+)""")
+    private val HEADER = Regex("""\b(?:class|object)\s+(\w+)|\b(companion)\s+object\b|\bobject(?=\s*:)""")
     private val PROPERTY = Regex(
-        """^(?:@[\w.]+(?:\([^)\n]*\))?\s+)*(?:(?:private|internal|protected|public|override|open|final|const|lateinit|abstract)\s+)*""" +
+        """^(?:@[\w.:]+(?:\([^)\n]*\))?\s+)*(?:(?:private|internal|protected|public|override|open|final|const|lateinit|abstract)\s+)*""" +
             """(?:val|var)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(`?\w+`?)""",
     )
     private val INIT = Regex("""^init\s*\{""")
@@ -117,7 +132,8 @@ internal object InitOrder {
                 val init = firstInit ?: continue
                 if (NO_FIELD.containsMatchIn(p.value)) continue
                 if (hasField(m, start, starts.getOrElse(n + 1) { close })) {
-                    out += "$line: ${h.groupValues[2]}.${p.groupValues[1]} follows the init block at line $init"
+                    val name = h.groupValues[1].ifEmpty { if (h.groupValues[2].isNotEmpty()) "Companion" else "object" }
+                    out += "$line: $name.${p.groupValues[1]} follows the init block at line $init"
                 }
             }
         }
@@ -224,7 +240,10 @@ internal object InitOrder {
                 ')', ']' -> depth--
                 '{' -> if (depth == 0) return k
                 '}' -> if (depth == 0) return null
-                '\n' -> if (depth == 0 && NO_BODY.containsMatchIn(m.substring(k + 1, minOf(m.length, k + 1 + NO_BODY_LOOK)))) return null
+                '\n' -> if (depth == 0) {
+                    val next = m.substring(k + 1, minOf(m.length, k + 1 + NO_BODY_LOOK))
+                    if (!CONSTRUCTOR.containsMatchIn(next) && NO_BODY.containsMatchIn(next)) return null
+                }
             }
             k++
         }
@@ -315,6 +334,7 @@ internal object InitOrder {
     private val CONTINUATION = Regex("""^(=|\.|\?|:|by\s|get\b|set\b|private\s+set\b|internal\s+set\b|protected\s+set\b)""")
     private val ACCESSOR = Regex("""(get|set)\s*\(""")
     private val DELEGATE = Regex("""\sby\s""")
+    private val CONSTRUCTOR = Regex("""^\s*(?:@\w+\s+)*(?:(?:private|internal|protected|public)\s+)?constructor\b""")
     private const val NO_BODY_LOOK = 40
     private const val LOOK = 80
 }

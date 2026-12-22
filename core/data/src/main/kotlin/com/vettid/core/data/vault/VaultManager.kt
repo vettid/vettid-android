@@ -729,7 +729,7 @@ class VaultManager(
     private val deletedNoticeFlow = MutableStateFlow(local.deletedNotice)
 
     // init-order: before the properties below on purpose: the phase is set before anything is built that reads it; this
-    // block starts nothing and touches only what is above it.
+    // block starts nothing and reads only what is above it.
     init {
         // A process that finds the marker starts in "being deleted", before it reads anything (the watch starts with the
         // first read of the phase, [evaluate]).
@@ -5569,7 +5569,8 @@ class VaultManager(
         cancelled
     }
 
-    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    // Last in the class, after every property is initialized: what starts work on the scope at once, which runs on
+    // another thread and may read any property (InitOrderSourceTest).
     /** Asks known only from their feed item (ANDROID-PLAN 0.1.116 AA5) follow the feed in memory. */
     init {
         scope.launch { feed.items.collect { social.setFeedItems(it) } }
@@ -5816,8 +5817,6 @@ class VaultManager(
         }
     }
 
-    // Last in the class, after every property is initialized: what starts work on the scope at once, which runs on
-    // another thread and may read any property.
     init {
         // Release R (§11.14.10): a transfer this phone approved ends here 7 days after the approval.
         scope.launch { runCatching { checkKeptTransfer() } }
