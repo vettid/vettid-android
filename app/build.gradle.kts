@@ -1394,6 +1394,16 @@ androidComponents {
 tasks.withType<Test>().matching { it.name == "testFossReleaseUnitTest" }.configureEach {
     filter { includeTestsMatching("com.vettid.app.release.*") }
 }
+// The source scans in `src/test` (InitOrderSourceTest, HttpClientSourceTest, …) read the sources of every module and
+// source set, not only this variant's: those files are the tests' inputs too, so a change anywhere runs them again.
+tasks.withType<Test>().configureEach {
+    inputs.files(
+        fileTree(rootDir) {
+            include("app/src/**/*.kt", "core/*/src/**/*.kt", "feature/*/src/**/*.kt")
+            exclude("**/src/*test*/**", "**/src/*Test*/**")
+        },
+    ).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("scannedSources")
+}
 // AGP adds `src/test` to every variant's unit tests; the release's run none of them, so they are not compiled either.
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().matching { it.name == "compileFossReleaseUnitTestKotlin" }.configureEach {
     val shared = project.layout.projectDirectory.dir("src/test").asFile.path + File.separator

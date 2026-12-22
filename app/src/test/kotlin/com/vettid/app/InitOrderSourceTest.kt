@@ -12,8 +12,11 @@ import java.io.File
  * initializer afterwards: the calls controller's ring lock did, a crash at first launch.
  *
  * So in the app's code (every source set but the tests') no property with a backing field follows an `init` block in its
- * class or object. Not covered: work started from a property's own initializer. Exempt: an `init` block made only
- * of `check`/`require` calls, and one right under a `// init-order:` comment, which says why it must come where it is.
+ * class or object. Exempt: an `init` block made only of `check`/`require` calls (read as written: `check(start())` would
+ * pass), and one right under a `// init-order:` comment that says why it must come where it is.
+ *
+ * Not covered: work started from a property's own initializer (a `scope.launch` or an eager `stateIn` there, as in
+ * ApprovalDetailViewModel's `uiState`): it runs in the same order, and its reads are for review to judge.
  */
 class InitOrderSourceTest {
     @Test
@@ -85,6 +88,28 @@ class InitOrderSourceTest {
             InitOrder.violations(more),
         )
 
+        // The other shapes a declaration takes: an init's brace on the next line or an annotation before it; a modifier
+        // before an annotation; `>=` with no space; a val that a later init assigns; members after `;`; a plain object.
+        val shapes = "class S {\n    init\n    {\n        go()\n    }\n    private @Volatile var a = 0\n" +
+            "    val b: List<Int>= listOf()\n    val c: Int\n    init { c = 1 }\n    val d = 1; val e = 2\n}\n" +
+            "val p = object {\n    @Suppress(\"x\") init { go() }\n    val q = 1\n}\n"
+        assertEquals(
+            listOf(
+                "6: S.a follows the init block at line 2",
+                "7: S.b follows the init block at line 2",
+                "8: S.c follows the init block at line 2",
+                "10: S.d follows the init block at line 2",
+                "10: S.e follows the init block at line 2",
+                "14: object.q follows the init block at line 13",
+            ),
+            InitOrder.violations(shapes),
+        )
+
+        // An exemption gives its reason; a guard is read as written.
+        val reasons = "class U {\n    // init-order:\n    init { go() }\n    val g = 1\n}\n" +
+            "class V {\n    init { check(start()) }\n    val h = 1\n}\n"
+        assertEquals(listOf("4: U.g follows the init block at line 3"), InitOrder.violations(reasons))
+
         // A nested class is judged on its own.
         val nested = "class O {\n    val o = 1\n    class N {\n        init { go() }\n        val n = 2\n    }\n}\n"
         assertEquals(listOf("5: N.n follows the init block at line 4"), InitOrder.violations(nested))
@@ -97,12 +122,12 @@ class InitOrderSourceTest {
 
 /** The rule of [InitOrderSourceTest] over one Kotlin source text: its violations as "line: Class.property follows …". */
 internal object InitOrder {
-    private val HEADER = Regex("""\b(?:class|object)\s+(\w+)|\b(companion)\s+object\b|\bobject(?=\s*:)""")
+    private val HEADER = Regex("""\b(?:class|object)\s+(\w+)|\b(companion)\s+object\b|\bobject(?=\s*[:{])""")
     private val PROPERTY = Regex(
-        """^(?:@[\w.:]+(?:\([^)\n]*\))?\s+)*(?:(?:private|internal|protected|public|override|open|final|const|lateinit|abstract)\s+)*""" +
+        """^(?:(?:@[\w.:]+(?:\([^)\n]*\))?|private|internal|protected|public|override|open|final|const|lateinit|abstract)\s+)*""" +
             """(?:val|var)\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?(`?\w+`?)""",
     )
-    private val INIT = Regex("""^init\s*\{""")
+    private val INIT = Regex("""^(?:@[\w.:]+(?:\([^)\n]*\))?\s+)*init\s*\{""")
     private val GUARD = Regex("""\b(check|require|checkNotNull|requireNotNull)\s*\(""")
     private val NO_BODY = Regex(
         """^\s*(class|object|interface|fun|val|var|enum|sealed|data|private|internal|public|protected|abstract|open|override|""" +
@@ -123,7 +148,7 @@ internal object InitOrder {
             for ((n, start) in starts.withIndex()) {
                 val rest = m.substring(start, minOf(close, m.indexOf('\n', start).let { if (it < 0) close else it }))
                 val line = lineOf(start)
-                if (INIT.containsMatchIn(rest)) {
+                if (INIT.containsMatchIn(m.substring(start, minOf(close, start + LOOK)))) {
                     val brace = m.indexOf('{', start)
                     val body = m.substring(brace + 1, matching(m, brace))
                     if (firstInit == null && !guardsOnly(body) && !exempt(original, line)) firstInit = line
@@ -279,7 +304,8 @@ internal object InitOrder {
                 '(', '[' -> parens++
                 ')', ']' -> parens--
             }
-            lineStart = c == '\n' || (lineStart && (c == ' ' || c == '\t'))
+            // A line break or a `;` ends a declaration: what follows starts the next one.
+            lineStart = c == '\n' || (c == ';' && depth == 0 && parens == 0) || (lineStart && (c == ' ' || c == '\t'))
         }
         return starts
     }
@@ -287,7 +313,10 @@ internal object InitOrder {
     /** Whether the line at [k] continues the declaration above it (`= …`, `.call()`, an accessor). */
     private fun continues(m: String, k: Int, close: Int): Boolean = CONTINUATION.containsMatchIn(m.substring(k, minOf(close, k + LOOK)))
 
-    /** Whether the property declared at [start] (up to [end]) has a backing field: an initializer or a delegate before any accessor. */
+    /**
+     * Whether the property declared at [start] (up to [end]) has a backing field: an initializer or a delegate before any
+     * accessor, or neither and no accessor (an init block assigns it).
+     */
     private fun hasField(m: String, start: Int, end: Int): Boolean {
         var depth = 0
         for (k in start until end) {
@@ -298,10 +327,10 @@ internal object InitOrder {
                 depth != 0 -> Unit
                 ACCESSOR.matchesAt(m, k) && (k == 0 || !m[k - 1].isLetterOrDigit()) -> return false
                 DELEGATE.matchesAt(m, k) -> return true
-                c == '=' && m.getOrNull(k + 1) != '=' && (m.getOrNull(k - 1) ?: ' ') !in "=!<>" -> return true
+                c == '=' && m.getOrNull(k + 1) != '=' && (m.getOrNull(k - 1) ?: ' ') !in "=!" -> return true
             }
         }
-        return false
+        return true
     }
 
     /** Whether an `init` block's [body] (masked) holds only `check`/`require` calls. */
@@ -326,16 +355,17 @@ internal object InitOrder {
         return s.length
     }
 
-    /** Whether the comment lines right above line [line] (1-based) say `init-order:`. */
+    /** Whether the comment lines right above line [line] (1-based) say `init-order:` with a reason. */
     private fun exempt(lines: List<String>, line: Int): Boolean {
         var k = line - 2
         while (k >= 0 && lines[k].trimStart().startsWith("//")) {
-            if (lines[k].contains("init-order:")) return true
+            if (REASON.containsMatchIn(lines[k])) return true
             k--
         }
         return false
     }
 
+    private val REASON = Regex("""//\s*init-order:\s*\S""")
     private val NO_FIELD = Regex("""\b(const|lateinit|abstract)\s""")
     private val CONTINUATION = Regex("""^(=|\.|\?|:|by\s|get\b|set\b|private\s+set\b|internal\s+set\b|protected\s+set\b)""")
     private val ACCESSOR = Regex("""(get|set)\s*\(""")
