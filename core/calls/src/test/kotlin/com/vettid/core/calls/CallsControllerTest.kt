@@ -420,6 +420,7 @@ class CallsControllerTest {
         runCurrent()
         assertEquals("no collector failed", emptyList<Throwable>(), failures)
         assertEquals("the offer rings", CallPhase.INCOMING, (c.state.value as? CallState.Live)?.phase)
+        assertTrue("the opening read is out: ${vault.gateway.sent}", "list(200)" in vault.gateway.sent)
         assertEquals(CallAvailability.IN_CALL, c.availability.value)
     }
 
