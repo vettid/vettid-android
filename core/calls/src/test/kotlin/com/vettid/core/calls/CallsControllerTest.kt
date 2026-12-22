@@ -2026,6 +2026,8 @@ class CallsControllerTest {
             record("G", "ended", "in", reason = "busy") to CallOutcome.MISSED,
             record("H", "ended", "in", reason = "decline") to CallOutcome.DECLINED_HERE,
             record("I", "ended", "in", reason = "answered_elsewhere") to CallOutcome.ANSWERED_ELSEWHERE,
+            // (VAULT-MESSAGING 0.100.26) A call that couldn't be encrypted is a failed call, never a missed one.
+            record("N", "ended", "in", reason = "not_encrypted") to CallOutcome.FAILED,
             // The vault of S10 never times a ringing call out by itself: an old one is not ringing any more.
             record("J", "ringing", "in") to CallOutcome.MISSED,
             record("K", "ringing", "out") to CallOutcome.NOT_ANSWERED,

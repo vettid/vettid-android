@@ -686,7 +686,7 @@ internal class CallMachine(
             is Msg.Answered -> if (s != null && s.seq == m.seq) onAnswered(s)
             is Msg.RemoteApplied -> if (s != null && s.seq == m.seq) onRemoteApplied(s)
             is Msg.Gathering -> if (s != null && s.seq == m.seq && s.gathered == 0) timer(s, TimerKind.GATHER, timings.gather)
-            is Msg.Failed -> if (s != null && s.seq == m.seq && s.supersededBy == null) finish(s, m.reason, CallReason.FAILED)
+            is Msg.Failed -> if (s != null && s.seq == m.seq && s.supersededBy == null) finish(s, m.reason, wireReason(m.reason))
             is Msg.VideoHistoryDiffers -> if (s != null && s.seq == m.seq && s.supersededBy == null) endForAnUndoneAdd(s)
             is Msg.Timer -> if (s != null && s.seq == m.seq) onTimer(s, m.kind, m.gen)
             is Msg.Path -> if (s != null && s.seq == m.seq) onPath(s, m)
@@ -772,8 +772,11 @@ internal class CallMachine(
 
     private fun Session.launch(block: suspend () -> Unit): Job = CoroutineScope(scope.coroutineContext + job).launch { block() }
 
-    /** Creates the call's engine and listens to it. False (and the call ended) if the media stack cannot be used. */
-    private fun openEngine(s: Session): Boolean {
+    /**
+     * Creates the call's engine and listens to it. Null when it can be used; else the call is ended here, nothing
+     * sent, and this is how it ended (`NOT_ENCRYPTED` when the stack cannot encrypt).
+     */
+    private fun openEngine(s: Session): CallEnd? {
         val (engine, failure) = try {
             val c = config()
             s.relayOnly = c.relayOnly
@@ -785,11 +788,12 @@ internal class CallMachine(
         }
         s.engine = engine
         if (engine == null || failure != null) {
-            finish(s, failure ?: CallEnd.FAILED, null)
-            return false
+            val end = failure ?: CallEnd.FAILED
+            finish(s, end, null)
+            return end
         }
         s.launch { engine.events.collect { inbox.send(Msg.Media(s.seq, it)) } }
-        return true
+        return null
     }
 
     @Suppress("ReturnCount")
@@ -797,7 +801,7 @@ internal class CallMachine(
         val s = newSession(connectionId, CallDirection.OUTGOING)
         s.cameraRefused = cameraRefused
         publish(s)
-        if (!openEngine(s)) return
+        if (openEngine(s) != null) return
         val engine = s.engine ?: return
         // What this start offers (form 1: suite 1). The engine's cryptors are made for its first suite, the only
         // one the call can use: an answer that names another is refused by the engine, never remade for.
@@ -966,8 +970,9 @@ internal class CallMachine(
         s.phase = CallPhase.CONNECTING
         s.answeredAtMs = elapsedMs()
         publish(s)
-        if (!openEngine(s)) {
-            sendEnd(offer.callId, CallReason.FAILED)
+        openEngine(s)?.let { end ->
+            // openEngine sent nothing (the call is the offer's): the caller is told why, not_encrypted only for that.
+            sendEnd(offer.callId, wireReason(end))
             return
         }
         val engine = s.engine ?: return
@@ -1093,7 +1098,7 @@ internal class CallMachine(
                 }
             }
             is SignalEvent.AnswerRejected -> if (s != null && s.callId == e.callId && s.direction == CallDirection.OUTGOING) {
-                finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
+                finish(s, CallEnd.NOT_ENCRYPTED, CallReason.NOT_ENCRYPTED)
             }
             is SignalEvent.Ice -> if (s != null) onIceEvent(s, e)
             // With no session the end is remembered all the same: its offer may still come (VAULT-MESSAGING §8.4 gives no
@@ -1353,11 +1358,11 @@ internal class CallMachine(
     }
 
     /**
-     * What the other side's (or this member's other device's) `call.end` means here. (C2) The caller's
-     * `call.end{failed}` while this device still holds its track for a first decrypted frame is the caller's wrong
-     * `confirm`: the same text as the 20 s rule's, "couldn't be encrypted" (VAULT-MESSAGING "Key confirmation").
+     * (VAULT-MESSAGING 0.100.26) What the other side's (or this member's other device's) `call.end` means here:
+     * `not_encrypted` is always "couldn't be encrypted", in any phase; `failed` never is, while the call waits for its
+     * first decrypted frame too (this device's own 20 s rule says that).
      */
-    private fun ended(s: Session, reason: String): CallEnd = if (s.heldForDecrypt && reason == CallReason.FAILED) {
+    private fun ended(s: Session, reason: String): CallEnd = if (reason == CallReason.NOT_ENCRYPTED) {
         CallEnd.NOT_ENCRYPTED
     } else when (s.phase) {
         CallPhase.INCOMING -> RINGING_HERE[reason] ?: CallEnd.MISSED
@@ -1381,7 +1386,7 @@ internal class CallMachine(
             is MediaEvent.GatheringDone -> Unit
             is MediaEvent.Connection -> onConnection(s, e.state)
             is MediaEvent.Cryptor -> if (cryptorFailed(s, e)) {
-                finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
+                finish(s, CallEnd.NOT_ENCRYPTED, CallReason.NOT_ENCRYPTED)
             } else if (audioDecrypted(e) && s.heldForDecrypt) {
                 // Audio's first decrypted frame (GC #21779): a video frame does not lift the hold.
                 // The first frame decrypted: the caller holds the same keys. The member's own mute still applies.
@@ -1494,7 +1499,7 @@ internal class CallMachine(
             TimerKind.RING_IN -> if (s.phase == CallPhase.INCOMING) finish(s, CallEnd.MISSED, null)
             TimerKind.GATHER -> if (s.gathered == 0) finish(s, CallEnd.NO_ADDRESS, CallReason.FAILED)
             TimerKind.CONNECT -> if (s.phase == CallPhase.CONNECTING) finish(s, CallEnd.COULD_NOT_CONNECT, CallReason.FAILED)
-            TimerKind.DECRYPT -> if (s.heldForDecrypt) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
+            TimerKind.DECRYPT -> if (s.heldForDecrypt) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.NOT_ENCRYPTED)
             TimerKind.ICE_FLUSH -> flush(s)
             TimerKind.NET_SETTLE -> {
                 s.updateOwed = true
@@ -1744,7 +1749,7 @@ internal class CallMachine(
         if (m.error is CallSecurityException || m.error is MediaNotEncryptedException) {
             // (GC #21848 item 5) This device's own offer failed its own check (the SDP against its media): not encrypted,
             // never an ordinary failure retried.
-            finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
+            finish(s, CallEnd.NOT_ENCRYPTED, CallReason.NOT_ENCRYPTED)
             return
         }
         val e = m.error as? VaultOpException
@@ -2393,7 +2398,7 @@ internal class CallMachine(
             return
         }
         val since = s.secondVideoSinceMs ?: elapsedMs().also { s.secondVideoSinceMs = it }
-        if (elapsedMs() - since >= timings.videoStreamWindow.toMillis()) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.FAILED)
+        if (elapsedMs() - since >= timings.videoStreamWindow.toMillis()) finish(s, CallEnd.NOT_ENCRYPTED, CallReason.NOT_ENCRYPTED)
     }
 
     /**
@@ -2442,6 +2447,10 @@ internal class CallMachine(
             canSwitchCamera = s.engine?.canSwitchCamera == true,
         )
     }
+
+    /** The `call.end` reason this device sends for its own failure [end] (0.100.26): `not_encrypted` only for that. */
+    private fun wireReason(end: CallEnd): String =
+        if (end == CallEnd.NOT_ENCRYPTED) CallReason.NOT_ENCRYPTED else CallReason.FAILED
 
     /** Ends the call here; [tell] is the `call.end` reason for the vault, or null when nothing is to be sent. */
     private fun finish(s: Session, reason: CallEnd, tell: String?) {

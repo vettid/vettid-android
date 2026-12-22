@@ -1134,6 +1134,7 @@ class CallsController(
             CallReason.DECLINE to CallOutcome.DECLINED_HERE,
             CallReason.ANSWERED_ELSEWHERE to CallOutcome.ANSWERED_ELSEWHERE,
             CallReason.FAILED to CallOutcome.FAILED,
+            CallReason.NOT_ENCRYPTED to CallOutcome.FAILED,
         )
     }
 }

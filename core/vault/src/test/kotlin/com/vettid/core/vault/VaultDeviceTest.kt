@@ -4976,6 +4976,9 @@ class VaultDeviceTest {
             assertEquals("""{"call_id":"$callId","reason":"hangup"}""", String(ends[1].body))
             assertNull("only the hang-ups were sent again", deposits.poll(300, TimeUnit.MILLISECONDS))
             assertThrows(IllegalArgumentException::class.java) { runBlocking { api.callEnd(callId, "bored") } }
+            // (VAULT-MESSAGING 0.100.26) not_encrypted is a reason the app may send.
+            api.callEnd(callId, CallReason.NOT_ENCRYPTED)
+            assertEquals("""{"call_id":"$callId","reason":"not_encrypted"}""", String(v.open(nextDeposit().second).body))
 
             // No answer: one deposit.
             val e = runCatching { d.requestOnce("call.start", timeout = java.time.Duration.ofMillis(300)) }.exceptionOrNull()

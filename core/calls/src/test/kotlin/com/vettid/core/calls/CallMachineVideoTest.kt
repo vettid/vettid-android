@@ -395,6 +395,8 @@ class CallMachineVideoTest {
             advanceTimeBy(1_000)
         }
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+        // (VAULT-MESSAGING 0.100.26) The other side is told why.
+        assertEquals("end($CALL_ID, not_encrypted)", signalling.sent.last { it.startsWith("end") })
     }
 
 

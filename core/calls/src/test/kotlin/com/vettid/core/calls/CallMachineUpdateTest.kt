@@ -1020,6 +1020,8 @@ class CallMachineUpdateTest {
         m.networkChanged()
         advanceTimeBy(2_001)
         assertEquals(CallEnd.NOT_ENCRYPTED, (m.state.value as CallState.Ended).reason)
+        // (VAULT-MESSAGING 0.100.26) The other side is told why.
+        assertEquals("end($CALL_ID, not_encrypted)", signalling.sent.last { it.startsWith("end") })
     }
 }
 
