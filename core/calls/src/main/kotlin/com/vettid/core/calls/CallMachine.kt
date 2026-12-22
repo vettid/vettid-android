@@ -903,7 +903,7 @@ internal class CallMachine(
         s.formTwo = m.call.formTwo
         s.phase = CallPhase.CALLING
         s.canSendIce = true
-        diagnosticsFlow.update { it.copy(tapToPlacedMs = m.atMs - s.tappedAtMs) }
+        diagnosticsFlow.update { it.copy(tapToPlacedMs = m.atMs - s.tappedAtMs, ice = iceSummary(m.call.servers)) }
         val engine = s.engine ?: return
         // The vault's end for this very call may be among what arrived first: then no address is gathered for it (the
         // ICE servers are not asked with a dead call's credentials). The replay below ends it, or (a glare lost) lets its
@@ -987,6 +987,7 @@ internal class CallMachine(
         // (The pair on #473) The decrypt hold covers the camera too ([applyCamera]): nothing of it goes until the first
         // frame decrypts; the engine's camera is off until the machine turns it on.
         timer(s, TimerKind.MAX_CALL, timings.maxCall)
+        diagnosticsFlow.update { it.copy(ice = iceSummary(offer.servers)) }
         // The callee gathers no address before the member answers (CALLS-PLAN §2 step 6).
         s.lane.trySend {
             // The cryptors are made for the suite chosen when the offer was checked, the one the keys will be for.

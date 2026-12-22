@@ -1,5 +1,6 @@
 package com.vettid.core.calls
 
+import com.vettid.core.crypto.call.CallWire
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.vault.CallReason
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,43 @@ class CallMachineTest {
         signalling.deliver(answer())
         runCurrent()
         assertEquals(emptyList<Long>(), m.tapToRing.value)
+    }
+
+    /** The call-test screen's ICE line: the servers the placed call was given, by scheme, with a TURN entry's credential flagged. */
+    @Test
+    fun aPlacedCallsServersAreSummarised() = runTest {
+        val servers = listOf(
+            CallWire.IceServer(listOf("stun:relay.example.test:3478")),
+            CallWire.IceServer(listOf("turn:relay.example.test:3478"), "user", "credential"),
+        )
+        signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), servers) }
+        val m = machine()
+        assertNull("nothing before the call has servers", m.diagnostics.value.ice)
+        m.call("conn-1")
+        runCurrent()
+        assertEquals("stun:1 turn:1+cred", m.diagnostics.value.ice)
+    }
+
+    /** An incoming call's servers show only once it is answered (the callee gathers nothing before); each call starts empty. */
+    @Test
+    fun anIncomingCallsServersShowOnceAnsweredAndEachCallStartsEmpty() = runTest {
+        val m = machine()
+        signalling.startResult = {
+            PlacedCall(CALL_ID, T0.plusSeconds(45), listOf(CallWire.IceServer(listOf("turn:relay.example.test:3478"), "u", "c")))
+        }
+        m.call("conn-1")
+        runCurrent()
+        assertEquals("turn:1+cred", m.diagnostics.value.ice)
+        m.hangUp()
+        runCurrent()
+
+        signalling.deliver(offer("01JB2Z6V9K3M4N5P6Q7R8S9T70"))
+        runCurrent()
+        assertEquals(CallPhase.INCOMING, m.live().phase)
+        assertNull("a new call starts with nothing, and a ringing one has no servers yet", m.diagnostics.value.ice)
+        m.answer()
+        runCurrent()
+        assertEquals("the offer's servers (none here)", "none", m.diagnostics.value.ice)
     }
 
     @Test

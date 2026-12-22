@@ -1,5 +1,6 @@
 package com.vettid.core.calls
 
+import com.vettid.core.crypto.call.CallWire
 import java.time.Duration
 import java.time.Instant
 
@@ -162,6 +163,11 @@ data class CallDiagnostics(
      * back: the two sides' m-lines differ and no offer can reconcile them. Recorded, never shown as a security failure.
      */
     val endedForAnUndoneAdd: Boolean = false,
+    /**
+     * The ICE servers this call was given, as [iceSummary] puts them: for the call-test screen, to tell whether the vault
+     * signed a TURN entry. Null before the call has its servers, and for a call that ended before it got them.
+     */
+    val ice: String? = null,
 )
 
 /**
@@ -238,3 +244,21 @@ enum class CallNotice {
  * so a line never reaches the next one.
  */
 data class CallLine(val notice: CallNotice, val callId: String?)
+
+/**
+ * The ICE servers [servers] in brief, per entry: each URL scheme with its count, and `+cred` when the entry carries a
+ * credential (a TURN entry the device may allocate with); `none` for no server. Only the four ICE schemes are named, any
+ * other form is `other`: no host, port, username or credential, whatever the list holds.
+ */
+fun iceSummary(servers: List<CallWire.IceServer>): String =
+    if (servers.isEmpty()) {
+        "none"
+    } else {
+        servers.joinToString(" ") { s ->
+            val schemes = s.urls.groupingBy { u -> u.substringBefore(':', "").takeIf { it in ICE_SCHEMES } ?: "other" }
+                .eachCount().entries.joinToString(",") { "${it.key}:${it.value}" }
+            if (s.username != null && s.credential != null) "$schemes+cred" else schemes
+        }
+    }
+
+private val ICE_SCHEMES = setOf("stun", "stuns", "turn", "turns")

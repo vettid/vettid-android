@@ -120,6 +120,7 @@ object CallTest {
             "srtpCipher" to (m?.transport?.get("srtpCipher") ?: "-"),
             "dtlsPqcTrialInProcess" to (m?.dtlsPqcTrial?.toString() ?: "-"),
             "path" to (m?.relayed?.let { if (it) "relayed" else "direct" } ?: "-"),
+            "ice" to (d.ice ?: "-"),
             "localCandidate" to (m?.local?.toString() ?: "-"),
             "remoteCandidate" to (m?.remote?.toString() ?: "-"),
             "roundTripMs" to (m?.roundTripMs?.let { "%.0f".format(java.util.Locale.ROOT, it) } ?: "-"),
