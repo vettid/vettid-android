@@ -315,6 +315,8 @@ class CallMachineTest {
         val expected = mapOf(
             "decline" to CallEnd.DECLINED, "busy" to CallEnd.BUSY, "unavailable" to CallEnd.UNAVAILABLE,
             "failed" to CallEnd.FAILED, "hangup" to CallEnd.PEER_HUNG_UP, "timeout" to CallEnd.NO_ANSWER,
+            // (VAULT-MESSAGING 0.100.26) Only the other side's not_encrypted says the call couldn't be encrypted.
+            "not_encrypted" to CallEnd.NOT_ENCRYPTED,
         )
         val m = machine()
         for ((reason, end) in expected) {
@@ -750,17 +752,30 @@ class CallMachineTest {
         advanceTimeBy(2)
         assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
         assertTrue(engines.last.holding)
+        // (0.100.26) The caller is told why: not_encrypted, so it shows the same.
+        assertTrue(signalling.sent.toString(), "end(01JB2Z6V9K3M4N5P6Q7R8S9T70, not_encrypted)" in signalling.sent)
 
-        // The caller's call.end{failed} while this device is held (its wrong confirm): the same text.
+        // The caller's call.end{not_encrypted} while this device is held (its wrong confirm): the same text.
         m.dismiss()
         signalling.deliver(offer("01JB2Z6V9K3M4N5P6Q7R8S9T72", formTwo = true))
         runCurrent()
         m.answer()
         runCurrent()
         assertTrue("a form 2 call says so", m.live().formTwo)
-        signalling.deliver(SignalEvent.End("01JB2Z6V9K3M4N5P6Q7R8S9T72", CallReason.FAILED))
+        signalling.deliver(SignalEvent.End("01JB2Z6V9K3M4N5P6Q7R8S9T72", CallReason.NOT_ENCRYPTED))
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
+
+        // (0.100.26) The caller's call.end{failed} while held is a failure (no address, say), never "not encrypted".
+        m.dismiss()
+        signalling.deliver(offer("01JB2Z6V9K3M4N5P6Q7R8S9T73", formTwo = true))
+        runCurrent()
+        m.answer()
+        runCurrent()
+        assertTrue(engines.last.holding)
+        signalling.deliver(SignalEvent.End("01JB2Z6V9K3M4N5P6Q7R8S9T73", CallReason.FAILED))
+        runCurrent()
+        assertEquals(CallEnd.FAILED, m.ended().reason)
 
         // A form 1 offer (an S10 peer), even on a C2 vault: nothing held.
         m.dismiss()
@@ -846,8 +861,8 @@ class CallMachineTest {
             engine.emit(MediaEvent.Cryptor(MediaDirection.RECEIVE, state))
             runCurrent()
             assertEquals(state.name, CallEnd.NOT_ENCRYPTED, m.ended().reason)
-            // Ended, not repaired: the key is not set a second time.
-            assertEquals(listOf("end($CALL_ID, failed)"), signalling.sent)
+            // Ended, not repaired: the key is not set a second time. (0.100.26) The other side is told not_encrypted.
+            assertEquals(listOf("end($CALL_ID, not_encrypted)"), signalling.sent)
             assertEquals(1, engine.calls.count { it == "setKeys" })
             assertTrue(engine.closed)
         }
@@ -866,7 +881,7 @@ class CallMachineTest {
         signalling.deliver(answer())
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
-        assertEquals("end($CALL_ID, failed)", signalling.sent.last())
+        assertEquals("end($CALL_ID, not_encrypted)", signalling.sent.last())
         assertTrue(strict.last.closed)
 
         val other = FakeSignalling()
@@ -876,7 +891,7 @@ class CallMachineTest {
         callee.answer()
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, callee.ended().reason)
-        assertEquals(listOf("ringing($CALL_ID)", "end($CALL_ID, failed)"), other.sent)
+        assertEquals(listOf("ringing($CALL_ID)", "end($CALL_ID, not_encrypted)"), other.sent)
         assertTrue("no key was ever set", strict.last.calls.none { it == "setKeys" })
     }
 
@@ -897,7 +912,7 @@ class CallMachineTest {
         engine.streams = 2
         advanceTimeBy(1_001)
         assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
-        assertEquals("end($CALL_ID, failed)", signalling.sent.last())
+        assertEquals("end($CALL_ID, not_encrypted)", signalling.sent.last())
         assertTrue(engine.closed)
     }
 
@@ -1448,7 +1463,7 @@ class CallMachineTest {
         signalling.deliver(SignalEvent.AnswerRejected(CALL_ID))
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
-        assertEquals("end($CALL_ID, failed)", signalling.sent.last())
+        assertEquals("end($CALL_ID, not_encrypted)", signalling.sent.last())
         assertTrue(engines.last.calls.none { it == "setKeys" || it == "acceptAnswer" })
     }
 
@@ -1479,7 +1494,28 @@ class CallMachineTest {
         other.deliver(answer())
         runCurrent()
         assertEquals(CallEnd.NOT_ENCRYPTED, m2.ended().reason)
-        assertEquals("end($CALL_ID, failed)", other.sent.last())
+        assertEquals("end($CALL_ID, not_encrypted)", other.sent.last())
+    }
+
+    /**
+     * (VAULT-MESSAGING 0.100.26) The callee's engine cannot be used when the member answers: the caller is told
+     * not_encrypted when the stack cannot encrypt (its logging is on), failed for any other reason.
+     */
+    @Test
+    fun anEngineRefusedAtTheAnswerTellsTheCallerWhy() = runTest {
+        for ((thrown, reason) in listOf(
+            MediaLoggingException("debug output is enabled") to "not_encrypted",
+            IllegalStateException("no audio device") to "failed",
+        )) {
+            val sent = FakeSignalling()
+            val callee = machine(sent, FakeEngines(make = { throw thrown }))
+            sent.deliver(offer())
+            runCurrent()
+            callee.answer()
+            runCurrent()
+            assertEquals(reason, if (reason == "failed") CallEnd.FAILED else CallEnd.NOT_ENCRYPTED, callee.ended().reason)
+            assertEquals(reason, "end($CALL_ID, $reason)", sent.sent.last())
+        }
     }
 
     @Test
@@ -1596,7 +1632,8 @@ class CallMachineTest {
             talk(q)
             assertEquals(CallEnd.NOT_ENCRYPTED, (q.caller.state.value as CallState.Ended).reason)
             assertNull(q.callerEngines.last.suite)
-            assertEquals("the callee is told", CallEnd.FAILED, (q.callee.state.value as CallState.Ended).reason)
+            // (VAULT-MESSAGING 0.100.26) The callee is told why: not_encrypted, and shows the same.
+            assertEquals("the callee is told", CallEnd.NOT_ENCRYPTED, (q.callee.state.value as CallState.Ended).reason)
         }
     }
 

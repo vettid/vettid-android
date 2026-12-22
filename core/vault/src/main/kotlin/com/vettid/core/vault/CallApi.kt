@@ -95,7 +95,10 @@ object CallReason {
     const val ANSWERED_ELSEWHERE = "answered_elsewhere"
     const val UNAVAILABLE = "unavailable"
     const val FAILED = "failed"
-    val ALL = setOf(HANGUP, DECLINE, BUSY, TIMEOUT, ANSWERED_ELSEWHERE, UNAVAILABLE, FAILED)
+
+    /** (VAULT-MESSAGING 0.100.26) A call that could not be encrypted, sent by either device; [FAILED] is any other failure. */
+    const val NOT_ENCRYPTED = "not_encrypted"
+    val ALL = setOf(HANGUP, DECLINE, BUSY, TIMEOUT, ANSWERED_ELSEWHERE, UNAVAILABLE, FAILED, NOT_ENCRYPTED)
 }
 
 /**
