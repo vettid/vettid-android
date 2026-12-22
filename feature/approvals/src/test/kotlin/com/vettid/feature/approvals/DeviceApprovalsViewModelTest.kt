@@ -20,10 +20,13 @@ import com.vettid.core.testing.FakePairing
 import com.vettid.core.testing.FakeSocial
 import com.vettid.core.testing.FakeVault
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -671,6 +674,21 @@ class DeviceApprovalsViewModelTest {
         m.approve()
         runCurrent()
         assertEquals(DeviceOutcome.Approved("ok", AgentWay.RUN, pinRecorded = false, item = "Bank PIN"), m.uiState.value.outcome)
+    }
+
+    /**
+     * On the main thread the screen's collectors run while it is built (`Dispatchers.Main.immediate`): a run's cwd read
+     * started from there finds every property of the screen set (its retry waits were declared below the block that
+     * starts it, so the read never went out).
+     */
+    @Test
+    fun aCwdReadStartedWhileTheScreenIsBuiltGoesOut() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val run = heldRun("i1").copy(cwd = "/home/me")
+        val ways = Ways("""{"agent_id":"A","item_id":"i1","version":2,"ways":["use","run"],"run":{"programs":[],"each":true}}""")
+        val m = vm(heldAsk(run), ways = ways)
+        assertEquals("read while the screen was built", 1, ways.reads.size)
+        assertEquals(true, m.uiState.value.cwdAllowed)
     }
 
     /** Three failed reads of the settings end with the run deny only; a read that works on a retry allows it. */

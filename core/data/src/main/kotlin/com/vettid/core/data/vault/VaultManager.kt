@@ -728,6 +728,8 @@ class VaultManager(
     /** (0.1.54) "Your vault was deleted", once on "no vault": follows the account record. */
     private val deletedNoticeFlow = MutableStateFlow(local.deletedNotice)
 
+    // init-order: before the properties below on purpose: the phase is set before anything is built that reads it; this
+    // block starts nothing and reads only what is above it.
     init {
         // A process that finds the marker starts in "being deleted", before it reads anything (the watch starts with the
         // first read of the phase, [evaluate]).
@@ -1062,11 +1064,6 @@ class VaultManager(
         vaultOpen = { phaseFlow.value == AppPhase.Unlocked },
     )
 
-    /** Asks known only from their feed item (ANDROID-PLAN 0.1.116 AA5) follow the feed in memory. */
-    init {
-        scope.launch { feed.items.collect { social.setFeedItems(it) } }
-    }
-
     /**
      * The member's shared profile and the account's names (VAULT-MESSAGING 0.18.0 §10.8): the display name, and the
      * name change, which counts as an owner check for its PIN and password (§3.6.4).
@@ -1300,231 +1297,6 @@ class VaultManager(
             feed.releaseHeld() // the feed's events and arrivals held while the release was checked: notified now
         },
     )
-
-    init {
-        releaseUpdate.onGateChange = { c -> releasePause.onGate(c) }
-        scope.launch { runCatching { canary.load() } }
-        scope.launch { io { enclaveRecords.load() } }
-        // Before MEMBER-API 2.0.0 the app kept the account site's session cookies here; it never signs in now.
-        scope.launch { io { runCatching { File(app.noBackupFilesDir, LEGACY_SESSION_FILE).delete() } } }
-        // A leftover of the removed social.bin (its write went through a temporary file).
-        scope.launch { io { runCatching { File(app.noBackupFilesDir, SOCIAL_FILE + ".tmp").delete() } } }
-        // A leftover of the removed pending-asks.bin (its write went through a temporary file; the file itself is deleted by [social]).
-        scope.launch { io { runCatching { File(app.noBackupFilesDir, PENDING_ASKS_FILE + ".tmp").delete() } } }
-        // An older build kept the account snapshot and the name request in the record until a wipe: written again without.
-        scope.launch { io { runCatching { if (legacyOwnAccount && record.rewrite()) legacyOwnAccount = false } } }
-        scope.launch {
-            // Lists are re-read whenever the vault opens (unlock, end of onboarding, app start while unlocked).
-            val follower = PhaseFollower()
-            // The feed's opening when this collector received the phase: a late clear never touches a newer one.
-            var openingAtPhase = 0
-            // Every step runs even if one throws (fail secure); a lock's clears that failed run once more (PhaseSteps).
-            val phaseSteps = PhaseSteps.of(
-                replay = { p -> heldBack.releaseHeld(p).let { r -> replayHeldBack(r.events, r.wake) } },
-                forgetOpenVault = { social.forgetOpenVault() },
-                clearAttachments = { attachments.clear() },
-                clearItems = { items.clear() },
-                clearSharing = { sharing.clear() },
-                // A status read that could not be made is no close: what the release check holds is kept for the opening
-                // that may continue (ANDROID-PLAN 0.1.134); any other phase drops everything.
-                // Soft for Unreachable; nothing for a close reached after a newer opening ([OpeningSteps.clearFeed]).
-                clearFeed = { p -> openingSteps.clearFeed(p, openingAtPhase) },
-                clearDevices = { devices.clear() },
-                clearItemWays = { itemWays.clear() },
-                clearVotes = { votes.clear() },
-                clearPresence = { presence.clear() },
-                clearLocation = { location.clear() },
-                // Rule 3: the release check and its retries end with the lock, unless an opening was published since.
-                clearReleaseCheck = { p ->
-                    phaseFlow.unlessOpen {
-                        releaseUpdate.vaultClosed()
-                        // Not once open again: what that opening waits for may be its own (an earlier opening's, left, runs
-                        // its read or send once more, for the open vault).
-                        releasePause.reset()
-                    }
-                    // A status read that could not be made closes nothing: a waiting-asks replay held over a pause is kept
-                    // for the opening that may continue (ANDROID-PLAN 0.1.134 "Held"); a close drops it.
-                    openingSteps.dropReplayOnClose(p, openingAtPhase)
-                },
-                // The names, the full email and the photo: memory only, while the vault is open (ANDROID-PLAN §4).
-                ownProfile = { p ->
-                    when (OwnProfileStep.onPhase(p)) {
-                        OwnProfileStep.FORGET -> forgetOwnProfile()
-                        OwnProfileStep.READ -> readOwnProfile()
-                        OwnProfileStep.NONE -> Unit
-                    }
-                },
-            )
-            // An opening's steps ([PhaseSteps.onPhase]); [afterMissedClose]: a close conflated into it cleared its lists first.
-            suspend fun opened(afterMissedClose: Boolean) {
-                lockedHere = false
-                // (#19721 step 4) Each opening counts unanswered probes from none, and ends an "Unlock again" (an opening by a
-                // path other than the unlock's sealed result, which ended it already).
-                vaultGone.reset()
-                unlockAgainHold.opened(stillOpen = phaseFlow.value == AppPhase.Unlocked)
-                lockedElsewhereFlow.value = false
-                // First: events delivered from here on update the state it reopens (a throw below cannot skip it).
-                social.reopen() // the pending.list read below may merge again
-                resumeRelay() // after an unlock the notification service's connection comes back
-                // Rule 3: started at once, unless the release gate already pauses them (then read when it lifts), or the
-                // end of this opening's check already ran the reads it owed (they run once; again after a missed close,
-                // whose clears emptied what they read).
-                if (releaseUpdate.openingReadsDue(afterMissedClose)) openedReads(releaseUpdate.paused.value) { gatedReads() }
-                // A waiting-asks replay a pause kept across Unreachable (a new opening dropped it): run as the pause's lift
-                // would, now, or when the pause lifts or the owner check does (ANDROID-PLAN 0.1.134).
-                if (heldAskReplay.held()) releasePause.owedReads()
-                presence.start() // the member's presence policy
-                attachments.opened() // photos refused while closed are asked again; cleanups kept meanwhile go
-                location.resume() // the location shares this phone is the source of are taken up again
-                // The votes' sync the missed close's clear stopped, when the check's end already sent: started again now, or
-                // with the sends when the owner check lifts (while the check runs, its end starts it; while the gate pauses,
-                // nothing is sent and its lift decides).
-                val gateSent = !releaseUpdate.checking.value && !releaseUpdate.required.value && !releaseUpdate.paused.value
-                if (afterMissedClose && gateSent) releasePause.sendsAfterMissedClose({ sendsGated() }) { votes.startSync() }
-                // The release gate's check (Rule 3): the manifest is read by the opening itself
-                // (ReleaseUpdateManager.vaultOpened), not here.
-            }
-            // The only place a lock clears these: one failure on one phase never ends this collector (surviveEvent).
-            // The phase with its count of closes: a second lock behind one this collector still holds is a new value, and its
-            // clears run (a lock, an unlock and a lock again would otherwise look like no change).
-            phaseFlow.ticks.collectSurviving("phase") { tick ->
-                // Each close counts ([PhaseTick.closes]), so a lock the collector was not told of on its own (a lock, an
-                // unlock and a lock again, conflated) still comes as a new value and runs the lock's clears. One that ends
-                // Unlocked (a lock and an unlock, conflated) runs them too, then that opening's steps and its reads again.
-                val p = tick.phase
-                // (#19721 step 4) The vault left this phone (a wipe, a sign-out, a setup): Unlock again is over.
-                unlockAgainHold.onPhase(p)
-                // First, so that an opening published later is less likely to be taken for this phase's (the window between
-                // the value's delivery and this read is narrow, not closed: the late steps check the phase again).
-                openingAtPhase = feed.openingNumber
-                val step = follower.next(tick)
-                // Closed since it was open, and not by the member here: "Your vault is locked" (not at a cold start), also
-                // when the lock comes conflated (a second lock, or Unreachable after it).
-                if (lockedElsewhere(step, tick.closes, lockedHereClose)) lockedElsewhereFlow.value = true
-                phaseSteps.follow(p, step) { missed -> opened(missed) }
-            }
-        }
-        // The feed's owner-check items are the shell's notices (one source, ANDROID-PLAN 0.1.23, 6).
-        scope.launch { feed.items.collectSurviving("feed items") { ownerCheck.onFeed(it) } }
-        // Held or due (§3.6.3): no cached feed content is shown; after the check (here or on another device), a full read.
-        scope.launch {
-            var held = false
-            var wasGated = false
-            var previous: OwnerCheckView? = null
-            ownerCheck.ownerCheck.collectSurviving("owner check") { v ->
-                val now = OwnProfileStep.held(v)
-                val at = java.time.Instant.now()
-                // The previous value looked at again now: a deadline that passed with no new value was a pause (location's clocks).
-                val lifted = pauseLifted(previous, v, at)
-                // The value just before, for the waiting-asks replay (ANDROID-PLAN 0.1.132).
-                val before = previous
-                previous = v
-                // Presence is sent only while the check is neither due nor held: the probe is asked again when that ends.
-                val gated = v?.gated(at) == true
-                val gatedEnded = wasGated && !gated
-                wasGated = gated
-                // Kept first: nothing that throws below leaves it wrong for the next value.
-                val wasHeld = held
-                held = now
-                // (ANDROID-PLAN 0.1.132) A check passed with the vault open (counted at its source; never the one an
-                // unlock makes) ended the held or due state, also one known only from the clock: the asks still waiting
-                // are notified once, judged on a pending.list merged after now. The window opens here, before any launch.
-                // A pass learnt while a status read fails (another device's): kept for the opening if it continues
-                // ([HeldAskReplay], run by its owed reads); a close or a new opening drops it.
-                // The feed's opening first, then the phase: an opening between the two reads is never taken for this one.
-                val openingAtPass = feed.openingNumber
-                val unreachable = phaseFlow.value is AppPhase.Unreachable
-                val replayGen = record.generation.takeIf {
-                    WaitingAsksReplay.due(before, v, at, unlocked = phaseFlow.value == AppPhase.Unlocked || unreachable)
-                }
-                // Every clearing step runs even if one throws (fail secure); the first failure is rethrown after the last.
-                val steps = ClearSteps()
-                if (now && !wasHeld) {
-                    steps.step { feed.clear(endsOpening = false) } // the vault stays open: the opening goes on
-                    steps.step { devices.clear() }
-                    steps.step { itemWays.clear() }
-                    steps.step { votes.clear() }
-                    steps.step { presence.clear() } // held or due: no presence is asked or shown
-                    steps.step { location.clearReceived() } // held: no received position or incoming share is kept (L1b)
-                    steps.step { social.forgetPending() } // pending approvals and requests: memory only, not while held
-                    steps.step { attachments.clear() } // held or due: no photo or thumbnail kept (ANDROID-PLAN 0.1.39)
-                }
-                // A step after the clears (a feed clear closes the window), before any read is launched: the window notes
-                // what arrives from here on, and only a `pending.list` read begun from here on counts. If it fails, no replay.
-                var listMark = 0L
-                var replayToken = 0
-                var windowOpen = false
-                steps.step {
-                    listMark = social.pendingReadMark()
-                    if (replayGen != null) replayToken = feed.startReplayWindow()
-                    windowOpen = true
-                }
-                val replayFor = replayGen?.takeIf { windowOpen }
-                // (ANDROID-PLAN 0.1.134) The hold or the due state ended (marked by the owner check itself, before the value
-                // was published: onLift). A due state the clock alone began counts too ([pauseLifted] looks at the previous
-                // value again now), and a held value is gated, so this covers the hold's end.
-                val checkEnded = lifted || !now && wasHeld
-                // Open, the gate not pausing the reads, the feed not loaded: a full read is owed.
-                val feedOwed = phaseFlow.value == AppPhase.Unlocked && !releaseUpdate.paused.value && !feed.loaded
-                if (!now && wasHeld && phaseFlow.value == AppPhase.Unlocked) {
-                    // The feed's full read, then the replay when it is due (owner decisions of 2026-11-15).
-                    steps.step { launchAfterHoldPassed(replayFor, listMark, replayToken) }
-                    // Rule 3: the votes' work sends, so it waits for the release check too; the lists wait while the gate pauses
-                    // them. Both start when it ends or lifts ([ReleasePauseSteps]).
-                    if (!releaseUpdate.required.value) steps.step { votes.startSync() } // the votes the hold dropped, and the site
-                    steps.step { presence.start() } // the presence policy, again
-                    steps.step { attachments.opened() } // photos refused while held; the cleanups kept meanwhile
-                    steps.step { location.reopenReceived() } // the incoming shares the hold dropped
-                    // The lists the hold dropped: approvals and requests.
-                    if (!releaseUpdate.paused.value) steps.step { social.refreshAllQuietly() }
-                } else if (replayFor != null && unreachable) {
-                    // Not open now: the continued opening runs it ([releasePause] owed reads), after its own reads.
-                    steps.step {
-                        val due = HeldAskReplay.Due(replayFor, listMark, replayToken)
-                        when (openingSteps.placePassReplay(due, openingAtPass)) {
-                            OpeningSteps.PassReplay.HELD -> Unit
-                            OpeningSteps.PassReplay.LAUNCH -> launchAfterHoldPassed(replayFor, listMark, replayToken)
-                            OpeningSteps.PassReplay.DROP -> feed.endReplayWindow(replayToken) // closed since: nothing is read
-                        }
-                    }
-                } else if (replayFor != null) {
-                    // The due state known only from the clock ended (nothing was cleared): the read and the replay alone.
-                    steps.step { launchAfterHoldPassed(replayFor, listMark, replayToken) }
-                } else if (checkEnded && phaseFlow.value == AppPhase.Unlocked) {
-                    // (ANDROID-PLAN 0.1.134) Every lift reads the feed in full, which notifies nothing: what changed while due
-                    // is covered by it, so a later catch-up brings only what changed after (never judged by an item's `at`).
-                    steps.step { launchAfterHoldPassed(null, listMark, replayToken) }
-                } else if (!gated && feedOwed) {
-                    // A lift the owner check told the feed of (a full read owed) that this collector did not see as one (two
-                    // values conflated): the read starts here all the same (a catch-up of a feed not loaded reads in full).
-                    steps.step { feed.catchUp() }
-                }
-                // An open Devices & agents list or device page reads the list the hold cleared, or that the due check refused.
-                if (devicesReadAgain(wasHeld = wasHeld, held = now, gatedEnded = gatedEnded, phase = phaseFlow.value)) {
-                    steps.step { devices.checkCleared() }
-                }
-                // The check passed while the state stayed OK (no hold): presence was only not sent meanwhile; ask again.
-                if (gatedEnded && !wasHeld && phaseFlow.value == AppPhase.Unlocked) {
-                    steps.step { presence.start() }
-                    steps.step { attachments.opened() } // photos refused while the check was due
-                    steps.step { location.reopenReceived() } // events were not taken while the check was due
-                }
-                // Rule 3: the reads of a release gate's lift that came while the check was due or held run now.
-                if (gatedEnded) steps.step { releasePause.ownerCheckLifted() }
-                // Nor the member's own names, full email or photo; read again after the passed check.
-                steps.step {
-                    when (OwnProfileStep.onCheck(wasHeld = wasHeld, held = now, phase = phaseFlow.value)) {
-                        OwnProfileStep.FORGET -> forgetOwnProfile()
-                        OwnProfileStep.READ -> readOwnProfile()
-                        OwnProfileStep.NONE -> Unit
-                    }
-                }
-                // A check that came due pauses the location sharing, one that passed lets it go on (and a refused stop is tried again).
-                steps.step { location.onGateChanged(lifted) }
-                steps.finish()
-            }
-        }
-    }
 
     /**
      * (Rule 3) Nothing of the vault's features is read or taken in: the owner check is due or held (§3.6.3), or the release
@@ -1763,22 +1535,6 @@ class VaultManager(
         log = { android.util.Log.w("VaultManager", "transfer dropped: $it") },
     )
 
-    init {
-        // A lock that was pending when the process ended: locked here from the start, and tried again at once
-        // (whatever started the process: the app, the on-phone service, a push wake, the boot receiver, the pending
-        // lock's job), bound to the same unlock as before when it was bound (release L).
-        lockKeeper.resume()
-        if (lockKeeper.holdsPhone) markLockedHere()
-        scope.launch {
-            lockKeeper.notice.collectSurviving("lock notice") {
-                if (it !is LockNotice.Unconfirmed && pauseWanted) {
-                    pauseWanted = false
-                    pauseRelay()
-                }
-            }
-        }
-    }
-
     override val lockNotice: StateFlow<LockNotice> = lockKeeper.notice
 
     override fun retryLock() {
@@ -1935,7 +1691,6 @@ class VaultManager(
         }
         io { slots.attestation.keepRegistration(slot, contexts[i - 1]) }
     }
-
 
     /**
      * Drops the session after the vault forgot this device: fresh device keys for the next enrollment.
@@ -3574,7 +3329,6 @@ class VaultManager(
         steps.step { location.forget() }
         steps.finish()
     }
-
 
     /**
      * The member API said `410 vault_deleted` / `account_deleted` to a request this phone signed ([guard]); without the
@@ -5816,7 +5570,253 @@ class VaultManager(
     }
 
     // Last in the class, after every property is initialized: what starts work on the scope at once, which runs on
-    // another thread and may read any property.
+    // another thread and may read any property (InitOrderSourceTest).
+    /** Asks known only from their feed item (ANDROID-PLAN 0.1.116 AA5) follow the feed in memory. */
+    init {
+        scope.launch { feed.items.collect { social.setFeedItems(it) } }
+    }
+
+    init {
+        releaseUpdate.onGateChange = { c -> releasePause.onGate(c) }
+        scope.launch { runCatching { canary.load() } }
+        scope.launch { io { enclaveRecords.load() } }
+        // Before MEMBER-API 2.0.0 the app kept the account site's session cookies here; it never signs in now.
+        scope.launch { io { runCatching { File(app.noBackupFilesDir, LEGACY_SESSION_FILE).delete() } } }
+        // A leftover of the removed social.bin (its write went through a temporary file).
+        scope.launch { io { runCatching { File(app.noBackupFilesDir, SOCIAL_FILE + ".tmp").delete() } } }
+        // A leftover of the removed pending-asks.bin (its write went through a temporary file; the file itself is deleted by [social]).
+        scope.launch { io { runCatching { File(app.noBackupFilesDir, PENDING_ASKS_FILE + ".tmp").delete() } } }
+        // An older build kept the account snapshot and the name request in the record until a wipe: written again without.
+        scope.launch { io { runCatching { if (legacyOwnAccount && record.rewrite()) legacyOwnAccount = false } } }
+        scope.launch {
+            // Lists are re-read whenever the vault opens (unlock, end of onboarding, app start while unlocked).
+            val follower = PhaseFollower()
+            // The feed's opening when this collector received the phase: a late clear never touches a newer one.
+            var openingAtPhase = 0
+            // Every step runs even if one throws (fail secure); a lock's clears that failed run once more (PhaseSteps).
+            val phaseSteps = PhaseSteps.of(
+                replay = { p -> heldBack.releaseHeld(p).let { r -> replayHeldBack(r.events, r.wake) } },
+                forgetOpenVault = { social.forgetOpenVault() },
+                clearAttachments = { attachments.clear() },
+                clearItems = { items.clear() },
+                clearSharing = { sharing.clear() },
+                // A status read that could not be made is no close: what the release check holds is kept for the opening
+                // that may continue (ANDROID-PLAN 0.1.134); any other phase drops everything.
+                // Soft for Unreachable; nothing for a close reached after a newer opening ([OpeningSteps.clearFeed]).
+                clearFeed = { p -> openingSteps.clearFeed(p, openingAtPhase) },
+                clearDevices = { devices.clear() },
+                clearItemWays = { itemWays.clear() },
+                clearVotes = { votes.clear() },
+                clearPresence = { presence.clear() },
+                clearLocation = { location.clear() },
+                // Rule 3: the release check and its retries end with the lock, unless an opening was published since.
+                clearReleaseCheck = { p ->
+                    phaseFlow.unlessOpen {
+                        releaseUpdate.vaultClosed()
+                        // Not once open again: what that opening waits for may be its own (an earlier opening's, left, runs
+                        // its read or send once more, for the open vault).
+                        releasePause.reset()
+                    }
+                    // A status read that could not be made closes nothing: a waiting-asks replay held over a pause is kept
+                    // for the opening that may continue (ANDROID-PLAN 0.1.134 "Held"); a close drops it.
+                    openingSteps.dropReplayOnClose(p, openingAtPhase)
+                },
+                // The names, the full email and the photo: memory only, while the vault is open (ANDROID-PLAN §4).
+                ownProfile = { p ->
+                    when (OwnProfileStep.onPhase(p)) {
+                        OwnProfileStep.FORGET -> forgetOwnProfile()
+                        OwnProfileStep.READ -> readOwnProfile()
+                        OwnProfileStep.NONE -> Unit
+                    }
+                },
+            )
+            // An opening's steps ([PhaseSteps.onPhase]); [afterMissedClose]: a close conflated into it cleared its lists first.
+            suspend fun opened(afterMissedClose: Boolean) {
+                lockedHere = false
+                // (#19721 step 4) Each opening counts unanswered probes from none, and ends an "Unlock again" (an opening by a
+                // path other than the unlock's sealed result, which ended it already).
+                vaultGone.reset()
+                unlockAgainHold.opened(stillOpen = phaseFlow.value == AppPhase.Unlocked)
+                lockedElsewhereFlow.value = false
+                // First: events delivered from here on update the state it reopens (a throw below cannot skip it).
+                social.reopen() // the pending.list read below may merge again
+                resumeRelay() // after an unlock the notification service's connection comes back
+                // Rule 3: started at once, unless the release gate already pauses them (then read when it lifts), or the
+                // end of this opening's check already ran the reads it owed (they run once; again after a missed close,
+                // whose clears emptied what they read).
+                if (releaseUpdate.openingReadsDue(afterMissedClose)) openedReads(releaseUpdate.paused.value) { gatedReads() }
+                // A waiting-asks replay a pause kept across Unreachable (a new opening dropped it): run as the pause's lift
+                // would, now, or when the pause lifts or the owner check does (ANDROID-PLAN 0.1.134).
+                if (heldAskReplay.held()) releasePause.owedReads()
+                presence.start() // the member's presence policy
+                attachments.opened() // photos refused while closed are asked again; cleanups kept meanwhile go
+                location.resume() // the location shares this phone is the source of are taken up again
+                // The votes' sync the missed close's clear stopped, when the check's end already sent: started again now, or
+                // with the sends when the owner check lifts (while the check runs, its end starts it; while the gate pauses,
+                // nothing is sent and its lift decides).
+                val gateSent = !releaseUpdate.checking.value && !releaseUpdate.required.value && !releaseUpdate.paused.value
+                if (afterMissedClose && gateSent) releasePause.sendsAfterMissedClose({ sendsGated() }) { votes.startSync() }
+                // The release gate's check (Rule 3): the manifest is read by the opening itself
+                // (ReleaseUpdateManager.vaultOpened), not here.
+            }
+            // The only place a lock clears these: one failure on one phase never ends this collector (surviveEvent).
+            // The phase with its count of closes: a second lock behind one this collector still holds is a new value, and its
+            // clears run (a lock, an unlock and a lock again would otherwise look like no change).
+            phaseFlow.ticks.collectSurviving("phase") { tick ->
+                // Each close counts ([PhaseTick.closes]), so a lock the collector was not told of on its own (a lock, an
+                // unlock and a lock again, conflated) still comes as a new value and runs the lock's clears. One that ends
+                // Unlocked (a lock and an unlock, conflated) runs them too, then that opening's steps and its reads again.
+                val p = tick.phase
+                // (#19721 step 4) The vault left this phone (a wipe, a sign-out, a setup): Unlock again is over.
+                unlockAgainHold.onPhase(p)
+                // First, so that an opening published later is less likely to be taken for this phase's (the window between
+                // the value's delivery and this read is narrow, not closed: the late steps check the phase again).
+                openingAtPhase = feed.openingNumber
+                val step = follower.next(tick)
+                // Closed since it was open, and not by the member here: "Your vault is locked" (not at a cold start), also
+                // when the lock comes conflated (a second lock, or Unreachable after it).
+                if (lockedElsewhere(step, tick.closes, lockedHereClose)) lockedElsewhereFlow.value = true
+                phaseSteps.follow(p, step) { missed -> opened(missed) }
+            }
+        }
+        // The feed's owner-check items are the shell's notices (one source, ANDROID-PLAN 0.1.23, 6).
+        scope.launch { feed.items.collectSurviving("feed items") { ownerCheck.onFeed(it) } }
+        // Held or due (§3.6.3): no cached feed content is shown; after the check (here or on another device), a full read.
+        scope.launch {
+            var held = false
+            var wasGated = false
+            var previous: OwnerCheckView? = null
+            ownerCheck.ownerCheck.collectSurviving("owner check") { v ->
+                val now = OwnProfileStep.held(v)
+                val at = java.time.Instant.now()
+                // The previous value looked at again now: a deadline that passed with no new value was a pause (location's clocks).
+                val lifted = pauseLifted(previous, v, at)
+                // The value just before, for the waiting-asks replay (ANDROID-PLAN 0.1.132).
+                val before = previous
+                previous = v
+                // Presence is sent only while the check is neither due nor held: the probe is asked again when that ends.
+                val gated = v?.gated(at) == true
+                val gatedEnded = wasGated && !gated
+                wasGated = gated
+                // Kept first: nothing that throws below leaves it wrong for the next value.
+                val wasHeld = held
+                held = now
+                // (ANDROID-PLAN 0.1.132) A check passed with the vault open (counted at its source; never the one an
+                // unlock makes) ended the held or due state, also one known only from the clock: the asks still waiting
+                // are notified once, judged on a pending.list merged after now. The window opens here, before any launch.
+                // A pass learnt while a status read fails (another device's): kept for the opening if it continues
+                // ([HeldAskReplay], run by its owed reads); a close or a new opening drops it.
+                // The feed's opening first, then the phase: an opening between the two reads is never taken for this one.
+                val openingAtPass = feed.openingNumber
+                val unreachable = phaseFlow.value is AppPhase.Unreachable
+                val replayGen = record.generation.takeIf {
+                    WaitingAsksReplay.due(before, v, at, unlocked = phaseFlow.value == AppPhase.Unlocked || unreachable)
+                }
+                // Every clearing step runs even if one throws (fail secure); the first failure is rethrown after the last.
+                val steps = ClearSteps()
+                if (now && !wasHeld) {
+                    steps.step { feed.clear(endsOpening = false) } // the vault stays open: the opening goes on
+                    steps.step { devices.clear() }
+                    steps.step { itemWays.clear() }
+                    steps.step { votes.clear() }
+                    steps.step { presence.clear() } // held or due: no presence is asked or shown
+                    steps.step { location.clearReceived() } // held: no received position or incoming share is kept (L1b)
+                    steps.step { social.forgetPending() } // pending approvals and requests: memory only, not while held
+                    steps.step { attachments.clear() } // held or due: no photo or thumbnail kept (ANDROID-PLAN 0.1.39)
+                }
+                // A step after the clears (a feed clear closes the window), before any read is launched: the window notes
+                // what arrives from here on, and only a `pending.list` read begun from here on counts. If it fails, no replay.
+                var listMark = 0L
+                var replayToken = 0
+                var windowOpen = false
+                steps.step {
+                    listMark = social.pendingReadMark()
+                    if (replayGen != null) replayToken = feed.startReplayWindow()
+                    windowOpen = true
+                }
+                val replayFor = replayGen?.takeIf { windowOpen }
+                // (ANDROID-PLAN 0.1.134) The hold or the due state ended (marked by the owner check itself, before the value
+                // was published: onLift). A due state the clock alone began counts too ([pauseLifted] looks at the previous
+                // value again now), and a held value is gated, so this covers the hold's end.
+                val checkEnded = lifted || !now && wasHeld
+                // Open, the gate not pausing the reads, the feed not loaded: a full read is owed.
+                val feedOwed = phaseFlow.value == AppPhase.Unlocked && !releaseUpdate.paused.value && !feed.loaded
+                if (!now && wasHeld && phaseFlow.value == AppPhase.Unlocked) {
+                    // The feed's full read, then the replay when it is due (owner decisions of 2026-11-15).
+                    steps.step { launchAfterHoldPassed(replayFor, listMark, replayToken) }
+                    // Rule 3: the votes' work sends, so it waits for the release check too; the lists wait while the gate pauses
+                    // them. Both start when it ends or lifts ([ReleasePauseSteps]).
+                    if (!releaseUpdate.required.value) steps.step { votes.startSync() } // the votes the hold dropped, and the site
+                    steps.step { presence.start() } // the presence policy, again
+                    steps.step { attachments.opened() } // photos refused while held; the cleanups kept meanwhile
+                    steps.step { location.reopenReceived() } // the incoming shares the hold dropped
+                    // The lists the hold dropped: approvals and requests.
+                    if (!releaseUpdate.paused.value) steps.step { social.refreshAllQuietly() }
+                } else if (replayFor != null && unreachable) {
+                    // Not open now: the continued opening runs it ([releasePause] owed reads), after its own reads.
+                    steps.step {
+                        val due = HeldAskReplay.Due(replayFor, listMark, replayToken)
+                        when (openingSteps.placePassReplay(due, openingAtPass)) {
+                            OpeningSteps.PassReplay.HELD -> Unit
+                            OpeningSteps.PassReplay.LAUNCH -> launchAfterHoldPassed(replayFor, listMark, replayToken)
+                            OpeningSteps.PassReplay.DROP -> feed.endReplayWindow(replayToken) // closed since: nothing is read
+                        }
+                    }
+                } else if (replayFor != null) {
+                    // The due state known only from the clock ended (nothing was cleared): the read and the replay alone.
+                    steps.step { launchAfterHoldPassed(replayFor, listMark, replayToken) }
+                } else if (checkEnded && phaseFlow.value == AppPhase.Unlocked) {
+                    // (ANDROID-PLAN 0.1.134) Every lift reads the feed in full, which notifies nothing: what changed while due
+                    // is covered by it, so a later catch-up brings only what changed after (never judged by an item's `at`).
+                    steps.step { launchAfterHoldPassed(null, listMark, replayToken) }
+                } else if (!gated && feedOwed) {
+                    // A lift the owner check told the feed of (a full read owed) that this collector did not see as one (two
+                    // values conflated): the read starts here all the same (a catch-up of a feed not loaded reads in full).
+                    steps.step { feed.catchUp() }
+                }
+                // An open Devices & agents list or device page reads the list the hold cleared, or that the due check refused.
+                if (devicesReadAgain(wasHeld = wasHeld, held = now, gatedEnded = gatedEnded, phase = phaseFlow.value)) {
+                    steps.step { devices.checkCleared() }
+                }
+                // The check passed while the state stayed OK (no hold): presence was only not sent meanwhile; ask again.
+                if (gatedEnded && !wasHeld && phaseFlow.value == AppPhase.Unlocked) {
+                    steps.step { presence.start() }
+                    steps.step { attachments.opened() } // photos refused while the check was due
+                    steps.step { location.reopenReceived() } // events were not taken while the check was due
+                }
+                // Rule 3: the reads of a release gate's lift that came while the check was due or held run now.
+                if (gatedEnded) steps.step { releasePause.ownerCheckLifted() }
+                // Nor the member's own names, full email or photo; read again after the passed check.
+                steps.step {
+                    when (OwnProfileStep.onCheck(wasHeld = wasHeld, held = now, phase = phaseFlow.value)) {
+                        OwnProfileStep.FORGET -> forgetOwnProfile()
+                        OwnProfileStep.READ -> readOwnProfile()
+                        OwnProfileStep.NONE -> Unit
+                    }
+                }
+                // A check that came due pauses the location sharing, one that passed lets it go on (and a refused stop is tried again).
+                steps.step { location.onGateChanged(lifted) }
+                steps.finish()
+            }
+        }
+    }
+
+    init {
+        // A lock that was pending when the process ended: locked here from the start, and tried again at once
+        // (whatever started the process: the app, the on-phone service, a push wake, the boot receiver, the pending
+        // lock's job), bound to the same unlock as before when it was bound (release L).
+        lockKeeper.resume()
+        if (lockKeeper.holdsPhone) markLockedHere()
+        scope.launch {
+            lockKeeper.notice.collectSurviving("lock notice") {
+                if (it !is LockNotice.Unconfirmed && pauseWanted) {
+                    pauseWanted = false
+                    pauseRelay()
+                }
+            }
+        }
+    }
+
     init {
         // Release R (§11.14.10): a transfer this phone approved ends here 7 days after the approval.
         scope.launch { runCatching { checkKeptTransfer() } }

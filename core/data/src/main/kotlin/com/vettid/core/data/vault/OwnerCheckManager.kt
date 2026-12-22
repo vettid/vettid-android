@@ -371,19 +371,6 @@ class OwnerCheckManager(
     /** Counts the lock, wipe and unlock events a read must not outlive: a result is dropped if it changed during the read. */
     private val epoch = java.util.concurrent.atomic.AtomicInteger()
 
-    init {
-        // (ANDROID-PLAN 0.1.95) The other operations that count as failed checks (§3.6.4) spend the same estimate.
-        CheckSink.counter = object : CheckSink.Counter {
-            override fun answered() {
-                spendEstimate()
-            }
-
-            override fun unanswered() {
-                spendEstimate() // it may have counted; the owner check's own type is not in the list (see [failed])
-            }
-        }
-    }
-
     /** One try less in the estimate (never below 0); the new estimate. */
     private fun spendEstimate(): Int {
         estimate = (estimate - 1).coerceAtLeast(0)
@@ -1023,6 +1010,20 @@ class OwnerCheckManager(
 
     @Serializable
     private data class SavedCounts(val messages: Int = 0, val requests: Int = 0, val calls: Int = 0, val other: Int = 0)
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        // (ANDROID-PLAN 0.1.95) The other operations that count as failed checks (§3.6.4) spend the same estimate.
+        CheckSink.counter = object : CheckSink.Counter {
+            override fun answered() {
+                spendEstimate()
+            }
+
+            override fun unanswered() {
+                spendEstimate() // it may have counted; the owner check's own type is not in the list (see [failed])
+            }
+        }
+    }
 
     companion object {
         const val REASON_OWNER_CHECK = "owner_check"

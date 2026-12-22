@@ -251,42 +251,6 @@ class TransferInViewModel @Inject constructor(
      */
     private var inputAttempt = 0
 
-    init {
-        // (GC #20806) The cancel's notice belongs to the comparison screen: it goes when the transfer ends (the step leaves it).
-        viewModelScope.launch {
-            state.collect {
-                if ((it.cancelNotice != null || it.cancelUnknown) && it.step != TransferInStep.COMPARE) {
-                    state.update { s -> s.copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
-                }
-                // (review L1) From the settlement window no cancel is offered: "try again" would be wrong, the move ends.
-                if (it.cancelNotice == CancelNotice.NOT_REACHED && it.settling) {
-                    state.update { s -> s.copy(cancelNotice = CancelNotice.REFUSED) }
-                }
-            }
-        }
-        // (A6 audit N1) A transfer that waits for the old phone (a restart, or the screen left): its code again, waiting.
-        viewModelScope.launch {
-            val (since, turn) = drops.count to confirmations
-            val w = try {
-                move.transferInWaiting()
-            } catch (_: VaultFailure) {
-                null
-            }
-            state.update { it.copy(reading = false) }
-            // A drop or a confirmation (or a new start) since the read began owns the screen: what it saw writes nothing.
-            if (since != drops.count || turn != confirmations) return@launch
-            if (w == null) return@launch toldStoppedMove().also { toldStoppedDevice() }
-            // (ANDROID-PLAN 0.1.141) Also when the member went on to scan or paste meanwhile, unless a code of theirs is being
-            // checked or waits behind the confirmation (that path shows the waiting transfer itself).
-            val s = state.value
-            val first = s.step == TransferInStep.INTRO || s.step == TransferInStep.SCAN || s.step == TransferInStep.PASTE
-            val theirs = s.busy || s.confirmCancel
-            if (s.busy && first) readBackSkipped = true
-            if (!first || theirs || waiter?.isActive == true) return@launch
-            resumeWaiting(w)
-        }
-    }
-
     /** The waiting transfer [w] on screen again: its code, the countdown from its stored start, and the wait for its approval. */
     private fun resumeWaiting(w: TransferInWaiting) {
         readBackSkipped = false
@@ -1158,7 +1122,6 @@ class TransferInViewModel @Inject constructor(
         }
     }
 
-
     /**
      * A drop's failed save stopped this phone's transfer device ([abandon]): told as a confirmed cancel's unknown state
      * ([cancelUnknown]) on a first step with no code check busy (a busy one closes it out when it starts nothing:
@@ -1189,6 +1152,43 @@ class TransferInViewModel @Inject constructor(
 
     override fun finish() {
         viewModelScope.launch { vault.finishSetup() }
+    }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        // (GC #20806) The cancel's notice belongs to the comparison screen: it goes when the transfer ends (the step leaves it).
+        viewModelScope.launch {
+            state.collect {
+                if ((it.cancelNotice != null || it.cancelUnknown) && it.step != TransferInStep.COMPARE) {
+                    state.update { s -> s.copy(cancelNotice = null, cancelUnknown = false, cancelStopped = false) }
+                }
+                // (review L1) From the settlement window no cancel is offered: "try again" would be wrong, the move ends.
+                if (it.cancelNotice == CancelNotice.NOT_REACHED && it.settling) {
+                    state.update { s -> s.copy(cancelNotice = CancelNotice.REFUSED) }
+                }
+            }
+        }
+        // (A6 audit N1) A transfer that waits for the old phone (a restart, or the screen left): its code again, waiting.
+        viewModelScope.launch {
+            val (since, turn) = drops.count to confirmations
+            val w = try {
+                move.transferInWaiting()
+            } catch (_: VaultFailure) {
+                null
+            }
+            state.update { it.copy(reading = false) }
+            // A drop or a confirmation (or a new start) since the read began owns the screen: what it saw writes nothing.
+            if (since != drops.count || turn != confirmations) return@launch
+            if (w == null) return@launch toldStoppedMove().also { toldStoppedDevice() }
+            // (ANDROID-PLAN 0.1.141) Also when the member went on to scan or paste meanwhile, unless a code of theirs is being
+            // checked or waits behind the confirmation (that path shows the waiting transfer itself).
+            val s = state.value
+            val first = s.step == TransferInStep.INTRO || s.step == TransferInStep.SCAN || s.step == TransferInStep.PASTE
+            val theirs = s.busy || s.confirmCancel
+            if (s.busy && first) readBackSkipped = true
+            if (!first || theirs || waiter?.isActive == true) return@launch
+            resumeWaiting(w)
+        }
     }
 
     internal companion object {

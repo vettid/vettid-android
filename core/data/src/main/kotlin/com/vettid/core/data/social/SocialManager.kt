@@ -124,11 +124,6 @@ class SocialManager internal constructor(
     /** Whether the leftover pending-asks file is still there (its delete failed); guarded by [localLock]. */
     private var leftoverPending = true
 
-    init {
-        runCatching { obsoleteStore?.clear() }
-        deleteLeftoverPending()
-    }
-
     @Suppress("TooGenericExceptionCaught") // best effort: whatever the store throws, the caller goes on
     private fun deleteLeftoverPending() = synchronized(localLock) {
         if (!leftoverPending) return@synchronized
@@ -368,16 +363,6 @@ class SocialManager internal constructor(
     override val answerOutcomes: StateFlow<Map<String, AnswerOutcome>> =
         combine(answeredFlow, approvals) { noted, list -> AnswerOutcomes.shown(noted, list) }
             .stateIn(scope, SharingStarted.Eagerly, emptyMap())
-
-    init {
-        // A request that leaves the list takes its outcome with it: it does not come back if the request is listed again.
-        scope.launch {
-            approvals.collect { list ->
-                val keys = list.mapTo(HashSet()) { it.key }
-                answeredFlow.update { m -> if (m.keys.all { it in keys }) m else m.filterKeys { it in keys } }
-            }
-        }
-    }
 
     override val peerDeclines: StateFlow<List<PeerDecline>> = declinesFlow.asStateFlow()
 
@@ -2075,7 +2060,6 @@ class SocialManager internal constructor(
         return unshown || unknownDevice || cwdRefused || desktopRefused
     }
 
-
     private fun find(key: String): Approval? = approvals.value.firstOrNull { it.key == key }
         ?: denyDiffering(storedFlow.value.mapNotNull(::parsed), mismatchFlow.value)
             .firstOrNull { it.key == key && it.key !in replacedFlow.value }
@@ -2418,6 +2402,22 @@ class SocialManager internal constructor(
                 ConversationSummary(c, list.lastOrNull(), list.count { !it.outgoing && !it.read }, loaded = c.id in loaded)
             }
             .sortedByDescending { it.last?.sentAt ?: it.connection.createdAt ?: Instant.EPOCH }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        runCatching { obsoleteStore?.clear() }
+        deleteLeftoverPending()
+    }
+
+    init {
+        // A request that leaves the list takes its outcome with it: it does not come back if the request is listed again.
+        scope.launch {
+            approvals.collect { list ->
+                val keys = list.mapTo(HashSet()) { it.key }
+                answeredFlow.update { m -> if (m.keys.all { it in keys }) m else m.filterKeys { it in keys } }
+            }
+        }
+    }
 
     companion object {
         /** The merged `pending.list` reads whose lists are kept for [firstListedSince]. */

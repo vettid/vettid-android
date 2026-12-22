@@ -93,17 +93,6 @@ class SettingsViewModel @Inject constructor(
         ),
     )
 
-    init {
-        viewModelScope.launch { screenshots.allowed.collect { on -> local.update { it.copy(screenshotsAllowed = on) } } }
-        viewModelScope.launch { appLock.method.collect { m -> local.update { it.copy(appLockMethod = m) } } }
-        viewModelScope.launch { profiles.profile.collect { p -> local.update { it.copy(photo = p?.photo) } } }
-        viewModelScope.launch { runCatching { profiles.refreshProfile() } }
-        viewModelScope.launch {
-            presence.policy.collect { p ->
-                local.update { it.copy(presenceShown = p != null, presenceStateRes = p?.let { x -> PresenceText.stateName(x.state) }) }
-            }
-        }
-    }
     val uiState: StateFlow<SettingsUiState> = combine(local, account.account, prefs.preferences, appLock.state, appLock.invalidated) {
         s, a, p, l, inv ->
         s.copy(account = a, preferences = p, appLockOn = l == AppLockState.UNLOCKED || l == AppLockState.LOCKED, appLockInvalidated = inv)
@@ -159,6 +148,19 @@ class SettingsViewModel @Inject constructor(
             }
         }
     }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        viewModelScope.launch { screenshots.allowed.collect { on -> local.update { it.copy(screenshotsAllowed = on) } } }
+        viewModelScope.launch { appLock.method.collect { m -> local.update { it.copy(appLockMethod = m) } } }
+        viewModelScope.launch { profiles.profile.collect { p -> local.update { it.copy(photo = p?.photo) } } }
+        viewModelScope.launch { runCatching { profiles.refreshProfile() } }
+        viewModelScope.launch {
+            presence.policy.collect { p ->
+                local.update { it.copy(presenceShown = p != null, presenceStateRes = p?.let { x -> PresenceText.stateName(x.state) }) }
+            }
+        }
+    }
 }
 
 /** A screen that loads one value: loading, the value, or a failure. */
@@ -199,22 +201,6 @@ class VaultStatusViewModel @Inject constructor(private val vault: VaultRepositor
     private val key = MutableStateFlow<CredentialKeyUi>(CredentialKeyUi.Loading)
     val credentialKey: StateFlow<CredentialKeyUi> = key.asStateFlow()
     private var keyJob: Job? = null
-
-    init {
-        load()
-        // A create, rotate or reset (or a transfer or recovery) answered while this screen is up: the new fingerprint, or,
-        // when the answer named no key, a new ask (the old fingerprint is not shown unflagged).
-        viewModelScope.launch {
-            vault.credentialKeyUpdates.collect {
-                if (it == null) {
-                    loadCredentialKey()
-                } else {
-                    keyJob?.cancel() // an ask still out may be older than this answer
-                    key.value = CredentialKeyUi.Shown(it)
-                }
-            }
-        }
-    }
 
     /** The screen was hidden (the app in the background, or another screen over it) since it was last shown. */
     private var hidden = false
@@ -260,6 +246,23 @@ class VaultStatusViewModel @Inject constructor(private val vault: VaultRepositor
                 LoadState(false, vault.overview())
             } catch (e: VaultFailure) {
                 LoadState(false, null, e.kind, e.shownCode)
+            }
+        }
+    }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        load()
+        // A create, rotate or reset (or a transfer or recovery) answered while this screen is up: the new fingerprint, or,
+        // when the answer named no key, a new ask (the old fingerprint is not shown unflagged).
+        viewModelScope.launch {
+            vault.credentialKeyUpdates.collect {
+                if (it == null) {
+                    loadCredentialKey()
+                } else {
+                    keyJob?.cancel() // an ask still out may be older than this answer
+                    key.value = CredentialKeyUi.Shown(it)
+                }
             }
         }
     }
