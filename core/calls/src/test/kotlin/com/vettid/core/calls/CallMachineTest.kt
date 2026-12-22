@@ -1501,6 +1501,17 @@ class CallMachineTest {
      * (VAULT-MESSAGING 0.100.26) The callee's engine cannot be used when the member answers: the caller is told
      * not_encrypted when the stack cannot encrypt (its logging is on), failed for any other reason.
      */
+    /** (VAULT-MESSAGING 0.100.26) A not_encrypted while this device rings (the callee's other device) is no missed call. */
+    @Test
+    fun notEncryptedWhileRingingHereIsNotAMissedCall() = runTest {
+        val m = machine()
+        signalling.deliver(offer())
+        runCurrent()
+        signalling.deliver(SignalEvent.End(CALL_ID, CallReason.NOT_ENCRYPTED))
+        runCurrent()
+        assertEquals(CallEnd.NOT_ENCRYPTED, m.ended().reason)
+    }
+
     @Test
     fun anEngineRefusedAtTheAnswerTellsTheCallerWhy() = runTest {
         for ((thrown, reason) in listOf(
