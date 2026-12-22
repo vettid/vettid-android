@@ -229,43 +229,6 @@ class DeviceViewModel @Inject constructor(
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, DeviceUiState())
 
-    init {
-        // A page opened from a feed item (or after a process start) may be the first reader of the list.
-        refresh()
-        // The hold ended (or the daily check passed): a list the hold cleared, or one refused because the check was due,
-        // reads again by itself (owner decision a, GC #7047, as vettid-ios #239). An agent's rules and permissions follow when
-        // the list shows it again (the collector below).
-        // The page holds nothing that could pass the check (the repository says when it cleared).
-        viewModelScope.launch {
-            repo.readAgain.collect {
-                if (local.value.loadError == FailureKind.OWNER_CHECK_REQUIRED || repo.load.value != ListLoad.LOADED) refresh()
-            }
-        }
-        // The rules are an agent's: read once the list shows this device is one (and on every return to the page).
-        viewModelScope.launch {
-            repo.devices.map { list -> list.firstOrNull { it.id == id }?.isAgent == true }.distinctUntilChanged().filter { it }
-                .collect {
-                    readRules()
-                    readPermissions()
-                    readConnections()
-                    readWayItems()
-                }
-        }
-        // `sync.event`s of other devices: this agent's grants, its pause, and share rules (AA3, §10.1).
-        viewModelScope.launch {
-            repo.changes.collect { change ->
-                if (uiState.value.device?.isAgent != true || !change.concerns(id)) return@collect
-                readPermissions()
-                // A rule event carries only `rule_id`: the rules are read again with the grants, and the items (AA7).
-                if (change is AgentChange.Rule) {
-                    readRules()
-                    readWayItems()
-                }
-                if (change is AgentChange.Item) readWayItems()
-            }
-        }
-    }
-
     /** On opening, on Retry. */
     fun refresh() {
         viewModelScope.launch {
@@ -345,7 +308,6 @@ class DeviceViewModel @Inject constructor(
             }
         }
     }
-
 
     fun ruleSavedShown() = sharing.ruleSavedShown(id)
 
@@ -474,6 +436,44 @@ class DeviceViewModel @Inject constructor(
     fun accessEndedShown() = local.update { it.copy(accessEnded = false) }
 
     fun dismissFailure() = local.update { it.copy(failure = null, error = null, errorCode = null) }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        // A page opened from a feed item (or after a process start) may be the first reader of the list.
+        refresh()
+        // The hold ended (or the daily check passed): a list the hold cleared, or one refused because the check was due,
+        // reads again by itself (owner decision a, GC #7047, as vettid-ios #239). An agent's rules and permissions follow when
+        // the list shows it again (the collector below).
+        // The page holds nothing that could pass the check (the repository says when it cleared).
+        viewModelScope.launch {
+            repo.readAgain.collect {
+                if (local.value.loadError == FailureKind.OWNER_CHECK_REQUIRED || repo.load.value != ListLoad.LOADED) refresh()
+            }
+        }
+        // The rules are an agent's: read once the list shows this device is one (and on every return to the page).
+        viewModelScope.launch {
+            repo.devices.map { list -> list.firstOrNull { it.id == id }?.isAgent == true }.distinctUntilChanged().filter { it }
+                .collect {
+                    readRules()
+                    readPermissions()
+                    readConnections()
+                    readWayItems()
+                }
+        }
+        // `sync.event`s of other devices: this agent's grants, its pause, and share rules (AA3, §10.1).
+        viewModelScope.launch {
+            repo.changes.collect { change ->
+                if (uiState.value.device?.isAgent != true || !change.concerns(id)) return@collect
+                readPermissions()
+                // A rule event carries only `rule_id`: the rules are read again with the grants, and the items (AA7).
+                if (change is AgentChange.Rule) {
+                    readRules()
+                    readWayItems()
+                }
+                if (change is AgentChange.Item) readWayItems()
+            }
+        }
+    }
 }
 
 /** How long a device's page says "<name> was removed" before it leaves (as vettid-ios #239). */

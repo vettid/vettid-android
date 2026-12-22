@@ -141,16 +141,11 @@ class ShellViewModel @Inject constructor(
         viewModelScope.launch { prefs.setNotificationsNoteShown() }
     }
 
-
     /** The bell's count (ANDROID-PLAN 0.1.23): unread feed items, red while one is urgent. */
     val feedBadge: StateFlow<FeedBadge> = feed.badge
 
     /** The member's own profile photo (§10.8, base64) for the avatar tile and the account sheet; null for none. */
     val photo: StateFlow<String?> = profiles.profile.map { it?.photo }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    init {
-        viewModelScope.launch { runCatching { profiles.refreshProfile() } }
-    }
 
     /**
      * The member's own status for the avatar sheet's row (ANDROID-PLAN §4 "Presence"); null until the policy is read (and
@@ -236,6 +231,11 @@ class ShellViewModel @Inject constructor(
             walletShown = w,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ShellBadges())
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        viewModelScope.launch { runCatching { profiles.refreshProfile() } }
+    }
 
     private companion object {
         const val ITEM_WAIT_MS = 10_000L

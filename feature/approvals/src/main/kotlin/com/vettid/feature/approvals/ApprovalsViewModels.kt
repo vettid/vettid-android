@@ -480,64 +480,6 @@ class ApprovalDetailViewModel @Inject constructor(
         if (showsOutcome) ApprovalsDeciding.outcomeShown(key, false)
     }
 
-    init {
-        // The ask as the list has it now: a screen opened before the ask was listed (a cold start or an unlock, before
-        // `pending.list` lands) still knows it when it is withdrawn.
-        viewModelScope.launch {
-            repo.approvals.collect { l ->
-                l.firstOrNull { it.key == key }?.let { a -> local.update { s -> if (s.approval == a) s else s.copy(approval = a) } }
-                // An approval listed after the detail opened (a cold start, an unlock): its run's cwd rule is read then.
-                readCwdRule()
-                // A request that comes to name another document fetches it again.
-                loadDocument()
-            }
-        }
-        viewModelScope.launch { items.items.collect { l -> local.update { it.copy(items = l.sortedBy { i -> i.name.lowercase() }) } } }
-        // (§4 "The approvals indicator" 9) While an answer is on its way, a tap for another request waits for it to settle, so
-        // that replacing this screen does not end the answer; once it has settled the tap goes ahead. What the answer came to, shown
-        // only here, makes the tapped request go over this screen, not in its place: one collector, which flags the outcome before
-        // it releases the hold, so the waiting tap never sees the hold gone and the outcome not yet flagged.
-        viewModelScope.launch {
-            local.map { it.busy to it.showsOutcome }.distinctUntilChanged().collect { (busy, outcome) ->
-                if (outcome != showsOutcome) ApprovalsDeciding.outcomeShown(key, outcome)
-                showsOutcome = outcome
-                if (busy && !holdsTaps) ApprovalsDeciding.hold(key) else if (!busy && holdsTaps) ApprovalsDeciding.release(key)
-                holdsTaps = busy
-            }
-        }
-        if (items.load.value == ListLoad.NOT_LOADED) viewModelScope.launch { runCatching { items.refresh() } }
-        // A session request: whether it renews a live session comes from the device list, read now (§6.8 step 3). The
-        // read never holds the request back: if it fails the request is shown as a first request.
-        if ((local.value.approval as? Approval.DeviceRequest)?.deviceId != null) {
-            viewModelScope.launch {
-                try {
-                    devices.refresh()
-                    local.update { it.copy(deviceListRead = true) }
-                } catch (_: VaultFailure) {
-                    // Nothing is logged or shown: the request is a first request, until a later read succeeds (a
-                    // `sync.event` of kind `device.session` re-reads the list in the repository).
-                    devices.load.first { it == ListLoad.LOADED }
-                    local.update { it.copy(deviceListRead = true) }
-                }
-            }
-        }
-        // A critical-item request from the list has only the payload's hash: fetch the payload (§10.13).
-        val a = local.value.approval
-        if (a is Approval.CriticalUse && a.payload.isEmpty()) {
-            viewModelScope.launch {
-                try {
-                    repo.loadCriticalUse(a.requestId)
-                } catch (e: VaultFailure) {
-                    local.update { it.copy(error = e.kind, errorCode = e.shownCode) }
-                }
-            }
-        }
-    }
-
-    init {
-        loadDocument()
-    }
-
     private val resumed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** The end of the session this request renews, as the device list says now; null for a first request. */
@@ -639,37 +581,6 @@ class ApprovalDetailViewModel @Inject constructor(
                     ?.let { o -> o.peerFingerprint ?: x.connections.firstOrNull { it.id == o.connectionId }?.keyFingerprint },
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, local.value)
-
-    init {
-        // A failure about a session that then ended has nothing left to retry: cleared on that change only, so a failure
-        // recorded after the session had already passed is still shown.
-        viewModelScope.launch {
-            var live = false
-            // The triggers are the hold, the list's load state, the list and the clock's view of the session; the session
-            // itself is read from `devices.devices` when one fires (the manager sets the list before it says LOADED), not
-            // from `uiState`, which may not have caught up yet.
-            combine(
-                uiState.map { it.held },
-                devices.load,
-                devices.devices,
-                uiState.map { it.renewalUntil != null },
-            ) { _, _, _, _ -> }.collect {
-                // While held, or before the list is read again, nothing is known: the hold clears the list although the
-                // session is only suspended. `live` stays as it was, so a real end during the hold is seen once it lifts.
-                // Read live, not from the combined values: the hold is set before the list is cleared.
-                if (isHeld() || devices.load.value != ListLoad.LOADED) return@collect
-                val now = Renewal.expiresAt(local.value.approval, devices.devices.value, local.value.deviceListRead, Instant.now()) != null
-                if (live && !now) local.update { it.copy(endFailure = null) }
-                live = now
-            }
-        }
-        // The hold closes a confirmation: nothing is ended while held (§6.8).
-        viewModelScope.launch {
-            uiState.map { it.held }.distinctUntilChanged().collect { held ->
-                if (held) local.update { it.copy(confirmEnd = false) }
-            }
-        }
-    }
 
     fun setPassword(v: String) = local.update { it.copy(password = v, error = null) }
 
@@ -1173,6 +1084,96 @@ class ApprovalDetailViewModel @Inject constructor(
 
     /** The member read the critical-use result, or how a device request ended. */
     fun finish() = local.update { it.copy(done = true) }
+
+    // Last in the class: every property above is set before this runs (InitOrderSourceTest).
+    init {
+        // The ask as the list has it now: a screen opened before the ask was listed (a cold start or an unlock, before
+        // `pending.list` lands) still knows it when it is withdrawn.
+        viewModelScope.launch {
+            repo.approvals.collect { l ->
+                l.firstOrNull { it.key == key }?.let { a -> local.update { s -> if (s.approval == a) s else s.copy(approval = a) } }
+                // An approval listed after the detail opened (a cold start, an unlock): its run's cwd rule is read then.
+                readCwdRule()
+                // A request that comes to name another document fetches it again.
+                loadDocument()
+            }
+        }
+        viewModelScope.launch { items.items.collect { l -> local.update { it.copy(items = l.sortedBy { i -> i.name.lowercase() }) } } }
+        // (§4 "The approvals indicator" 9) While an answer is on its way, a tap for another request waits for it to settle, so
+        // that replacing this screen does not end the answer; once it has settled the tap goes ahead. What the answer came to, shown
+        // only here, makes the tapped request go over this screen, not in its place: one collector, which flags the outcome before
+        // it releases the hold, so the waiting tap never sees the hold gone and the outcome not yet flagged.
+        viewModelScope.launch {
+            local.map { it.busy to it.showsOutcome }.distinctUntilChanged().collect { (busy, outcome) ->
+                if (outcome != showsOutcome) ApprovalsDeciding.outcomeShown(key, outcome)
+                showsOutcome = outcome
+                if (busy && !holdsTaps) ApprovalsDeciding.hold(key) else if (!busy && holdsTaps) ApprovalsDeciding.release(key)
+                holdsTaps = busy
+            }
+        }
+        if (items.load.value == ListLoad.NOT_LOADED) viewModelScope.launch { runCatching { items.refresh() } }
+        // A session request: whether it renews a live session comes from the device list, read now (§6.8 step 3). The
+        // read never holds the request back: if it fails the request is shown as a first request.
+        if ((local.value.approval as? Approval.DeviceRequest)?.deviceId != null) {
+            viewModelScope.launch {
+                try {
+                    devices.refresh()
+                    local.update { it.copy(deviceListRead = true) }
+                } catch (_: VaultFailure) {
+                    // Nothing is logged or shown: the request is a first request, until a later read succeeds (a
+                    // `sync.event` of kind `device.session` re-reads the list in the repository).
+                    devices.load.first { it == ListLoad.LOADED }
+                    local.update { it.copy(deviceListRead = true) }
+                }
+            }
+        }
+        // A critical-item request from the list has only the payload's hash: fetch the payload (§10.13).
+        val a = local.value.approval
+        if (a is Approval.CriticalUse && a.payload.isEmpty()) {
+            viewModelScope.launch {
+                try {
+                    repo.loadCriticalUse(a.requestId)
+                } catch (e: VaultFailure) {
+                    local.update { it.copy(error = e.kind, errorCode = e.shownCode) }
+                }
+            }
+        }
+    }
+
+    init {
+        loadDocument()
+    }
+
+    init {
+        // A failure about a session that then ended has nothing left to retry: cleared on that change only, so a failure
+        // recorded after the session had already passed is still shown.
+        viewModelScope.launch {
+            var live = false
+            // The triggers are the hold, the list's load state, the list and the clock's view of the session; the session
+            // itself is read from `devices.devices` when one fires (the manager sets the list before it says LOADED), not
+            // from `uiState`, which may not have caught up yet.
+            combine(
+                uiState.map { it.held },
+                devices.load,
+                devices.devices,
+                uiState.map { it.renewalUntil != null },
+            ) { _, _, _, _ -> }.collect {
+                // While held, or before the list is read again, nothing is known: the hold clears the list although the
+                // session is only suspended. `live` stays as it was, so a real end during the hold is seen once it lifts.
+                // Read live, not from the combined values: the hold is set before the list is cleared.
+                if (isHeld() || devices.load.value != ListLoad.LOADED) return@collect
+                val now = Renewal.expiresAt(local.value.approval, devices.devices.value, local.value.deviceListRead, Instant.now()) != null
+                if (live && !now) local.update { it.copy(endFailure = null) }
+                live = now
+            }
+        }
+        // The hold closes a confirmation: nothing is ended while held (§6.8).
+        viewModelScope.launch {
+            uiState.map { it.held }.distinctUntilChanged().collect { held ->
+                if (held) local.update { it.copy(confirmEnd = false) }
+            }
+        }
+    }
 
     private companion object {
         /** How long a `not_found` waits for the withdrawal's sync event before it reads as an ordinary closed request. */
