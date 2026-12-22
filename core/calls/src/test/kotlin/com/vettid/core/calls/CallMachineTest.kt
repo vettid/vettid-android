@@ -2,11 +2,13 @@ package com.vettid.core.calls
 
 import com.vettid.core.crypto.call.MediaSuite
 import com.vettid.core.vault.CallReason
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -14,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
@@ -38,7 +41,7 @@ class CallMachineTest {
         return CallMachine(
             s, e, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
             config = { config }, vaultOpen = { open }, keepTapToRing = keepTapToRing,
-        )
+        ).also { it.start() }
     }
 
     /** A lock as the app makes one: the phase first, then the machine is told. */
@@ -222,7 +225,7 @@ class CallMachineTest {
 
     @Test
     fun aCallThatSendsTooManyCandidateMessagesStopsSendingThem() = runTest {
-        val m = CallMachine(signalling, engines, backgroundScope, { T0 }, { 0L }, CallTimings(maxIceMessages = 2))
+        val m = CallMachine(signalling, engines, backgroundScope, { T0 }, { 0L }, CallTimings(maxIceMessages = 2)).also { it.start() }
         m.call("conn-1")
         runCurrent()
         repeat(60) { engines.last.emit(MediaEvent.LocalCandidate(candidate(it % 200 + 1))) }
@@ -1894,6 +1897,25 @@ class CallMachineTest {
         m.call("conn-1")
         runCurrent()
         assertEquals(CallPhase.CALLING, m.live().phase)
+    }
+
+    /**
+     * The app's scope runs on Dispatchers.Default: a message handled from the constructor could find a property of the
+     * machine, or of the controller that built it, not set yet. Nothing is handled until [CallMachine.start], even an
+     * offer already waiting on an eager dispatcher; then it is, and the machine starts once.
+     */
+    @Test
+    fun nothingIsHandledUntilTheMachineIsStarted() = runTest {
+        signalling.channel.send(offer())
+        val eager = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val m = CallMachine(
+            signalling, engines, eager, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
+            config = { MediaConfig() }, vaultOpen = { open },
+        )
+        assertEquals("not handled from the constructor", CallState.Idle, m.state.value)
+        m.start()
+        assertEquals(CallPhase.INCOMING, m.live().phase)
+        assertThrows(IllegalStateException::class.java) { m.start() }
     }
 
     private companion object {

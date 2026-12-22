@@ -21,7 +21,11 @@ import com.vettid.core.vault.MadeByCallApi
 import com.vettid.core.vault.OutgoingCall
 import com.vettid.core.vault.VaultMessage
 import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -388,6 +393,35 @@ class CallsControllerTest {
         vault.vaultLeft.emit(Unit)
         runCurrent()
         assertTrue(c.endedList("endedWinners").isEmpty() && c.endedList("endedOthers").isEmpty())
+    }
+
+    /**
+     * The app's scope runs on Dispatchers.Default, so the controller's collectors can run before its constructor
+     * returns. On an eager dispatcher they run inside it, with the vault already open and an offer waiting: none may
+     * find a property not set yet (the ring lock was one, a crash at first launch), nor may the offer's ring decision
+     * (the machine starts last), and what they set stays set.
+     */
+    @Test
+    fun collectorsThatRunBeforeTheConstructorReturnsFindEveryPropertySet() = runTest {
+        val failures = mutableListOf<Throwable>()
+        val eager = CoroutineScope(
+            backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext[Job]) +
+                UnconfinedTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, e -> failures += e },
+        )
+        vault.unlocked.value = true
+        vault.gateway.incoming = true
+        vault.gateway.channel.send(
+            CallEvent.Offer(VaultMessage(Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T90", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray()))),
+        )
+        val c = CallsController(
+            vault, engines, eager, audio, audio, { microphone }, { services++ }, testBuild = true,
+            now = { T0.plusMillis(testScheduler.currentTime) },
+        )
+        runCurrent()
+        assertEquals("no collector failed", emptyList<Throwable>(), failures)
+        assertEquals("the offer rings", CallPhase.INCOMING, (c.state.value as? CallState.Live)?.phase)
+        assertTrue("the opening read is out: ${vault.gateway.sent}", "list(200)" in vault.gateway.sent)
+        assertEquals(CallAvailability.IN_CALL, c.availability.value)
     }
 
     @Test

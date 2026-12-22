@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One call at a time, from the tap to the hang-up (CALLS-PLAN 0.1.1 §2, phase C1: voice, app open, the vault of
@@ -503,7 +504,16 @@ internal class CallMachine(
         var peerOffer: Pair<ReceivedUpdate, Long>? = null
     }
 
-    init {
+    private val started = AtomicBoolean(false)
+
+    /**
+     * Starts reading the inbox and the vault's events; once, by whoever built the machine, after that is done. Nothing
+     * runs from the constructor: the scope runs on Dispatchers.Default, so a message handled from there could find a
+     * property of this machine not set yet (or reset by its initializer afterwards), or the half-built caller that the
+     * signalling's callbacks read.
+     */
+    fun start() {
+        check(started.compareAndSet(false, true)) { "the machine is started once" }
         scope.launch { for (m in inbox) handle(m) }
         scope.launch {
             // The vault's events are listened to for as long as the process lives: whatever ends the collection

@@ -35,7 +35,7 @@ class CallMachineVideoTest {
     private fun TestScope.machine(timings: CallTimings = CallTimings()) = CallMachine(
         signalling, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
         timings,
-    )
+    ).also { it.start() }
 
     private fun keys() = fourKeys(MediaSuite.AES_128_GCM, 5, 6)
     private fun live(m: CallMachine) = m.state.value as CallState.Live
@@ -120,7 +120,7 @@ class CallMachineVideoTest {
         val plain = FakeEngines()
         val m = CallMachine(
             signalling, plain, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
-        )
+        ).also { it.start() }
         signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
         m.call("conn-1", video = true)
         runCurrent()

@@ -459,79 +459,6 @@ class CallsController(
     private val reading = Mutex()
     private var longCall: Job? = null
 
-    init {
-        if (testBuild) {
-            scope.launch { audio.state.collect { note("route=${it.route} available=${it.available}") } }
-            scope.launch {
-                machine.state.map { (it as? CallState.Live)?.let { l -> "call ${l.phase} muted=${l.muted} micHeld=${l.microphoneHeld}" } }
-                    .distinctUntilChanged().collect { it?.let(::note) }
-            }
-        }
-        scope.launch {
-            // collectLatest cancels an opening's read when a close comes; locked() never suspends, so a close is
-            // never cut short by the opening after it.
-            vault.unlocked.collectLatest { isOpen ->
-                openFlow.value = isOpen
-                if (isOpen) {
-                    publish()
-                    opened()
-                } else {
-                    locked()
-                }
-            }
-        }
-        scope.launch { machine.state.collect { around(it) } }
-        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a wired or
-        // Bluetooth headset is connected (decided by what is connected, not the route: Bluetooth's route reads the
-        // earpiece while it comes up, GC #21938); dropping video leaves the route as it is. (The lead's ruling GC #21938)
-        // When the last headset leaves during video, the call goes to the speaker, unless the member chose a route since.
-        scope.launch {
-            var moved: String? = null
-            var hadHeadset = false
-            combine(machine.state, audio.state) { s, a -> s to a }.collect { (s, a) ->
-                val live = s as? CallState.Live
-                val headset = AudioRoute.WIRED in a.available || AudioRoute.BLUETOOTH in a.available
-                when {
-                    live?.video != true -> moved = null
-                    a.route == null -> Unit // no call audio yet
-                    moved != live.callId -> {
-                        moved = live.callId
-                        memberRouteChosen = false
-                        if (!headset && a.route != AudioRoute.SPEAKER) audio.setRoute(AudioRoute.SPEAKER)
-                    }
-                    hadHeadset && !headset && !memberRouteChosen && a.route != AudioRoute.SPEAKER -> audio.setRoute(AudioRoute.SPEAKER)
-                }
-                // (GC #21959 item 4) A report with no route says nothing of the headsets: the last known stands.
-                if (a.route != null) hadHeadset = headset
-            }
-        }
-        // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
-        scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
-        // The calls known to have ended are kept across a lock of the vault, never into another vault.
-        scope.launch { vault.vaultLeft.collect { machine.vaultChanged() } }
-        scope.launch { signalling.refused.collect { n -> diagnosticsFlow.update { it.copy(refused = n) } } }
-        scope.launch { signalling.errors.collect { n -> diagnosticsFlow.update { it.copy(errors = n) } } }
-        scope.launch { machine.listenRestarts.collect { n -> diagnosticsFlow.update { it.copy(listenRestarts = n) } } }
-        scope.launch { vault.recheck.collect { if (open && vaultC2 == null) opened() } }
-        // Owner decision a, 2026-11-17: a call ringing when the check comes due (or the hold begins) stops ringing here.
-        scope.launch {
-            combine(machine.state, vault.ownerCheckGatings) { s, gated -> gated && s is CallState.Live && s.phase == CallPhase.INCOMING }
-                .collect { if (it) machine.stopRingingHere() }
-        }
-        scope.launch { vault.gateway.permissionChanges.collect { if (open && vaultC2 == true) permissionReads.trySend(Unit) } }
-        scope.launch {
-            while (true) {
-                permissionReads.receive()
-                readPermissions()
-            }
-        }
-        scope.launch {
-            vault.droppedForTime.collect { type ->
-                if (type.startsWith("call.")) diagnosticsFlow.update { it.copy(droppedForTime = it.droppedForTime + 1) }
-            }
-        }
-    }
-
     /** Tests: called under [applyLock] between a read's check and its writes, where a lock must not get in. */
     @Volatile
     internal var beforeApplyForTest: () -> Unit = {}
@@ -1040,6 +967,85 @@ class CallsController(
             diagnosticsFlow.update { it.copy(historyFailed = it.historyFailed + 1) }
             CallHistory(failed = true)
         }
+    }
+
+    // The flows are collected from here, the end of the class, once every property above is set: the app scope
+    // runs on Dispatchers.Default, so a collector can run before the constructor returns, and a property declared
+    // below this block would still be null or zero (or be reset by its own initializer after a collector set it).
+    // Keep every property above this block. The machine starts last, for the same reason: its signalling's callbacks
+    // ([ringDecision], [formTwo]) read this controller.
+    init {
+        if (testBuild) {
+            scope.launch { audio.state.collect { note("route=${it.route} available=${it.available}") } }
+            scope.launch {
+                machine.state.map { (it as? CallState.Live)?.let { l -> "call ${l.phase} muted=${l.muted} micHeld=${l.microphoneHeld}" } }
+                    .distinctUntilChanged().collect { it?.let(::note) }
+            }
+        }
+        scope.launch {
+            // collectLatest cancels an opening's read when a close comes; locked() never suspends, so a close is
+            // never cut short by the opening after it.
+            vault.unlocked.collectLatest { isOpen ->
+                openFlow.value = isOpen
+                if (isOpen) {
+                    publish()
+                    opened()
+                } else {
+                    locked()
+                }
+            }
+        }
+        scope.launch { machine.state.collect { around(it) } }
+        // (Owner decision a, GC #21901) A video call, and video added to a call, goes to the speaker unless a wired or
+        // Bluetooth headset is connected (decided by what is connected, not the route: Bluetooth's route reads the
+        // earpiece while it comes up, GC #21938); dropping video leaves the route as it is. (The lead's ruling GC #21938)
+        // When the last headset leaves during video, the call goes to the speaker, unless the member chose a route since.
+        scope.launch {
+            var moved: String? = null
+            var hadHeadset = false
+            combine(machine.state, audio.state) { s, a -> s to a }.collect { (s, a) ->
+                val live = s as? CallState.Live
+                val headset = AudioRoute.WIRED in a.available || AudioRoute.BLUETOOTH in a.available
+                when {
+                    live?.video != true -> moved = null
+                    a.route == null -> Unit // no call audio yet
+                    moved != live.callId -> {
+                        moved = live.callId
+                        memberRouteChosen = false
+                        if (!headset && a.route != AudioRoute.SPEAKER) audio.setRoute(AudioRoute.SPEAKER)
+                    }
+                    hadHeadset && !headset && !memberRouteChosen && a.route != AudioRoute.SPEAKER -> audio.setRoute(AudioRoute.SPEAKER)
+                }
+                // (GC #21959 item 4) A report with no route says nothing of the headsets: the last known stands.
+                if (a.route != null) hadHeadset = headset
+            }
+        }
+        // Each line with its call, as the machine made it (a failed change of the member's own is one line each).
+        scope.launch { machine.notices.collect { noticeFlow.emit(it) } }
+        // The calls known to have ended are kept across a lock of the vault, never into another vault.
+        scope.launch { vault.vaultLeft.collect { machine.vaultChanged() } }
+        scope.launch { signalling.refused.collect { n -> diagnosticsFlow.update { it.copy(refused = n) } } }
+        scope.launch { signalling.errors.collect { n -> diagnosticsFlow.update { it.copy(errors = n) } } }
+        scope.launch { machine.listenRestarts.collect { n -> diagnosticsFlow.update { it.copy(listenRestarts = n) } } }
+        scope.launch { vault.recheck.collect { if (open && vaultC2 == null) opened() } }
+        // Owner decision a, 2026-11-17: a call ringing when the check comes due (or the hold begins) stops ringing here.
+        scope.launch {
+            combine(machine.state, vault.ownerCheckGatings) { s, gated -> gated && s is CallState.Live && s.phase == CallPhase.INCOMING }
+                .collect { if (it) machine.stopRingingHere() }
+        }
+        scope.launch { vault.gateway.permissionChanges.collect { if (open && vaultC2 == true) permissionReads.trySend(Unit) } }
+        scope.launch {
+            while (true) {
+                permissionReads.receive()
+                readPermissions()
+            }
+        }
+        scope.launch {
+            vault.droppedForTime.collect { type ->
+                if (type.startsWith("call.")) diagnosticsFlow.update { it.copy(droppedForTime = it.droppedForTime + 1) }
+            }
+        }
+        machine.start()
     }
 
     companion object {
