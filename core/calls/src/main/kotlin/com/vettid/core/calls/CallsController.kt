@@ -972,7 +972,8 @@ class CallsController(
     // The flows are collected from here, the end of the class, once every property above is set: the app scope
     // runs on Dispatchers.Default, so a collector can run before the constructor returns, and a property declared
     // below this block would still be null or zero (or be reset by its own initializer after a collector set it).
-    // Keep every property above this block.
+    // Keep every property above this block. The machine starts last, for the same reason: its signalling's callbacks
+    // ([ringDecision], [formTwo]) read this controller.
     init {
         if (testBuild) {
             scope.launch { audio.state.collect { note("route=${it.route} available=${it.available}") } }
@@ -1044,6 +1045,7 @@ class CallsController(
                 if (type.startsWith("call.")) diagnosticsFlow.update { it.copy(droppedForTime = it.droppedForTime + 1) }
             }
         }
+        machine.start()
     }
 
     companion object {

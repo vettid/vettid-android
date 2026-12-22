@@ -32,7 +32,7 @@ class CallMachineUpdateTest {
     private fun TestScope.machine(timings: CallTimings = CallTimings()) = CallMachine(
         signalling, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
         timings,
-    )
+    ).also { it.start() }
 
     private fun keys() = fourKeys(MediaSuite.AES_128_GCM, 5, 6)
 
@@ -522,7 +522,7 @@ class CallMachineUpdateTest {
             val engines = FakeEngines()
             val m = CallMachine(
                 signalling, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
-            )
+            ).also { it.start() }
             signalling.startResult = { PlacedCall(CALL_ID, T0.plusSeconds(45), emptyList(), true) }
             m.call("conn-1")
             runCurrent()

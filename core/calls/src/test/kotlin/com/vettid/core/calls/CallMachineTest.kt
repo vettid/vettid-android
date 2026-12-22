@@ -16,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Duration
@@ -40,7 +41,7 @@ class CallMachineTest {
         return CallMachine(
             s, e, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
             config = { config }, vaultOpen = { open }, keepTapToRing = keepTapToRing,
-        )
+        ).also { it.start() }
     }
 
     /** A lock as the app makes one: the phase first, then the machine is told. */
@@ -224,7 +225,7 @@ class CallMachineTest {
 
     @Test
     fun aCallThatSendsTooManyCandidateMessagesStopsSendingThem() = runTest {
-        val m = CallMachine(signalling, engines, backgroundScope, { T0 }, { 0L }, CallTimings(maxIceMessages = 2))
+        val m = CallMachine(signalling, engines, backgroundScope, { T0 }, { 0L }, CallTimings(maxIceMessages = 2)).also { it.start() }
         m.call("conn-1")
         runCurrent()
         repeat(60) { engines.last.emit(MediaEvent.LocalCandidate(candidate(it % 200 + 1))) }
@@ -1899,26 +1900,22 @@ class CallMachineTest {
     }
 
     /**
-     * The app's scope runs on Dispatchers.Default, so the machine can handle a message before its constructor returns.
-     * An offer already waiting is handled there on an eager dispatcher: what it set must still stand once the
-     * constructor is done (a property initialized after the loop starts would be reset, or still null).
+     * The app's scope runs on Dispatchers.Default: a message handled from the constructor could find a property of the
+     * machine, or of the controller that built it, not set yet. Nothing is handled until [CallMachine.start], even an
+     * offer already waiting on an eager dispatcher; then it is, and the machine starts once.
      */
     @Test
-    fun anOfferHandledBeforeTheConstructorReturnsIsKept() = runTest {
+    fun nothingIsHandledUntilTheMachineIsStarted() = runTest {
         signalling.channel.send(offer())
-        open = true
         val eager = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
         val m = CallMachine(
             signalling, engines, eager, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
             config = { MediaConfig() }, vaultOpen = { open },
         )
-        assertEquals("the offer was handled in the constructor", CallPhase.INCOMING, m.live().phase)
-        val ring = m.timerGenForTest("RING_IN")
-        assertEquals(1L, ring)
-        m.answer()
-        runCurrent()
-        val connect = m.timerGenForTest("CONNECT")
-        assertTrue("each timer a generation of its own: ring $ring, connect $connect", connect != null && connect > ring!!)
+        assertEquals("not handled from the constructor", CallState.Idle, m.state.value)
+        m.start()
+        assertEquals(CallPhase.INCOMING, m.live().phase)
+        assertThrows(IllegalStateException::class.java) { m.start() }
     }
 
     private companion object {

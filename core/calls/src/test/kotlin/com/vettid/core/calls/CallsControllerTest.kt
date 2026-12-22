@@ -397,8 +397,9 @@ class CallsControllerTest {
 
     /**
      * The app's scope runs on Dispatchers.Default, so the controller's collectors can run before its constructor
-     * returns. On an eager dispatcher they run inside it, with the vault already open: none may find a property not
-     * set yet (the ring lock was one, a crash at first launch), and what they set stays set.
+     * returns. On an eager dispatcher they run inside it, with the vault already open and an offer waiting: none may
+     * find a property not set yet (the ring lock was one, a crash at first launch), nor may the offer's ring decision
+     * (the machine starts last), and what they set stays set.
      */
     @Test
     fun collectorsThatRunBeforeTheConstructorReturnsFindEveryPropertySet() = runTest {
@@ -408,18 +409,18 @@ class CallsControllerTest {
                 UnconfinedTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, e -> failures += e },
         )
         vault.unlocked.value = true
+        vault.gateway.incoming = true
+        vault.gateway.channel.send(
+            CallEvent.Offer(VaultMessage(Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T90", type = "call.offer", ts = T0, body = """{"connection_id":"conn-1"}""".toByteArray()))),
+        )
         val c = CallsController(
             vault, engines, eager, audio, audio, { microphone }, { services++ }, testBuild = true,
             now = { T0.plusMillis(testScheduler.currentTime) },
         )
         runCurrent()
         assertEquals("no collector failed", emptyList<Throwable>(), failures)
-        assertEquals("the opening read is out", listOf("list(200)"), vault.gateway.sent)
-        assertEquals(CallAvailability.READY, c.availability.value)
-        c.call("conn-1")
-        runCurrent()
-        assertEquals(CallPhase.CALLING, (c.state.value as CallState.Live).phase)
-        assertEquals(emptyList<Throwable>(), failures)
+        assertEquals("the offer rings", CallPhase.INCOMING, (c.state.value as? CallState.Live)?.phase)
+        assertEquals(CallAvailability.IN_CALL, c.availability.value)
     }
 
     @Test

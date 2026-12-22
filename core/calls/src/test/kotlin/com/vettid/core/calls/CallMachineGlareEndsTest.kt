@@ -23,7 +23,7 @@ class CallMachineGlareEndsTest {
     private val engines = FakeEngines()
 
     private fun TestScope.machine(s: CallSignalling = signalling) =
-        CallMachine(s, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime })
+        CallMachine(s, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime }).also { it.start() }
 
     private fun CallMachine.live() = state.value as CallState.Live
 

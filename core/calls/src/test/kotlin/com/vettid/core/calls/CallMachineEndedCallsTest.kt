@@ -29,7 +29,7 @@ class CallMachineEndedCallsTest {
         return CallMachine(
             s, engines, backgroundScope, { T0.plusMillis(testScheduler.currentTime) }, { testScheduler.currentTime },
             vaultOpen = { open },
-        )
+        ).also { it.start() }
     }
 
     private fun CallMachine.live() = state.value as CallState.Live
