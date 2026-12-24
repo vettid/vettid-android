@@ -252,6 +252,24 @@ class ApprovalParserTest {
     }
 
     @Test
+    fun relayHeldIsReadFromTheConnection() {
+        // VAULT-MESSAGING 0.90.0 §10.4: present while the vault holds deposits, absent otherwise.
+        val held = ApprovalParser.connection(Connection(id = "C1", state = "active", relayHeld = o("""{"since":"2026-12-24T09:00:00.000Z"}""")))
+        assertTrue(held.relayHeld)
+        assertTrue(held.unconfirmedSends)
+        // Only its presence counts; an odd value never keeps the list from loading, and null is absent.
+        fun parsed(v: String) = ApprovalParser.connection(
+            VaultJson.json.decodeFromString<Connection>("""{"id":"C1","state":"active","relay_held":$v}"""),
+        ).relayHeld
+        for (v in listOf("{}", "\"x\"", "true", "1", "[]")) assertTrue(v, parsed(v))
+        assertEquals(false, parsed("null"))
+        val plain = ApprovalParser.connection(Connection(id = "C1", state = "active"))
+        assertEquals(false, plain.relayHeld)
+        assertEquals(false, plain.unconfirmedSends)
+        assertTrue(ApprovalParser.connection(Connection(id = "C1", state = "stale")).unconfirmedSends)
+    }
+
+    @Test
     fun anAliasInTheVaultIsNeitherReadNorTheTitle() {
         // Owner decision 2026-10-08: aliases and notes a vault still holds stay there, unshown.
         val c = ApprovalParser.connection(

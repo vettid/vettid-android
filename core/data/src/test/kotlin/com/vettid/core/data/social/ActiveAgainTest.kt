@@ -128,6 +128,24 @@ class ActiveAgainTest {
         }
     }
 
+    /** (VAULT-MESSAGING 0.100.30 §10.4) Out of reach at once: a failed re-read may not leave messages showing "Sent". */
+    @Test
+    fun aStaleEventShowsTheConnectionOutOfReachEvenWhenTheReReadFails() = runTest {
+        listed = listOf(active("c1"), active("c2"), FakeSocial.connection("b", "b", state = ConnectionState.BLOCKED))
+        val m = manager()
+        m.refresh()
+        gate = CompletableDeferred<Unit>().apply { completeExceptionally(VaultFailure(FailureKind.OTHER)) }
+        m.onEvent(event("c1", "stale"))
+        assertEquals(ConnectionState.STALE, m.stateOf("c1"))
+        assertEquals("only that connection", ConnectionState.ACTIVE, m.stateOf("c2"))
+        m.onEvent(event("b", "stale"))
+        assertEquals("another state is left alone", ConnectionState.BLOCKED, m.stateOf("b"))
+        // A read that works corrects it, if the vault says otherwise.
+        gate = null
+        m.refresh()
+        assertEquals(ConnectionState.ACTIVE, m.stateOf("c1"))
+    }
+
     /** The other `connection.event`s change no state before the re-read. */
     @Test
     fun anotherEventChangesNoState() = runTest {

@@ -59,7 +59,15 @@ data class ConnectionInfo(
     val asks: AskState? = null,
     /** (VAULT-MESSAGING 0.69.0 §6.4) The connection declared itself a service (`peer_kind: "service"`); never inferred. */
     val service: Boolean = false,
+    /** (VAULT-MESSAGING 0.90.0 §10.4 `relay_held`) The vault holds deposits to this connection: its mailbox moved. */
+    val relayHeld: Boolean = false,
 ) {
+    /**
+     * (VAULT-MESSAGING 0.100.30 §10.4) The member's messages without a `delivered` receipt show "Not confirmed", never as sent:
+     * the connection is out of reach (`stale`), or the vault says it holds what goes to it.
+     */
+    val unconfirmedSends: Boolean get() = state == ConnectionState.STALE || relayHeld
+
     /** "First Last" from the names on the peer's account; null before they arrived (§10.8). */
     val accountName: String? get() = AccountNames.full(firstName, lastName)
 
@@ -227,7 +235,18 @@ data class MessageInfo(
     val read: Boolean,
     /** (VAULT-MESSAGING 0.32.0, release A) The message's photo, if it has one; [text] is then its caption. */
     val attachment: AttachmentInfo? = null,
-)
+) {
+    /**
+     * (VAULT-MESSAGING 0.100.30 §10.4) One of the member's messages with nothing that says it arrived or failed: no receipt,
+     * or for a photo, one still on its way. A photo that is delivered or failed keeps its own text.
+     */
+    val awaitsReceipt: Boolean
+        get() = outgoing && when (attachment?.state) {
+            null -> !delivered && !read
+            AttachmentState.PREPARING, AttachmentState.SENDING -> true
+            else -> false
+        }
+}
 
 /**
  * Where a message's attachment stands (VAULT-MESSAGING 0.32.0 §10.5.1 "state"): outgoing [PREPARING], [SENDING],

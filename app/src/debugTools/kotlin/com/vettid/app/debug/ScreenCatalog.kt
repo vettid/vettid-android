@@ -1291,7 +1291,14 @@ object ScreenCatalog {
             )
         },
         "messages.conversation_empty" to { ConversationScreen(ConversationUiState("c2", alex, emptyList(), loading = false), ConversationActions()) },
-        "messages.conversation_stale" to { ConversationScreen(ConversationUiState("c3", jo, emptyList(), loading = false), ConversationActions()) },
+        "messages.conversation_stale" to {
+            val unconfirmed = thread + thread.last().copy(messageId = "w1", outgoing = true, delivered = false, read = false)
+            ConversationScreen(ConversationUiState("c3", jo, unconfirmed, loading = false), ConversationActions())
+        },
+        "messages.conversation_relay_held" to {
+            val unconfirmed = thread + thread.last().copy(messageId = "w1", outgoing = true, delivered = false, read = false)
+            ConversationScreen(ConversationUiState("c1", sam.copy(relayHeld = true), unconfirmed, loading = false), ConversationActions())
+        },
         "messages.delete" to { ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, deleting = thread[1]), ConversationActions()) },
         "messages.new" to { NewMessageScreen(NewMessageUiState(false, listOf(sam, alex)), {}, {}, {}) },
         "connections" to {

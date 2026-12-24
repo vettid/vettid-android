@@ -414,6 +414,21 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
         val last = listState.layoutInfo.totalItemsCount - 1
         if (atEnd && last > 0) listState.animateScrollToItem(last)
     }
+    // The line of a connection out of reach, or of messages held, takes room from the list: the newest message's status, which
+    // it speaks of, stays in view the same way.
+    val line = state.outOfReachLine || state.relayHeldLine
+    var lineSeen by rememberSaveable { mutableStateOf(line) }
+    LaunchedEffect(line) {
+        val came = CallsStaleScroll.came(lineSeen, line)
+        lineSeen = line
+        if (!came) return@LaunchedEffect
+        val before = listState.layoutInfo
+        val atEnd = CallsStaleScroll.atEnd(before.visibleItemsInfo.lastOrNull()?.index, before.totalItemsCount)
+        withFrameNanos { }
+        val last = listState.layoutInfo.totalItemsCount - 1
+        // To the end of the last item, not its start: a tall photo or a long text can be higher than the list.
+        if (atEnd && last >= 0) listState.animateScrollToItem(last, PAST_THE_END)
+    }
     // The camera and the photo draft cover the conversation: no approvals indicator under them (ANDROID-PLAN §4
     // "The approvals indicator" 2).
     val covered = state.capturing || state.photoDraft != null
@@ -530,7 +545,10 @@ private fun CallsNotShownLine() {
     )
 }
 
-/** When "Calls may be out of date" brings the list to its end (pure rules). */
+/** A scroll offset (px) larger than any message: the list stops at its end. */
+private const val PAST_THE_END = 100_000
+
+/** When a line that comes ("Calls may be out of date", or one above the composer) brings the list to its end (pure rules). */
 internal object CallsStaleScroll {
     /** The note came: it was not up before (as last seen, kept across a rotation) and is now. */
     fun came(wasStale: Boolean, stale: Boolean): Boolean = stale && !wasStale
@@ -586,7 +604,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
                 }
                 val m = (row as ConversationRow.Message).message
                 if (m.attachment != null) {
-                    PhotoBubble(m, name, actions.photos, onLongPress)
+                    PhotoBubble(m, name, actions.photos, onLongPress, unconfirmed = state.unconfirmedSends)
                     return@items
                 }
                 val time = Times.time(m.sentAt)
@@ -594,6 +612,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
                     !m.outgoing -> null
                     m.read -> stringResource(R.string.messages_status_read)
                     m.delivered -> stringResource(R.string.messages_status_delivered)
+                    state.unconfirmedSends -> stringResource(R.string.messages_status_not_confirmed)
                     else -> stringResource(R.string.messages_status_sent)
                 }
                 val shown = AuthContext.bubble(m.text)
@@ -671,13 +690,22 @@ private fun Composer(state: ConversationUiState, name: String, actions: Conversa
     HoldsInput(state.draft.isNotEmpty() || state.photoDraft != null)
     if (state.connection != null && !state.active) {
         Text(
-            stringResource(R.string.messages_inactive, name),
+            // Out of reach, with messages that may not have arrived (VAULT-MESSAGING 0.100.30 §10.4).
+            stringResource(if (state.outOfReachLine) R.string.messages_out_of_reach else R.string.messages_inactive, name),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(Spacing.l),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(Spacing.l).testTag("inactive"),
         )
         return
+    }
+    if (state.relayHeldLine) {
+        Text(
+            stringResource(R.string.messages_relay_held, name),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter, vertical = Spacing.xs).testTag("relay_held"),
+        )
     }
     Row(
         Modifier
