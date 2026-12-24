@@ -889,7 +889,7 @@ class SocialManager internal constructor(
         val epoch = currentEpoch()
         synchronized(localLock) {
             if (epoch != lockEpoch.get()) return
-            stateEventOf[conn] = ++stateEvents
+            stateEventOf[conn] = ++stateEvents to to
             connectionsFlow.update { l ->
                 l.map { if (it.id == conn && it.state == from) it.copy(state = to) else it }
             }
@@ -1142,8 +1142,8 @@ class SocialManager internal constructor(
 
     override suspend fun refresh(): Unit {
         val epoch = lockEpoch.get() // before the read: a lock after this voids what it answers
-        val asked = synchronized(localLock) { stateEvents }
         vaultGuard(resend = true) {
+            val asked = stateEventsNow() // for each send: one sent again after an event reads the state of after it
             val read = readConnections()
             refreshHook?.invoke()
             // Epoch check and writes under [localLock], where a lock bumps the epoch and clears (see [dropReads]).
@@ -1154,22 +1154,23 @@ class SocialManager internal constructor(
         }
     }
 
-    /** Counts the events [setState] took; [stateEventOf]: the last one of each connection. Both under [localLock]. */
+    /** Counts the events [setState] took; [stateEventOf]: each connection's last one, and the state it gave. Under [localLock]. */
     private var stateEvents = 0L
-    private val stateEventOf = mutableMapOf<String, Long>()
+    private val stateEventOf = mutableMapOf<String, Pair<Long, ConnectionState>>()
+
+    /** The count to take before a read is asked for, for [withLaterState]. */
+    private fun stateEventsNow() = synchronized(localLock) { stateEvents }
 
     /**
-     * A list asked for before a `stale`, `rekeyed` or `reconnected` event may land after it with the state from before: a
-     * connection with an event later than [asked] keeps the state the event gave it. The event's own re-read, asked later,
-     * confirms or corrects it. The caller holds [localLock].
+     * A record asked for before a `stale`, `rekeyed` or `reconnected` event may land after it with the state from before: a
+     * connection with an event later than [asked] has the state the event gave it, also when nothing was held yet (the first
+     * list after an unlock). Any other state (blocked, say) is taken as read. The event's own re-read, asked later, confirms
+     * or corrects it. The caller holds [localLock].
      */
-    private fun withLaterStates(list: List<ConnectionInfo>, asked: Long): List<ConnectionInfo> {
-        val held = connectionsFlow.value.associateBy { it.id }
-        val moved = setOf(ConnectionState.ACTIVE, ConnectionState.STALE)
-        return list.map { c ->
-            val now = held[c.id]?.state
-            if ((stateEventOf[c.id] ?: 0L) > asked && c.state in moved && now in moved) c.copy(state = now!!) else c
-        }
+    private fun withLaterState(c: ConnectionInfo, asked: Long): ConnectionInfo {
+        val (at, state) = stateEventOf[c.id] ?: return c
+        val moved = c.state == ConnectionState.ACTIVE || c.state == ConnectionState.STALE
+        return if (at > asked && moved) c.copy(state = state) else c
     }
 
     /**
@@ -1182,7 +1183,7 @@ class SocialManager internal constructor(
      * the list does not name are kept as they were.
      */
     private fun takeConnectionRead(read: ConnectionRead, asked: Long) {
-        connectionsFlow.value = withLaterStates(read.connections, asked)
+        connectionsFlow.value = read.connections.map { withLaterState(it, asked) }
         read.states?.let { states ->
             authFlow.update { old ->
                 states.associateBy { it.connectionId }.mapValues { (id, st) ->
@@ -1287,7 +1288,7 @@ class SocialManager internal constructor(
      * your vault" ([com.vettid.core.data.vault.CredentialRequired]); the next unlock or refresh reads again.
      */
     private suspend fun rereadAuthOnce(epochs: Epochs) {
-        val asked = synchronized(localLock) { stateEvents }
+        val asked = stateEventsNow()
         val read = try {
             withContext(readContext) { readConnections() }
         } catch (e: CancellationException) {
@@ -1305,13 +1306,15 @@ class SocialManager internal constructor(
     override suspend fun connection(id: String): ConnectionInfo {
         val epoch = lockEpoch.get()
         return vaultGuard(resend = true) {
-            val c = ApprovalParser.connection(api().connectionGet(id))
+            val asked = stateEventsNow()
+            val read = ApprovalParser.connection(api().connectionGet(id))
             synchronized(localLock) {
+                val c = withLaterState(read, asked)
                 if (epoch == lockEpoch.get()) {
                     connectionsFlow.update { l -> if (l.any { it.id == id }) l.map { if (it.id == id) c else it } else l + c }
                 }
+                c
             }
-            c
         }
     }
 
@@ -1393,8 +1396,10 @@ class SocialManager internal constructor(
             if (e.code != "conflict") throw e
             change(a, a.connectionGet(id).version) // another device changed it first: retry once on the current version
         }
-        val c = ApprovalParser.connection(a.connectionGet(id))
+        val asked = stateEventsNow()
+        val read = ApprovalParser.connection(a.connectionGet(id))
         synchronized(localLock) {
+            val c = withLaterState(read, asked)
             if (epoch == lockEpoch.get()) connectionsFlow.update { l -> l.map { if (it.id == id) c else it } }
         }
     }

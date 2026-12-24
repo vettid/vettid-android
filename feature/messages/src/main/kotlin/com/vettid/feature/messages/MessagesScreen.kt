@@ -72,6 +72,7 @@ import androidx.navigation.compose.composable
 import com.vettid.core.data.account.AccountNames
 import com.vettid.core.data.social.AuthContext
 import com.vettid.core.data.social.ConnectionInfo
+import com.vettid.core.data.social.ConnectionState
 import com.vettid.core.data.social.ConversationSummary
 import com.vettid.core.data.social.MessageInfo
 import com.vettid.core.data.vault.FailureKind
@@ -330,6 +331,14 @@ private fun ConversationRow(c: ConversationSummary, onClick: () -> Unit) {
     )
 }
 
+/** An empty chat with someone out of reach: opened from their page, to read only. */
+@Composable
+private fun NoMessagesYet() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(stringResource(R.string.messages_preview_none), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @Composable
 internal fun Loading() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -501,6 +510,9 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
                         state.loading && state.messages.isEmpty() -> Loading()
+                        // Nothing can be sent: no "Say hello", and nothing at all over a failed load (its notice says so).
+                        state.messages.isEmpty() && state.calls.isEmpty() && state.connection?.state == ConnectionState.STALE ->
+                            if (state.error == null) NoMessagesYet()
                         state.messages.isEmpty() && state.calls.isEmpty() -> EmptyState(
                             icon = Icons.Outlined.ChatBubbleOutline,
                             title = stringResource(R.string.messages_conversation_empty_title),
