@@ -414,6 +414,20 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
         val last = listState.layoutInfo.totalItemsCount - 1
         if (atEnd && last > 0) listState.animateScrollToItem(last)
     }
+    // The line of a connection out of reach, or of messages held, takes room from the list: the newest message's status, which
+    // it speaks of, stays in view the same way.
+    val line = state.outOfReachLine || state.relayHeldLine
+    var lineSeen by rememberSaveable { mutableStateOf(line) }
+    LaunchedEffect(line) {
+        val came = CallsStaleScroll.came(lineSeen, line)
+        lineSeen = line
+        if (!came) return@LaunchedEffect
+        val before = listState.layoutInfo
+        val atEnd = CallsStaleScroll.atEnd(before.visibleItemsInfo.lastOrNull()?.index, before.totalItemsCount)
+        withFrameNanos { }
+        val last = listState.layoutInfo.totalItemsCount - 1
+        if (atEnd && last > 0) listState.animateScrollToItem(last)
+    }
     // The camera and the photo draft cover the conversation: no approvals indicator under them (ANDROID-PLAN §4
     // "The approvals indicator" 2).
     val covered = state.capturing || state.photoDraft != null
@@ -530,7 +544,7 @@ private fun CallsNotShownLine() {
     )
 }
 
-/** When "Calls may be out of date" brings the list to its end (pure rules). */
+/** When a line that comes ("Calls may be out of date", or one above the composer) brings the list to its end (pure rules). */
 internal object CallsStaleScroll {
     /** The note came: it was not up before (as last seen, kept across a rotation) and is now. */
     fun came(wasStale: Boolean, stale: Boolean): Boolean = stale && !wasStale

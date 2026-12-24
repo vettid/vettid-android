@@ -368,7 +368,7 @@ internal fun PhotoBubble(
     name: String,
     actions: PhotoActions,
     onLongPress: (MessageInfo?) -> Unit,
-    unconfirmed: Boolean = false,
+    unconfirmed: Boolean,
 ) {
     val a = m.attachment ?: return
     val thumb by produceState<ImageBitmap?>(null, m.messageId, a.state, actions.generation) {

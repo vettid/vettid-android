@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import com.vettid.core.data.social.AttachmentInfo
 import com.vettid.core.data.social.AttachmentState
 import com.vettid.core.data.social.ConnectionInfo
@@ -128,6 +129,48 @@ class NotConfirmedStatusScreenTest {
         assertEquals(true, shown(AttachmentState.SENDING, delivered = true))
         assertEquals(false, shown(AttachmentState.DELIVERED))
         assertEquals(false, shown(AttachmentState.FAILED))
+    }
+
+    @Test
+    fun aPhotoOnItsWayAndTheLineAgreeOnTheScreen() {
+        rule.setContent { ConversationScreen(state, ConversationActions()) }
+        fun photo(s: AttachmentState) = note(delivered = true).copy(attachment = AttachmentInfo("a1", s))
+        for (s in listOf(AttachmentState.PREPARING, AttachmentState.SENDING)) {
+            show(stale, photo(s))
+            rule.onNodeWithText("Not confirmed").assertExists()
+            line(outOfReach).assertIsDisplayed()
+            show(sam.copy(relayHeld = true), photo(s))
+            rule.onNodeWithText("Not confirmed").assertExists()
+            rule.onNodeWithTag("relay_held").assertIsDisplayed()
+        }
+        show(stale, photo(AttachmentState.DELIVERED))
+        rule.onNodeWithText("Not confirmed").assertDoesNotExist()
+        line(outOfReach).assertDoesNotExist()
+    }
+
+    @Test
+    fun whenTheLineComesTheNewestMessageStaysInView() {
+        rule.setContent { ConversationScreen(state, ConversationActions()) }
+        val many = List(40) { note(delivered = true).copy(messageId = "m$it", text = "Message $it") } + note().copy(messageId = "last")
+        state = ConversationUiState("c1", sam, many, loading = false)
+        rule.waitForIdle()
+        fun hidden(): Boolean {
+            val list = rule.onNodeWithTag("messages").fetchSemanticsNode().boundsInRoot
+            val last = status(if (state.unconfirmedSends) "Not confirmed" else "Sent").fetchSemanticsNode()
+            return last.positionInRoot.y + last.size.height > list.bottom + 1
+        }
+        assertEquals(false, hidden())
+        state = ConversationUiState("c1", sam.copy(relayHeld = true), many, loading = false)
+        rule.waitForIdle()
+        rule.onNodeWithTag("relay_held").assertIsDisplayed()
+        assertEquals(false, hidden())
+    }
+
+    @Test
+    fun onlyTheMembersOwnUnreadMessagesAwaitAReceipt() {
+        assertEquals(true, note().awaitsReceipt)
+        assertEquals("theirs", false, note().copy(outgoing = false).awaitsReceipt)
+        assertEquals("a read receipt alone is enough", false, note(read = true).awaitsReceipt)
     }
 
     @Test

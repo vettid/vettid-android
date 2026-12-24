@@ -257,6 +257,12 @@ class ApprovalParserTest {
         val held = ApprovalParser.connection(Connection(id = "C1", state = "active", relayHeld = o("""{"since":"2026-12-24T09:00:00.000Z"}""")))
         assertTrue(held.relayHeld)
         assertTrue(held.unconfirmedSends)
+        // Only its presence counts; an odd value never keeps the list from loading, and null is absent.
+        fun parsed(v: String) = ApprovalParser.connection(
+            VaultJson.json.decodeFromString<Connection>("""{"id":"C1","state":"active","relay_held":$v}"""),
+        ).relayHeld
+        for (v in listOf("{}", "\"x\"", "true", "1", "[]")) assertTrue(v, parsed(v))
+        assertEquals(false, parsed("null"))
         val plain = ApprovalParser.connection(Connection(id = "C1", state = "active"))
         assertEquals(false, plain.relayHeld)
         assertEquals(false, plain.unconfirmedSends)

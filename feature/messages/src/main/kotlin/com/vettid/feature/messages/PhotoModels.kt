@@ -20,7 +20,7 @@ data class PhotoDraft(
     val problem: PhotoProblem? = null,
     /** The last answer was lost: Retry re-sends the same request, without a new upload. */
     val retry: Boolean = false,
-    /** A request is on its way to the vault: Cancel unconfirmed for its answer. */
+    /** A request is on its way to the vault: Cancel waits for its answer. */
     val inFlight: Boolean = false,
     /** Picked pictures that could not be read or prepared (the others are here). */
     val failedPicks: Int = 0,
@@ -68,7 +68,7 @@ data class PhotoStatus(@StringRes val text: Int, val withName: Boolean = false, 
  * [unconfirmed] ([com.vettid.core.data.social.ConnectionInfo.unconfirmedSends]) an outgoing photo on its way says "Not confirmed".
  */
 @Suppress("CyclomaticComplexMethod") // one branch per state and reason
-fun photoStatus(a: AttachmentInfo, outgoing: Boolean, unconfirmed: Boolean = false): PhotoStatus? {
+fun photoStatus(a: AttachmentInfo, outgoing: Boolean, unconfirmed: Boolean): PhotoStatus? {
     val reason = a.reason.orEmpty()
     return when (a.state) {
         AttachmentState.PREPARING, AttachmentState.SENDING ->

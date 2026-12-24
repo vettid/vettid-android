@@ -165,7 +165,7 @@ class PhotoPrivacyTest {
             attachment = com.vettid.core.data.social.AttachmentInfo("a1", com.vettid.core.data.social.AttachmentState.STORED, width = 320, height = 240),
         )
         compose.setContent {
-            PhotoBubble(msg, "Sam", PhotoActions(thumbnail = { if (available) jpeg.copyOf() else null }, generation = generation), {})
+            PhotoBubble(msg, "Sam", PhotoActions(thumbnail = { if (available) jpeg.copyOf() else null }, generation = generation), {}, unconfirmed = false)
         }
         fun shown() = compose.onAllNodesWithTag("photo_m1").fetchSemanticsNodes().singleOrNull()?.config?.getOrElseNullable(ThumbnailShown) { null } == true
         compose.waitUntil(10_000) { shown() }

@@ -857,7 +857,9 @@ class SocialManager internal constructor(
         // (GC #7478; VAULT-MESSAGING 0.88.7 §3.4.1 "Stale is not final") A rekey or reconnect makes a `stale` connection
         // active again: shown so at once, before the re-read below, which confirms it (or corrects it, if the vault still
         // says `stale`).
-        if (event == EVENT_REKEYED || event == EVENT_RECONNECTED) activeAgain(conn)
+        if (event == EVENT_REKEYED || event == EVENT_RECONNECTED) setState(conn, ConnectionState.STALE, ConnectionState.ACTIVE)
+        // (0.100.30 §10.4) Out of reach at once too: if the re-read fails, no message may go on showing "Sent".
+        if (event == EVENT_STALE) setState(conn, ConnectionState.ACTIVE, ConnectionState.STALE)
         runCatching { refresh() }
         when (event) {
             "added" -> onAdded(conn, VaultJson.str(b, "pending_id") ?: conn)
@@ -878,15 +880,16 @@ class SocialManager internal constructor(
     }
 
     /**
-     * [conn], held as `stale`, is active again (a `connection.event` `rekeyed` or `reconnected`); a connection in any other
-     * state is left as it is. Written only in the epoch the event was taken in ([currentEpoch]), as every event's write.
+     * A `connection.event` said what [conn] is now: [from] becomes [to] (`rekeyed` or `reconnected`: `stale` to active;
+     * `stale`: active to `stale`); a connection in any other state is left as it is. Written only in the epoch the event was
+     * taken in ([currentEpoch]), as every event's write.
      */
-    private suspend fun activeAgain(conn: String) {
+    private suspend fun setState(conn: String, from: ConnectionState, to: ConnectionState) {
         val epoch = currentEpoch()
         synchronized(localLock) {
             if (epoch != lockEpoch.get()) return
             connectionsFlow.update { l ->
-                l.map { if (it.id == conn && it.state == ConnectionState.STALE) it.copy(state = ConnectionState.ACTIVE) else it }
+                l.map { if (it.id == conn && it.state == from) it.copy(state = to) else it }
             }
         }
     }
@@ -2436,6 +2439,7 @@ class SocialManager internal constructor(
 
         /** `connection.event` `event`s of a new epoch (§10.4): a `stale` connection is active again (0.88.7). */
         private const val EVENT_REKEYED = "rekeyed"
+        private const val EVENT_STALE = "stale"
         private const val EVENT_RECONNECTED = "reconnected"
 
         /** `pending.list` entries asked for per page (§10.4.2: 1-100); the read stops at this many pages. */
