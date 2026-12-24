@@ -11,6 +11,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import com.vettid.core.data.social.AttachmentInfo
 import com.vettid.core.data.social.AttachmentState
 import com.vettid.core.data.social.ConnectionInfo
@@ -149,10 +151,20 @@ class NotConfirmedStatusScreenTest {
     }
 
     @Test
-    fun whenTheLineComesTheNewestMessageStaysInView() {
+    fun whenTheLineComesTheNewestMessageStaysInView() = newestStaysInView(note())
+
+    /** Higher than the list: its end, with the status, stays in view, not its start. */
+    @Test
+    fun whenTheLineComesTheEndOfALongMessageStaysInView() =
+        newestStaysInView(note().copy(text = List(100) { "Line $it" }.joinToString("\n")))
+
+    private fun newestStaysInView(newest: MessageInfo) {
         rule.setContent { ConversationScreen(state, ConversationActions()) }
-        val many = List(40) { note(delivered = true).copy(messageId = "m$it", text = "Message $it") } + note().copy(messageId = "last")
+        val many = List(40) { note(delivered = true).copy(messageId = "m$it", text = "Message $it") } +
+            newest.copy(messageId = "last")
         state = ConversationUiState("c1", sam, many, loading = false)
+        rule.waitForIdle()
+        rule.onNodeWithTag("messages").performTouchInput { repeat(5) { swipeUp() } }
         rule.waitForIdle()
         fun hidden(): Boolean {
             val list = rule.onNodeWithTag("messages").fetchSemanticsNode().boundsInRoot

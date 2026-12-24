@@ -426,7 +426,8 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
         val atEnd = CallsStaleScroll.atEnd(before.visibleItemsInfo.lastOrNull()?.index, before.totalItemsCount)
         withFrameNanos { }
         val last = listState.layoutInfo.totalItemsCount - 1
-        if (atEnd && last > 0) listState.animateScrollToItem(last)
+        // To the end of the last item, not its start: a tall photo or a long text can be higher than the list.
+        if (atEnd && last >= 0) listState.animateScrollToItem(last, PAST_THE_END)
     }
     // The camera and the photo draft cover the conversation: no approvals indicator under them (ANDROID-PLAN §4
     // "The approvals indicator" 2).
@@ -543,6 +544,9 @@ private fun CallsNotShownLine() {
         modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter, vertical = Spacing.xs).testTag("calls_not_shown"),
     )
 }
+
+/** A scroll offset (px) larger than any message: the list stops at its end. */
+private const val PAST_THE_END = 100_000
 
 /** When a line that comes ("Calls may be out of date", or one above the composer) brings the list to its end (pure rules). */
 internal object CallsStaleScroll {
