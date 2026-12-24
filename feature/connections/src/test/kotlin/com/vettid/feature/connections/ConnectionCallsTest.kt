@@ -3,6 +3,9 @@
 
 package com.vettid.feature.connections
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -169,6 +172,24 @@ class ConnectionCallsTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Calls with \u2068Ada\u2069 are off."))
         rule.onNodeWithTag("pill_hint").assertIsDisplayed()
         rule.onNodeWithText("Calls with \u2068Ada\u2069 are off.").assertIsDisplayed()
+    }
+
+    /** (GC #33638) Out of reach, the page still opens the chat, to read it; there is no call. Not for the other states or a service. */
+    @Test
+    fun outOfReachKeepsTheChatAndNoCall() {
+        val ada = ConnectionInfo("c1", "Countess", ConnectionState.STALE, firstName = "Ada", lastName = "Lovelace")
+        var shown by mutableStateOf(ada)
+        rule.setContent {
+            ConnectionDetailScreen(ConnectionDetailUiState(shown.id, shown, null, loading = false, canCall = true), DetailActions())
+        }
+        val chat = rule.onNodeWithContentDescription("Message", substring = true)
+        chat.assertIsEnabled()
+        rule.onNodeWithContentDescription("Call").assertDoesNotExist()
+        for (c in listOf(ada.copy(state = ConnectionState.PENDING), ada.copy(state = ConnectionState.BLOCKED), ada.copy(service = true))) {
+            shown = c
+            rule.waitForIdle()
+            chat.assertDoesNotExist()
+        }
     }
 
     @Test

@@ -146,6 +146,47 @@ class ActiveAgainTest {
         assertEquals(ConnectionState.ACTIVE, m.stateOf("c1"))
     }
 
+    /** A list asked for before the event and answered after it does not bring the old state back; the next one counts. */
+    @Test
+    fun aListAskedBeforeAnEventDoesNotUndoIt() = runTest {
+        for ((what, before, after) in listOf(
+            Triple("stale", ConnectionState.ACTIVE, ConnectionState.STALE),
+            Triple("reconnected", ConnectionState.STALE, ConnectionState.ACTIVE),
+        )) {
+            fun conn(st: ConnectionState) = FakeSocial.connection("c1", "Sam", state = st)
+            listed = listOf(conn(before))
+            var fail = false
+            val slow = CompletableDeferred<Unit>()
+            var first = true
+            val m = SocialManager(
+                backgroundScope,
+                api = { throw VaultFailure(FailureKind.OTHER) },
+                credential = credential,
+                readConnections = {
+                    if (fail) throw VaultFailure(FailureKind.OTHER)
+                    val answer = SocialManager.ConnectionRead(listed, emptyList())
+                    if (!first) slow.await()
+                    first = false
+                    answer
+                },
+                clock = Clock.fixed(now, ZoneOffset.UTC),
+                readContext = EmptyCoroutineContext,
+            )
+            m.refresh()
+            val old = launch { m.refresh() }
+            runCurrent()
+            fail = true // the event's own re-read fails
+            m.onEvent(event("c1", what))
+            assertEquals(what, after, m.stateOf("c1"))
+            slow.complete(Unit)
+            old.join()
+            assertEquals("$what: the older list does not undo it", after, m.stateOf("c1"))
+            fail = false
+            m.refresh()
+            assertEquals("$what: a later list counts", before, m.stateOf("c1"))
+        }
+    }
+
     /** The other `connection.event`s change no state before the re-read. */
     @Test
     fun anotherEventChangesNoState() = runTest {

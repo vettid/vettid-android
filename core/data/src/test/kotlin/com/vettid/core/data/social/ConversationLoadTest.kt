@@ -101,6 +101,42 @@ class ConversationLoadTest {
         assertNull(m.conversations.value.single { it.connection.id == "c1" }.last)
     }
 
+    /** (GC #33638) As at an unlock: nothing is loaded, and one person is out of reach. */
+    @Test
+    fun aChatOutOfReachIsReadAndListed() = runTest {
+        val m = manager()
+        val service = FakeSocial.connection("s", "Shop", state = ConnectionState.STALE).copy(service = true)
+        m.seedConnections(
+            listOf(
+                FakeSocial.connection("c1", "Sam", state = ConnectionState.STALE), FakeSocial.connection("c2", "Alex"), service,
+                FakeSocial.connection("p", "Pat", state = ConnectionState.PENDING),
+                FakeSocial.connection("b", "Bo", state = ConnectionState.BLOCKED),
+            ),
+        )
+        m.refreshConversations()
+        runCurrent()
+        assertEquals("the connected first; no service, pending or blocked one", listOf("c2", "c1"), asked)
+        assertEquals(setOf("c1", "c2"), m.conversations.value.map { it.connection.id }.toSet())
+        assertEquals("m-c1", m.conversations.value.single { it.connection.id == "c1" }.last?.messageId)
+    }
+
+    /** The failure stays until the chat out of reach is read too: its row is missing, not empty. */
+    @Test
+    fun aChatOutOfReachThatFailedKeepsTheFailureUntilItIsRead() = runTest {
+        val m = manager()
+        m.seedConnections(listOf(FakeSocial.connection("c1", "Sam", state = ConnectionState.STALE), FakeSocial.connection("c2", "Alex")))
+        failing += "c1"
+        failing += "c2"
+        runCatching { m.refreshConversations() }
+        failing.clear()
+        m.load("c2")
+        runCurrent()
+        assertEquals(FailureKind.OTHER, m.reloadFailure.value?.kind)
+        m.load("c1")
+        runCurrent()
+        assertNull(m.reloadFailure.value)
+    }
+
     @Test
     fun aLoadedThreadWithNoMessagesIsLoadedAndEmpty() = runTest {
         val m = manager()

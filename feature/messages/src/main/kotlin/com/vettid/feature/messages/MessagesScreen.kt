@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -43,11 +44,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -418,16 +421,16 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
     // it speaks of, stays in view the same way.
     val line = state.outOfReachLine || state.relayHeldLine
     var lineSeen by rememberSaveable { mutableStateOf(line) }
+    // Judged as the line comes, before the list is laid out smaller.
+    val endInView = remember(line) { Snapshot.withoutReadObservation { listState.layoutInfo.endInView() } }
     LaunchedEffect(line) {
         val came = CallsStaleScroll.came(lineSeen, line)
         lineSeen = line
-        if (!came) return@LaunchedEffect
-        val before = listState.layoutInfo
-        val atEnd = CallsStaleScroll.atEnd(before.visibleItemsInfo.lastOrNull()?.index, before.totalItemsCount)
+        if (!came || !endInView) return@LaunchedEffect
         withFrameNanos { }
         val last = listState.layoutInfo.totalItemsCount - 1
         // To the end of the last item, not its start: a tall photo or a long text can be higher than the list.
-        if (atEnd && last >= 0) listState.animateScrollToItem(last, PAST_THE_END)
+        if (last >= 0) listState.animateScrollToItem(last, PAST_THE_END)
     }
     // The camera and the photo draft cover the conversation: no approvals indicator under them (ANDROID-PLAN §4
     // "The approvals indicator" 2).
@@ -545,10 +548,18 @@ private fun CallsNotShownLine() {
     )
 }
 
-/** A scroll offset (px) larger than any message: the list stops at its end. */
-private const val PAST_THE_END = 100_000
+/** A scroll offset (px) larger than any message (16 KB of one-character lines: about 1 million): the list stops at its end. */
+private const val PAST_THE_END = 10_000_000
 
-/** When a line that comes ("Calls may be out of date", or one above the composer) brings the list to its end (pure rules). */
+/** The end of the last item is in view, or nearly (within [NEAR_THE_END] px of the bottom): not the start of a tall message. */
+private fun LazyListLayoutInfo.endInView(): Boolean {
+    val last = visibleItemsInfo.lastOrNull() ?: return false
+    return last.index == totalItemsCount - 1 && last.offset + last.size - viewportEndOffset <= NEAR_THE_END
+}
+
+private const val NEAR_THE_END = 100
+
+/** When "Calls may be out of date" brings the list to its end (pure rules); [came] serves the lines above the composer too. */
 internal object CallsStaleScroll {
     /** The note came: it was not up before (as last seen, kept across a rotation) and is now. */
     fun came(wasStale: Boolean, stale: Boolean): Boolean = stale && !wasStale

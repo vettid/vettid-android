@@ -472,6 +472,7 @@ class SocialManager internal constructor(
         holdEpoch.incrementAndGet()
         dismissedLocationFlow.value = emptySet() // "Not now" on a location request: memory only, dropped at lock
         connectionsFlow.value = emptyList()
+        stateEventOf.clear()
         authFlow.value = emptyMap()
         listedFlow.value = emptyList()
         mismatchFlow.value = emptySet()
@@ -888,6 +889,7 @@ class SocialManager internal constructor(
         val epoch = currentEpoch()
         synchronized(localLock) {
             if (epoch != lockEpoch.get()) return
+            stateEventOf[conn] = ++stateEvents
             connectionsFlow.update { l ->
                 l.map { if (it.id == conn && it.state == from) it.copy(state = to) else it }
             }
@@ -1140,14 +1142,33 @@ class SocialManager internal constructor(
 
     override suspend fun refresh(): Unit {
         val epoch = lockEpoch.get() // before the read: a lock after this voids what it answers
+        val asked = synchronized(localLock) { stateEvents }
         vaultGuard(resend = true) {
             val read = readConnections()
             refreshHook?.invoke()
             // Epoch check and writes under [localLock], where a lock bumps the epoch and clears (see [dropReads]).
             synchronized(localLock) {
-                if (epoch == lockEpoch.get()) takeConnectionRead(read)
+                if (epoch == lockEpoch.get()) takeConnectionRead(read, asked)
             }
             read.authFailure?.let { throw it }
+        }
+    }
+
+    /** Counts the events [setState] took; [stateEventOf]: the last one of each connection. Both under [localLock]. */
+    private var stateEvents = 0L
+    private val stateEventOf = mutableMapOf<String, Long>()
+
+    /**
+     * A list asked for before a `stale`, `rekeyed` or `reconnected` event may land after it with the state from before: a
+     * connection with an event later than [asked] keeps the state the event gave it. The event's own re-read, asked later,
+     * confirms or corrects it. The caller holds [localLock].
+     */
+    private fun withLaterStates(list: List<ConnectionInfo>, asked: Long): List<ConnectionInfo> {
+        val held = connectionsFlow.value.associateBy { it.id }
+        val moved = setOf(ConnectionState.ACTIVE, ConnectionState.STALE)
+        return list.map { c ->
+            val now = held[c.id]?.state
+            if ((stateEventOf[c.id] ?: 0L) > asked && c.state in moved && now in moved) c.copy(state = now!!) else c
         }
     }
 
@@ -1160,8 +1181,8 @@ class SocialManager internal constructor(
      * `connection.authenticate.key` event triggers) would silently drop the warning the member MUST be shown. States
      * the list does not name are kept as they were.
      */
-    private fun takeConnectionRead(read: ConnectionRead) {
-        connectionsFlow.value = read.connections
+    private fun takeConnectionRead(read: ConnectionRead, asked: Long) {
+        connectionsFlow.value = withLaterStates(read.connections, asked)
         read.states?.let { states ->
             authFlow.update { old ->
                 states.associateBy { it.connectionId }.mapValues { (id, st) ->
@@ -1266,6 +1287,7 @@ class SocialManager internal constructor(
      * your vault" ([com.vettid.core.data.vault.CredentialRequired]); the next unlock or refresh reads again.
      */
     private suspend fun rereadAuthOnce(epochs: Epochs) {
+        val asked = synchronized(localLock) { stateEvents }
         val read = try {
             withContext(readContext) { readConnections() }
         } catch (e: CancellationException) {
@@ -1276,7 +1298,7 @@ class SocialManager internal constructor(
         keyEventHook?.invoke()
         if (read.states == null || read.authFailure != null) return
         synchronized(localLock) {
-            if (epochs.lock == lockEpoch.get() && epochs.hold == holdEpoch.get()) takeConnectionRead(read)
+            if (epochs.lock == lockEpoch.get() && epochs.hold == holdEpoch.get()) takeConnectionRead(read, asked)
         }
     }
 
@@ -1474,7 +1496,8 @@ class SocialManager internal constructor(
     private suspend fun loadEveryThread(): Exception? {
         var first: Exception? = null
         // Messages never lists a service, so no request is spent on one.
-        for (c in connectionsFlow.value.filter { it.state == ConnectionState.ACTIVE && !it.service }) {
+        // The connected first: a chat out of reach never delays theirs.
+        for (c in connectionsFlow.value.filter { it.hasChat }.sortedBy { it.state != ConnectionState.ACTIVE }) {
             try {
                 load(c.id)
             } catch (e: CancellationException) {
@@ -1488,9 +1511,8 @@ class SocialManager internal constructor(
         return first
     }
 
-    /** The list's rows are the active, non-service connections (Messages never lists a service). */
-    private fun allActiveLoaded() =
-        connectionsFlow.value.none { it.state == ConnectionState.ACTIVE && !it.service && it.id !in loadedFlow.value }
+    /** Every chat is read: of the people connected or out of reach (Messages never lists a service). */
+    private fun allChatsLoaded() = connectionsFlow.value.none { it.hasChat && it.id !in loadedFlow.value }
 
     /**
      * Held, signed out, paused, offline, or a lock pending: every thread would meet it. Not `VAULT_UNAVAILABLE` (the
@@ -1541,7 +1563,7 @@ class SocialManager internal constructor(
                     pagingFlow.update { it + (connectionId to merged.paging) }
                     val wasLoaded = connectionId in loadedFlow.value
                     loadedFlow.update { it + connectionId }
-                    if (!wasLoaded && reloadFailureFlow.value != null && allActiveLoaded()) {
+                    if (!wasLoaded && reloadFailureFlow.value != null && allChatsLoaded()) {
                         // This page was the last unloaded row: a load error no longer describes the list. (A page of a
                         // row that was loaded before says nothing about the failed reload.)
                         reloadFailureFlow.value = null

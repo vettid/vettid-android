@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import com.vettid.core.data.social.AttachmentInfo
 import com.vettid.core.data.social.AttachmentState
@@ -157,6 +158,21 @@ class NotConfirmedStatusScreenTest {
     @Test
     fun whenTheLineComesTheEndOfALongMessageStaysInView() =
         newestStaysInView(note().copy(text = List(100) { "Line $it" }.joinToString("\n")))
+
+    /** Reading the start of a tall last message is not being at the end: the member keeps their place. */
+    @Test
+    fun whenTheLineComesTheStartOfALongMessageKeepsItsPlace() {
+        rule.setContent { ConversationScreen(state, ConversationActions()) }
+        show(sam, note().copy(text = List(100) { "Line $it" }.joinToString("\n")))
+        rule.onNodeWithTag("messages").performTouchInput { repeat(5) { swipeDown() } }
+        rule.waitForIdle()
+        fun top() = status(if (state.unconfirmedSends) "Not confirmed" else "Sent").fetchSemanticsNode().positionInRoot.y
+        val before = top()
+        state = state.copy(connection = sam.copy(relayHeld = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("relay_held").assertIsDisplayed()
+        assertEquals(before, top(), 1f)
+    }
 
     private fun newestStaysInView(newest: MessageInfo) {
         rule.setContent { ConversationScreen(state, ConversationActions()) }

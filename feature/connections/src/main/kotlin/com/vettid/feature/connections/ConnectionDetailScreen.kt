@@ -150,7 +150,8 @@ fun ConnectionDetailScreen(state: ConnectionDetailUiState, actions: DetailAction
                             actions.onMessage,
                         )
                             // A service can't message or call (ANDROID-PLAN 0.1.90): the buttons are simply absent.
-                            .takeIf { c.state == ConnectionState.ACTIVE && !c.service },
+                            // Out of reach, the chat is there to read.
+                            .takeIf { c.hasChat },
                         PillAction(
                             Icons.Outlined.Call,
                             stringResource(R.string.connections_detail_call),
