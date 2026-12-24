@@ -1165,12 +1165,15 @@ class SocialManager internal constructor(
      * A record asked for before a `stale`, `rekeyed` or `reconnected` event may land after it with the state from before: a
      * connection with an event later than [asked] has the state the event gave it, also when nothing was held yet (the first
      * list after an unlock). Any other state (blocked, say) is taken as read. The event's own re-read, asked later, confirms
-     * or corrects it. The caller holds [localLock].
+     * or corrects it, and is then kept against a still older read. The caller holds [localLock].
      */
     private fun withLaterState(c: ConnectionInfo, asked: Long): ConnectionInfo {
-        val (at, state) = stateEventOf[c.id] ?: return c
-        val moved = c.state == ConnectionState.ACTIVE || c.state == ConnectionState.STALE
-        return if (at > asked && moved) c.copy(state = state) else c
+        val last = stateEventOf[c.id]
+        if (last == null || c.state != ConnectionState.ACTIVE && c.state != ConnectionState.STALE) return c
+        val (at, state) = last
+        // Asked for after the event: what a still older read gets from now on.
+        if (at <= asked) stateEventOf[c.id] = at to c.state
+        return if (at > asked) c.copy(state = state) else c
     }
 
     /**

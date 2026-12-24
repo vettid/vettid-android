@@ -208,6 +208,24 @@ class ActiveAgainTest {
         assertEquals(ConnectionState.ACTIVE, late.m.stateOf("c2"))
     }
 
+    /** The event's own re-read corrected it: the older list, landing last, brings back neither its own state nor the event's. */
+    @Test
+    fun anOlderListDoesNotUndoTheReReadThatCorrectedAnEvent() = runTest {
+        for ((what, vault) in listOf("rekeyed" to stale("c1"), "stale" to active("c1"))) {
+            listed = listOf(vault)
+            val late = LateList(this, quick = 1)
+            late.m.refresh()
+            val old = launch { late.m.refresh() }
+            late.asking.await()
+            late.ok = true
+            late.m.onEvent(event("c1", what)) // its re-read says what the vault said all along
+            assertEquals(what, vault.state, late.m.stateOf("c1"))
+            late.slow.complete(Unit)
+            old.join()
+            assertEquals("$what: the older list lands last", vault.state, late.m.stateOf("c1"))
+        }
+    }
+
     /** An event speaks only of active and stale: a list that says blocked is taken as it is. */
     @Test
     fun aLateListThatSaysBlockedCounts() = runTest {
