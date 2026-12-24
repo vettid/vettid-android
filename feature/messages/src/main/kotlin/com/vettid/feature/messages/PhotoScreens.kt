@@ -363,7 +363,13 @@ internal fun photoLabel(head: String, caption: String?, status: String?): String
  * the claimed `width` and `height`, clamped, until then; the caption under it; the state.
  */
 @Composable
-internal fun PhotoBubble(m: MessageInfo, name: String, actions: PhotoActions, onLongPress: (MessageInfo?) -> Unit) {
+internal fun PhotoBubble(
+    m: MessageInfo,
+    name: String,
+    actions: PhotoActions,
+    onLongPress: (MessageInfo?) -> Unit,
+    unconfirmed: Boolean = false,
+) {
     val a = m.attachment ?: return
     val thumb by produceState<ImageBitmap?>(null, m.messageId, a.state, actions.generation) {
         // produceState keeps the old value across a change of keys: after a clear the old thumbnail goes first.
@@ -371,7 +377,7 @@ internal fun PhotoBubble(m: MessageInfo, name: String, actions: PhotoActions, on
         val bytes = actions.thumbnail(m.messageId) ?: return@produceState
         value = withContext(Dispatchers.Default) { runCatching { Photos.decodeThumbnail(bytes).asImageBitmap() }.getOrNull() }
     }
-    val status = photoStatus(a, m.outgoing)
+    val status = photoStatus(a, m.outgoing, unconfirmed)
     val statusText = status?.let { if (it.withName) stringResource(it.text, name) else stringResource(it.text) }
     val head = if (m.outgoing) stringResource(R.string.messages_photo_cd_out) else stringResource(R.string.messages_photo_cd_in, name)
     val caption = AuthContext.bubble(m.text)

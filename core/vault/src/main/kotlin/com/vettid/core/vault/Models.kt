@@ -139,6 +139,8 @@ data class Connection(
     val asks: ConnectionAsks? = null,
     /** (VAULT-MESSAGING 0.69.0 §6.4) `"service"` for a connection that declared itself a service; absent for a person. */
     @SerialName("peer_kind") val peerKind: String? = null,
+    /** (VAULT-MESSAGING 0.90.0 §10.4) Present while the vault holds deposits to this connection (§3.4.2 RK14). */
+    @SerialName("relay_held") val relayHeld: JsonObject? = null,
 )
 
 /** `<connection>.asks` (§10.4.1, 0.23.0): muted, paused (since [pausedAt]) and the number of cooldowns in force. */

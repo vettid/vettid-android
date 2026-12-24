@@ -20,7 +20,7 @@ data class PhotoDraft(
     val problem: PhotoProblem? = null,
     /** The last answer was lost: Retry re-sends the same request, without a new upload. */
     val retry: Boolean = false,
-    /** A request is on its way to the vault: Cancel waits for its answer. */
+    /** A request is on its way to the vault: Cancel unconfirmed for its answer. */
     val inFlight: Boolean = false,
     /** Picked pictures that could not be read or prepared (the others are here). */
     val failedPicks: Int = 0,
@@ -63,12 +63,16 @@ enum class PhotoProblem(@StringRes val text: Int) {
 /** The line under a photo bubble: its state and, for a failure, the reason (ANDROID-PLAN "The bubble"). */
 data class PhotoStatus(@StringRes val text: Int, val withName: Boolean = false, val failed: Boolean = false)
 
-/** [AttachmentInfo]'s state and reason as the bubble says them; null for a stored incoming photo (nothing to say). */
+/**
+ * [AttachmentInfo]'s state and reason as the bubble says them; null for a stored incoming photo (nothing to say). With
+ * [unconfirmed] ([com.vettid.core.data.social.ConnectionInfo.unconfirmedSends]) an outgoing photo on its way says "Not confirmed".
+ */
 @Suppress("CyclomaticComplexMethod") // one branch per state and reason
-fun photoStatus(a: AttachmentInfo, outgoing: Boolean): PhotoStatus? {
+fun photoStatus(a: AttachmentInfo, outgoing: Boolean, unconfirmed: Boolean = false): PhotoStatus? {
     val reason = a.reason.orEmpty()
     return when (a.state) {
-        AttachmentState.PREPARING, AttachmentState.SENDING -> PhotoStatus(R.string.messages_photo_sending)
+        AttachmentState.PREPARING, AttachmentState.SENDING ->
+            PhotoStatus(if (outgoing && unconfirmed) R.string.messages_status_not_confirmed else R.string.messages_photo_sending)
         AttachmentState.DELIVERED -> PhotoStatus(R.string.messages_photo_delivered)
         AttachmentState.FETCHING -> PhotoStatus(R.string.messages_photo_receiving)
         AttachmentState.STORED -> null

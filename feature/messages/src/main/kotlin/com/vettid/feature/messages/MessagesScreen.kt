@@ -586,7 +586,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
                 }
                 val m = (row as ConversationRow.Message).message
                 if (m.attachment != null) {
-                    PhotoBubble(m, name, actions.photos, onLongPress)
+                    PhotoBubble(m, name, actions.photos, onLongPress, unconfirmed = state.unconfirmedSends)
                     return@items
                 }
                 val time = Times.time(m.sentAt)
@@ -594,6 +594,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
                     !m.outgoing -> null
                     m.read -> stringResource(R.string.messages_status_read)
                     m.delivered -> stringResource(R.string.messages_status_delivered)
+                    state.unconfirmedSends -> stringResource(R.string.messages_status_not_confirmed)
                     else -> stringResource(R.string.messages_status_sent)
                 }
                 val shown = AuthContext.bubble(m.text)
@@ -671,13 +672,22 @@ private fun Composer(state: ConversationUiState, name: String, actions: Conversa
     HoldsInput(state.draft.isNotEmpty() || state.photoDraft != null)
     if (state.connection != null && !state.active) {
         Text(
-            stringResource(R.string.messages_inactive, name),
+            // Out of reach, with messages that may not have arrived (VAULT-MESSAGING 0.100.30 §10.4).
+            stringResource(if (state.outOfReachLine) R.string.messages_out_of_reach else R.string.messages_inactive, name),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(Spacing.l),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(Spacing.l).testTag("inactive"),
         )
         return
+    }
+    if (state.relayHeldLine) {
+        Text(
+            stringResource(R.string.messages_relay_held, name),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.gutter, vertical = Spacing.xs).testTag("relay_held"),
+        )
     }
     Row(
         Modifier

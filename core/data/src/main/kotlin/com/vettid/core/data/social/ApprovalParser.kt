@@ -283,6 +283,7 @@ object ApprovalParser {
             createdAt = instant(c.createdAt),
             lastActiveAt = instant(c.lastActiveAt),
             service = isService(c.peerKind),
+            relayHeld = c.relayHeld != null,
             asks = c.asks?.let { AskState(it.muted, it.paused, instant(it.pausedAt), it.cooldowns.coerceAtLeast(0)) },
         )
     }

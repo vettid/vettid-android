@@ -192,6 +192,18 @@ data class ConversationUiState(
     val noComposer: Boolean get() = serviceRefused || connection?.service == true
     val active: Boolean get() = connection?.state == ConnectionState.ACTIVE
 
+    /** Messages without a receipt show "Not confirmed", not "Sent" ([ConnectionInfo.unconfirmedSends]). */
+    val unconfirmedSends: Boolean get() = connection?.unconfirmedSends == true
+
+    /** At least one message is displayed as "Not confirmed": the condition of both lines (VAULT-MESSAGING 0.100.30 §10.4). */
+    private val showsNotConfirmed: Boolean get() = unconfirmedSends && messages.any { it.awaitsReceipt }
+
+    /** The connection is `stale`: its line in place of the composer. Without such a message, an inactive connection's text. */
+    val outOfReachLine: Boolean get() = connection?.state == ConnectionState.STALE && showsNotConfirmed
+
+    /** The vault holds messages to a connection that works otherwise: the line above the composer (§3.4.2 RK14). */
+    val relayHeldLine: Boolean get() = active && connection?.relayHeld == true && showsNotConfirmed
+
     /** A call button is shown: the connection is active and the vault is open (every vault the app opens has calls). */
     val callShown: Boolean
         get() = active && !noComposer && (call == CallAvailability.READY || call == CallAvailability.IN_CALL)
