@@ -456,6 +456,32 @@ For that:
   test only the commit had the release builds' dependency on
   `checkReleaseLogPinned` removed; nothing else changed. Once production is
   pinned, the recipe builds the release commit as it is.
+- **Checked on 2026-12-25 at `184c9767`, `staging` only:** two clean builds of
+  `:app:assembleStaging` gave the same unsigned APK, byte for byte (sha256
+  `542737db169e0666fe5990676dfb59ccab8a414462a8c671b199dd350ce0732d`, 109,875,864
+  bytes, no `version-control-info.textproto`). **What this shows:** that the
+  release-like build (R8, the calls and map native libraries, the pinned
+  libwebrtc AAR that `:core:calls` checks by its sha256) does not depend on the
+  path, user, umask, time zone, locale or Gradle home it is built with.
+  **What it does not show:** that the `fossRelease` APK of a signed release tag
+  is reproducible. The release log gate refuses a `fossRelease` build outside
+  CI while production is unpinned, and this check left the gate as it is; the
+  first production release's tag is to be checked as above, then recorded here.
+  How it was built:
+  - each build in a fresh clone of the commit, with nothing changed, in its own
+    container of F-Droid's `registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie`
+    image (digest `sha256:dee12d536b891127ee984a699ce6542486f652b740f9f8ed56a9fa5b9c8a2bf2`),
+    Debian's OpenJDK 21.0.13 (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`),
+    the Android SDK mounted read-only (platform `android-37.0`, AGP's default
+    build tools), Gradle 9.8.0 from the wrapper and AGP 9.4.1;
+  - `./gradlew --no-daemon --no-build-cache --max-workers=2 :app:assembleStaging`
+    with an empty `GRADLE_USER_HOME` each time, then `sha256sum` of
+    `app/build/outputs/apk/full/staging/app-full-staging-unsigned.apk`;
+  - build one as root in `/build/vettid`, `TZ=UTC`, `LANG=C.UTF-8`; build two as
+    an unprivileged user in `/home/someone/work/deeper/path/vettid-android`,
+    `TZ=Pacific/Chatham`, `LANG=de_DE.UTF-8`, umask `0002`;
+  - the staging APK is unsigned when the staging signing file is not there, as
+    in these containers.
 - The draft F-Droid metadata is [docs/fdroid/com.vettid.app.yml](docs/fdroid/com.vettid.app.yml)
   (`Binaries`, `AllowedAPKSigningKeys`); it has not been submitted.
 
