@@ -3,6 +3,7 @@ package com.vettid.feature.messages
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -11,13 +12,15 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import com.vettid.core.data.social.AttachmentInfo
 import com.vettid.core.data.social.AttachmentState
 import com.vettid.core.data.social.ConnectionInfo
 import com.vettid.core.data.social.ConnectionState
 import com.vettid.core.data.social.MessageInfo
+import com.vettid.core.data.vault.FailureKind
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -158,13 +161,50 @@ class NotConfirmedStatusScreenTest {
     fun whenTheLineComesTheEndOfALongMessageStaysInView() =
         newestStaysInView(note().copy(text = List(100) { "Line $it" }.joinToString("\n")))
 
+    /** As tall as the vault lets a message be: 16 KB of one-character lines. */
+    @Test
+    fun whenTheLineComesTheEndOfTheTallestMessageStaysInView() =
+        newestStaysInView(note().copy(text = List(8_000) { "x" }.joinToString("\n")))
+
+    /** Opened from the page of someone out of reach: no "Say hello" where nothing can be sent, and nothing over a failed load. */
+    @Test
+    fun anEmptyChatOutOfReachSaysOnlyThatThereAreNoMessages() {
+        rule.setContent { ConversationScreen(state, ConversationActions()) }
+        state = ConversationUiState("c1", sam.copy(state = ConnectionState.STALE), emptyList(), loading = false)
+        rule.waitForIdle()
+        rule.onNodeWithText("No messages yet").assertIsDisplayed()
+        rule.onNodeWithText("Say hello").assertDoesNotExist()
+        state = state.copy(error = FailureKind.OTHER)
+        rule.waitForIdle()
+        rule.onNodeWithText("No messages yet").assertDoesNotExist()
+        rule.onNodeWithText("Say hello").assertDoesNotExist()
+        state = state.copy(error = null, connection = sam)
+        rule.waitForIdle()
+        rule.onNodeWithText("Say hello").assertIsDisplayed()
+    }
+
+    /** Reading the start of a tall last message is not being at the end: the member keeps their place. */
+    @Test
+    fun whenTheLineComesTheStartOfALongMessageKeepsItsPlace() {
+        rule.setContent { ConversationScreen(state, ConversationActions()) }
+        show(sam, note().copy(text = List(100) { "Line $it" }.joinToString("\n")))
+        rule.onNodeWithTag("messages").performTouchInput { repeat(5) { swipeDown() } }
+        rule.waitForIdle()
+        fun top() = status(if (state.unconfirmedSends) "Not confirmed" else "Sent").fetchSemanticsNode().positionInRoot.y
+        val before = top()
+        state = state.copy(connection = sam.copy(relayHeld = true))
+        rule.waitForIdle()
+        rule.onNodeWithTag("relay_held").assertIsDisplayed()
+        assertEquals(before, top(), 1f)
+    }
+
     private fun newestStaysInView(newest: MessageInfo) {
         rule.setContent { ConversationScreen(state, ConversationActions()) }
         val many = List(40) { note(delivered = true).copy(messageId = "m$it", text = "Message $it") } +
             newest.copy(messageId = "last")
         state = ConversationUiState("c1", sam, many, loading = false)
         rule.waitForIdle()
-        rule.onNodeWithTag("messages").performTouchInput { repeat(5) { swipeUp() } }
+        rule.onNodeWithTag("messages").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000_000f) } // to the end
         rule.waitForIdle()
         fun hidden(): Boolean {
             val list = rule.onNodeWithTag("messages").fetchSemanticsNode().boundsInRoot

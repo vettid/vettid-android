@@ -51,7 +51,7 @@ interface ConnectionsRepository {
 
 /** Messages with connections (§10.5). */
 interface MessagesRepository {
-    /** One entry per active connection with messages or not, newest conversation first. */
+    /** One entry per active connection with messages or not, and per one out of reach with messages; newest conversation first. */
     val conversations: StateFlow<List<ConversationSummary>>
 
     /** The messages with one connection, oldest first, as loaded and as they arrive. */

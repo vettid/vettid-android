@@ -68,6 +68,12 @@ data class ConnectionInfo(
      */
     val unconfirmedSends: Boolean get() = state == ConnectionState.STALE || relayHeld
 
+    /**
+     * Its chat is read and can be opened: a person, connected or out of reach (`stale`). Out of reach nothing can be sent, but
+     * the messages stay readable (GC #33638).
+     */
+    val hasChat: Boolean get() = !service && (state == ConnectionState.ACTIVE || state == ConnectionState.STALE)
+
     /** "First Last" from the names on the peer's account; null before they arrived (§10.8). */
     val accountName: String? get() = AccountNames.full(firstName, lastName)
 
