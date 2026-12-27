@@ -77,6 +77,14 @@ object NotificationContent {
         val urgent = NotificationMapping.urgentChannel(channel)
         val public = res.getString(if (urgent) R.string.notify_public_attention else R.string.notify_public_activity)
         val newer = res.getString(R.string.notify_newer_app).takeIf { NotificationMapping.needsNewerApp(item) }
+        // The storage items are whole sentences: a title shows one line, so the sentence is the text (expandable) and the title
+        // the plain "New activity in VettID".
+        if (previews != NotificationPreviews.NOTHING && FeedKinds.isStorage(item.kind)) {
+            return LocalNotification(
+                item.itemId, channel, res.getString(R.string.notify_public_activity), FeedKinds.title(item, names).resolve(res),
+                public, item.itemId, names = true, alertOnce = true,
+            ).copy(openUntil = item.openUntil, closeAt = item.closeAt, silent = item.quietRepost)
+        }
         val n = when (previews) {
             NotificationPreviews.NOTHING -> LocalNotification(
                 item.itemId, channel, res.getString(R.string.notify_public_activity), publicTitle = public, itemId = item.itemId,

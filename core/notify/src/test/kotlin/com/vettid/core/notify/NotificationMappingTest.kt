@@ -44,6 +44,9 @@ class NotificationMappingTest {
             "wallet.cap_refused", "wallet.caps_lowered", "wallet.caps_raised",
             // VAULT-MESSAGING 0.87.0 §10.9: another of the member's devices needs an update (priority high), on Vault activity.
             "device.update_needed",
+            // VAULT-MESSAGING 0.101.4 §7.5: the storage limit's items are about the vault, not messages: Vault activity.
+            "storage.warning", "storage.full", "storage.conversation_warning", "storage.conversation_full",
+            "storage.connection_refused", "connection.suspended_storage",
         ),
     )
 

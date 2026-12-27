@@ -193,7 +193,21 @@ object FeedKinds {
         "wallet.cap_refused", "wallet.caps_lowered", "wallet.caps_raised",
         // VAULT-MESSAGING 0.81.0 §10.19.7 (ANDROID-PLAN 0.1.102 "Votes"): each carries `connection_id` with `ref` = `proposal_id`.
         "vote.open", "vote.closing", "vote.result", "vote.problem",
+        // VAULT-MESSAGING 0.101.4 §7.5, §10.9: the storage limit's items (owner-approved 2026-12-27, GC #35596, #35623).
+        "storage.warning", "storage.full", "storage.conversation_warning", "storage.conversation_full",
+        "storage.connection_refused", "connection.suspended_storage",
     )
+
+    /**
+     * The storage limit's items (§7.5): whole sentences of the owner's, so a row shows them in full (never cut to two lines)
+     * and a notification carries them as its text.
+     */
+    val STORAGE = setOf(
+        "storage.warning", "storage.full", "storage.conversation_warning", "storage.conversation_full",
+        "storage.connection_refused", "connection.suspended_storage",
+    )
+
+    fun isStorage(kind: String): Boolean = kind in STORAGE
 
     /**
      * Feed kinds the app neither lists nor notifies (ANDROID-PLAN 0.1.52 §4 "Event titles", de-duplication): one recovery
@@ -240,6 +254,17 @@ object FeedKinds {
             else -> FeedText(R.string.data_feed_someone)
         }
     }
+
+    /**
+     * The connection's name for a sentence of the storage items: its "First Last"; when that is not known, "A connection" at
+     * the start of the sentence ([nameAtStart]) and "a connection" inside it ([nameInside]), as the feed item carries no
+     * name of its own.
+     */
+    private fun nameAtStart(item: FeedItem, names: FeedNames): FeedText =
+        knownName(item, names)?.let { FeedText(literal = it) } ?: FeedText(R.string.data_feed_name_not_shared)
+
+    private fun nameInside(item: FeedItem, names: FeedNames): FeedText =
+        knownName(item, names)?.let { FeedText(literal = it) } ?: FeedText(R.string.data_feed_a_connection_inline)
 
     /** The connection's "First Last" or the request's sender; null when neither is known. */
     private fun knownName(item: FeedItem, names: FeedNames): String? {
@@ -418,6 +443,13 @@ object FeedKinds {
             "vote.result" ->
                 FeedText(if (voteGaveUp(item, names)) R.string.data_feed_vote_result_gave_up else R.string.data_feed_vote_result)
             "vote.problem" -> FeedText(R.string.data_feed_vote_problem)
+            "storage.warning" -> FeedText(R.string.data_feed_storage_warning)
+            "storage.full" -> FeedText(R.string.data_feed_storage_full)
+            "storage.conversation_warning" -> FeedText(R.string.data_feed_storage_conversation_warning, listOf(nameAtStart(item, names)))
+            "storage.conversation_full" ->
+                FeedText(R.string.data_feed_storage_conversation_full, listOf(nameAtStart(item, names), nameInside(item, names)))
+            "storage.connection_refused" -> FeedText(R.string.data_feed_storage_connection_refused)
+            "connection.suspended_storage" -> FeedText(R.string.data_feed_connection_suspended_storage, listOf(nameInside(item, names)))
             "identity.rotation_failed" -> FeedText(R.string.data_feed_rotation_failed)
             "identity.rotate_conflict" -> FeedText(R.string.data_feed_rotate_conflict, listOf(who))
             "leash.item.run", "leash.item.proxy" -> thing?.let { FeedText(R.string.data_feed_leash_item_used, listOf(it)) }
@@ -601,6 +633,10 @@ object FeedKinds {
             "device.transferred", "device.replaced", "device.signer_changed" -> FeedTarget.Devices
             "vote.open", "vote.closing", "vote.result", "vote.problem" ->
                 if (c != null && !ref.isNullOrEmpty()) FeedTarget.Vote(c, ref) else FeedTarget.VoteList
+            // §7.5: the vault's room is made in the conversations and connections; one conversation's, in that conversation.
+            "storage.warning", "storage.full", "storage.connection_refused" -> FeedTarget.Connections
+            "storage.conversation_warning", "storage.conversation_full" -> c?.let { FeedTarget.Conversation(it) } ?: FeedTarget.Sheet
+            "connection.suspended_storage" -> c?.let { FeedTarget.Connection(it) } ?: FeedTarget.Sheet
             "credential.alarm" -> FeedTarget.Alarm
             "credential.password_failed" -> FeedTarget.History
             "credential.rotated", "credential.reset" -> FeedTarget.Credential

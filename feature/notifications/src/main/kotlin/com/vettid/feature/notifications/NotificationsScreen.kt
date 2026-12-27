@@ -523,7 +523,7 @@ fun FeedRow(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (attention) colors.onErrorContainer else lineColor,
-                    maxLines = 2,
+                    maxLines = if (FeedKinds.isStorage(item.kind)) STORAGE_TITLE_LINES else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (supporting != null) {
@@ -579,6 +579,9 @@ private val ATTENTION_BAR = 4.dp
 internal fun secondLineMaxLines(item: FeedItem): Int = if (item.priority == FeedManager.PRIORITY_URGENT) URGENT_SECOND_LINES else 1
 
 private const val URGENT_SECOND_LINES = 3
+
+/** The storage items are whole sentences of the owner's, up to about 230 characters: never cut in a row. */
+private const val STORAGE_TITLE_LINES = 8
 private val LIST_BOTTOM = 96.dp
 
 /** The connection's tile where the item names one; else the kind's icon in its History category colour. */
@@ -604,6 +607,8 @@ object FeedIcons {
     fun category(kind: String): AuditCategory = when {
         kind == "guide" -> AuditCategory.OTHER
         kind.startsWith("credential.") -> AuditCategory.SECURITY
+        // VAULT-MESSAGING 0.101.4 §7.5: the vault's room is the Vault's (items) colour; History's categories are unchanged.
+        kind.startsWith("storage.") -> AuditCategory.ITEMS
         else -> AuditCategory.of(kind)
     }
 

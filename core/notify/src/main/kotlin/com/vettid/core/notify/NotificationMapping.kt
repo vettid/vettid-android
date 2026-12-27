@@ -36,6 +36,8 @@ object NotificationMapping {
         item.kind in MESSAGES -> Channels.MESSAGES
         item.kind in REQUESTS -> Channels.REQUESTS
         item.kind in MISSED_CALLS -> Channels.MISSED_CALLS
+        // VAULT-MESSAGING 0.101.4 §7.5: the storage limit's items are about the vault, not messages: Vault activity.
+        FeedKinds.isStorage(item.kind) -> Channels.ACTIVITY
         item.kind in SECURITY || urgentRecovery(item) -> Channels.SECURITY
         // Connections, grants, shares, items, devices, the credential renewed, agents, location, wallet; and
         // a newer vault's kinds (priority normal and above, never low: above).
