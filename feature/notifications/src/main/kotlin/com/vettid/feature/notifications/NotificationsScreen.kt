@@ -580,8 +580,8 @@ internal fun secondLineMaxLines(item: FeedItem): Int = if (item.priority == Feed
 
 private const val URGENT_SECOND_LINES = 3
 
-/** The storage items are whole sentences of the owner's, up to about 230 characters: never cut in a row. */
-private const val STORAGE_TITLE_LINES = 8
+/** The storage items are whole sentences of the owner's: never cut in a row, also with the largest text size. */
+private const val STORAGE_TITLE_LINES = Int.MAX_VALUE
 private val LIST_BOTTOM = 96.dp
 
 /** The connection's tile where the item names one; else the kind's icon in its History category colour. */
