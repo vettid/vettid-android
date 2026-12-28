@@ -1306,8 +1306,8 @@ object ScreenCatalog {
             ConversationScreen(ConversationUiState("c1", sam, outcomes, loading = false), ConversationActions())
         },
         "messages.delete_conversation" to {
-            val seen = com.vettid.core.data.social.SeenConversation("c1", emptySet(), null, fromStart = true)
-            ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, messageShown = true, deletingAll = seen), ConversationActions())
+            val seen = com.vettid.core.data.social.SeenConversation("c1", emptySet(), null)
+            ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, deletable = true, deletingAll = seen), ConversationActions())
         },
         "messages.delete" to { ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, deleting = thread[1]), ConversationActions()) },
         "messages.new" to { NewMessageScreen(NewMessageUiState(false, listOf(sam, alex)), {}, {}, {}) },

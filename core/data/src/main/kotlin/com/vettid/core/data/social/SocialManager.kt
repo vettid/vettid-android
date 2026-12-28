@@ -1621,12 +1621,10 @@ class SocialManager internal constructor(
         messagesFlow.value[connectionId].orEmpty().mapTo(HashSet()) { it.messageId } to deletes[connectionId]
     }
 
-    /** Consecutive pages of one conversation, oldest first; [nextBefore] continues to older ones. */
-    private class ReadDown(val messages: List<MessageInfo>, val nextBefore: String?)
-
     /**
      * Reads the conversation from its newest message down to [oldest] (its first message when null), in the vault's order. A
-     * page past everything [held] ends it too ([oldest] was deleted meanwhile).
+     * page past everything [held] ends it too ([oldest] was deleted meanwhile, or more than a page was missed): then
+     * [ReadDown.nextBefore] is set and [oldest] is not in it, which a delete does not take for the whole.
      */
     private suspend fun readDown(connectionId: String, held: Set<String>, oldest: String?): ReadDown {
         var messages = emptyList<MessageInfo>()
@@ -1834,66 +1832,73 @@ class SocialManager internal constructor(
         }
     }
 
+    override fun loaded(connectionId: String): Flow<Boolean> = loadedFlow.map { connectionId in it }.distinctUntilChanged()
+
     override fun seen(connectionId: String, shown: Set<String>): SeenConversation? = synchronized(localLock) {
-        ConversationCut.seen(
-            connectionId,
-            messagesFlow.value[connectionId].orEmpty(),
-            shown,
-            loaded = connectionId in loadedFlow.value,
-            paging = pagingFlow.value[connectionId] ?: MessagePaging(),
-        )
+        val paging = if (connectionId in loadedFlow.value) pagingFlow.value[connectionId] ?: MessagePaging() else null
+        ConversationCut.seen(connectionId, messagesFlow.value[connectionId].orEmpty(), shown, paging)
     }
 
     /**
      * The vault's order decides what goes, so it is read first (this phone may hold messages in another order, or miss
-     * one): [ConversationCut.through]. `not_found` for `through` means nothing was deleted by this request: it was deleted
-     * meanwhile, by another device or by this very request when its answer was lost and it ran twice. The list is read once
-     * more to tell; nothing seen left is what the member asked for.
+     * some): [ConversationCut], which has the rule. `not_found` for `through` means nothing was deleted by this request: it
+     * was deleted meanwhile, by another device or by this very request when its answer was lost and it ran twice. The list
+     * is read once more to tell.
+     *
+     * Every [FailureKind.CONFLICT] leaves the chat with the list just read (or being read again, when no list could be
+     * read): the next question is about what the vault has, so the next try goes through unless it changed again.
      */
     override suspend fun deleteConversation(seen: SeenConversation) {
         val id = seen.connectionId
         repeat(DELETE_TRIES) {
-            val epoch = lockEpoch.get()
+            val (epoch, known) = synchronized(localLock) { lockEpoch.get() to heldNow(id).first }
             try {
-                val vault = vaultGuard { readDown(id, seen.seen, seen.oldestLoaded) }.messages
+                val vault = vaultGuard { readDown(id, seen.seen, seen.oldestLoaded) }
                 val cut = ConversationCut.through(vault, seen)
-                // A message not shown yet is before all those seen: nothing is deleted, and it shows now.
-                if (cut < 0 && vault.any { it.messageId in seen.seen }) throw changedMeanwhile(id)
-                if (cut >= 0) vaultGuard { deleteThrough(id, vault[cut].messageId) }
-                dropDeleted(seen, vault, cut, epoch)
+                if (cut >= 0) vaultGuard { deleteThrough(id, vault.messages[cut].messageId) }
+                takeOver(id, vault, cut, known, epoch)
+                if (cut < 0 && !wasDone(vault, seen, known)) throw VaultFailure(FailureKind.CONFLICT)
                 return
             } catch (e: VaultFailure) {
                 if (e.kind != FailureKind.NOT_FOUND) throw e
             }
         }
-        throw changedMeanwhile(id)
-    }
-
-    /** The conversation is not what the member saw: it is read again, for them to look and decide again. */
-    private fun changedMeanwhile(connectionId: String): VaultFailure {
-        onConversationChanged(connectionId)
-        return VaultFailure(FailureKind.CONFLICT)
+        onConversationChanged(id)
+        throw VaultFailure(FailureKind.CONFLICT)
     }
 
     /**
-     * The vault deleted [vault] up to [cut] (-1: it had already): this phone keeps the rest of it and what arrived since,
-     * each as held here if it is (a receipt may have come meanwhile).
+     * Nothing was left to delete: nothing of what was [seen] is in the vault, and what is there can only have come later (the
+     * conversation was loaded from its first message, or this phone holds it all). Else it may be older ones, never loaded.
      */
-    private fun dropDeleted(seen: SeenConversation, vault: List<MessageInfo>, cut: Int, epoch: Int) {
-        val id = seen.connectionId
-        val gone = vault.take(cut + 1).mapTo(HashSet(seen.seen)) { it.messageId }
-        val left = vault.drop(cut + 1)
-        gone -= left.mapTo(HashSet()) { it.messageId }
-        val kept = synchronized(localLock) {
-            if (epoch != lockEpoch.get()) return
+    private fun wasDone(vault: ReadDown, seen: SeenConversation, known: Set<String>): Boolean {
+        val ids = vault.messages.map { it.messageId }
+        return ids.none { it in seen.seen } && (seen.oldestLoaded == null || vault.nextBefore == null && ids.all { it in known })
+    }
+
+    /**
+     * The conversation is now what the vault has: [vault] after [cut] (-1: all of it), then what arrived here since it was
+     * asked for. [known] was held before that: of it only what the vault still has stays, whichever page it came with.
+     */
+    private fun takeOver(id: String, vault: ReadDown, cut: Int, known: Set<String>, epoch: Int) {
+        val left = vault.messages.drop(cut + 1)
+        val gone: Set<String>
+        val kept: Set<String>
+        synchronized(localLock) {
+            if (epoch != lockEpoch.get() || id !in loadedFlow.value) return
             deletes[id] = (deletes[id] ?: 0) + 1
             val held = messagesFlow.value[id].orEmpty()
             val byId = held.associateBy { it.messageId }
-            val leftIds = left.mapTo(HashSet()) { it.messageId }
-            val next = left.map { byId[it.messageId] ?: it } + held.filter { it.messageId !in leftIds && it.messageId !in gone }
+            val inVault = vault.messages.mapTo(HashSet()) { it.messageId }
+            // What arrives joins at the end, so it is after everything known; an older page read meanwhile is before it.
+            val arrived = held.drop(held.indexOfLast { it.messageId in known } + 1).filter { it.messageId !in inVault }
+            val next = left.map { it.over(byId[it.messageId]) } + arrived
+            kept = next.mapTo(HashSet()) { it.messageId }
+            // A list that stops above the conversation's start says nothing of those below it.
+            gone = if (cut < 0 && vault.nextBefore != null) emptySet() else known + byId.keys + inVault - kept
             messagesFlow.update { it + (id to next) }
-            pagingFlow.update { it + (id to MessagePaging()) }
-            next.mapTo(HashSet()) { it.messageId }
+            // After a delete nothing older is left.
+            pagingFlow.update { it + (id to if (cut < 0) MessagePaging(vault.nextBefore, olderLoaded = true) else MessagePaging()) }
         }
         conversationDeleted(id, kept)
         // The notifications of the messages that are gone, not those of one that came since.

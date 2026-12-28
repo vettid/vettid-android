@@ -42,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -151,8 +152,8 @@ data class ConversationUiState(
     val deletingAll: SeenConversation? = null,
     /** The conversation is being deleted: not asked for again meanwhile. */
     val deleteRunning: Boolean = false,
-    /** A message has been displayed since the chat opened: before that nothing counts as seen, and nothing could be deleted. */
-    val messageShown: Boolean = false,
+    /** The conversation is loaded, and one of its messages was displayed: only then could anything be deleted. */
+    val deletable: Boolean = false,
     val error: FailureKind? = null,
     /** Whether calls can be made now ([CallAccess]: this build has them and the vault is open); the button follows it. */
     val call: CallAvailability = CallAvailability.NOT_IN_BUILD,
@@ -200,7 +201,7 @@ data class ConversationUiState(
     val active: Boolean get() = connection?.state == ConnectionState.ACTIVE
 
     /** The menu with "Delete conversation": only while there is something to delete that the member has seen. */
-    val canDeleteAll: Boolean get() = messages.isNotEmpty() && messageShown && !deleteRunning
+    val canDeleteAll: Boolean get() = deletable && !deleteRunning
 
     /** Messages without a receipt show "Not confirmed", not "Sent" ([ConnectionInfo.unconfirmedSends]). */
     val unconfirmedSends: Boolean get() = connection?.unconfirmedSends == true
@@ -244,17 +245,26 @@ class ConversationViewModel @Inject constructor(
     private val connectionId: String = checkNotNull(savedState[ConversationRoute.ARG]) { "no connection" }
     private val local = MutableStateFlow(ConversationUiState(connectionId))
 
+    /** The rows the chat has displayed since it opened, by key: what comes after the last message of them was never seen. */
+    private val displayed = MutableStateFlow<Set<String>>(emptySet())
+
+    private val deletable = combine(messages.messages(connectionId), displayed, messages.loaded(connectionId)) { ms, keys, loaded ->
+        loaded && ms.any { it.messageId in keys }
+    }.distinctUntilChanged()
+
     val uiState: StateFlow<ConversationUiState> =
         combine(
             local,
             messages.messages(connectionId),
             connections.connections,
             messages.olderAvailable(connectionId),
-        ) { s, ms, cs, older ->
+            deletable,
+        ) { s, ms, cs, older, canDelete ->
             s.copy(
                 messages = ms,
                 connection = cs.firstOrNull { it.id == connectionId } ?: s.connection,
                 olderAvailable = older,
+                deletable = canDelete,
             )
         }.combine(calls.availability) { s, call -> s.copy(call = call, videoCalls = calls.videoCalls) }
             .combine(calls.permissions) { s, p ->
@@ -301,9 +311,6 @@ class ConversationViewModel @Inject constructor(
         callsRead = true
         local.update { it.copy(calls = h.entries, callsNotShown = h.someNotShown, callsStale = false) }
     }
-
-    /** The messages the chat has displayed since it opened, by id: what comes after the last of them was never seen. */
-    private val displayed = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -450,14 +457,13 @@ class ConversationViewModel @Inject constructor(
 
     /** The chat displays the rows [keys] now (a message's key is its id; calls and day lines have others). */
     fun onDisplayed(keys: Collection<String>) {
-        displayed += keys
-        if (!local.value.messageShown && messages.seen(connectionId, displayed) != null) local.update { it.copy(messageShown = true) }
+        displayed.update { it + keys }
     }
 
     /** "Delete conversation": what the member has seen up to now is fixed here, before they decide. */
     fun askDeleteAll() {
         if (!uiState.value.canDeleteAll) return
-        local.update { it.copy(deletingAll = messages.seen(connectionId, displayed.toSet())) }
+        local.update { it.copy(deletingAll = messages.seen(connectionId, displayed.value)) }
     }
 
     fun cancelDeleteAll() = local.update { it.copy(deletingAll = null) }

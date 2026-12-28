@@ -3,7 +3,9 @@ package com.vettid.feature.messages
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -164,6 +166,54 @@ class DeleteConversationTest {
         vm.askDeleteAll()
         settle()
         assertEquals("m3 is held and was not displayed", setOf("m1", "m2"), vm.uiState.value.deletingAll?.seen)
+        // The delete leaves m3 alone, which was not displayed: no entry again, until it is.
+        vm.confirmDeleteAll()
+        settle()
+        assertEquals(listOf("m3"), held)
+        assertFalse(vm.uiState.value.canDeleteAll)
+        vm.onDisplayed(listOf("m3"))
+        settle()
+        assertTrue(vm.uiState.value.canDeleteAll)
+    }
+
+    /** The first load runs or failed: a message that came by itself is no conversation to delete. The load brings the menu. */
+    @Test
+    fun noMenuUntilTheConversationIsLoaded() {
+        social.unread.value = setOf("c1")
+        open(1..1)
+        rule.onNodeWithTag("conversation_more").assertDoesNotExist()
+        social.unread.value = emptySet()
+        settle()
+        rule.onNodeWithTag("conversation_more").assertIsDisplayed()
+    }
+
+    /** A row of which less than half shows at the list's end is not displayed yet; one with more than half is. */
+    @Test
+    fun aRowOfWhichOnlyAnEdgeShowsIsNotDisplayed() {
+        hold(1..30)
+        val displayed = mutableSetOf<String>()
+        val state = ConversationUiState("c1", sam, (1..30).map(::note), loading = false)
+        rule.setContent { ConversationScreen(state, ConversationActions(onDisplayed = { displayed += it })) }
+        settle()
+        var edges = 0
+        var halves = 0
+        repeat(60) {
+            rule.onNodeWithTag("messages").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 7f) }
+            settle()
+            val last = rule.onAllNodes(hasContentDescription("Message ", substring = true)).fetchSemanticsNodes()
+                .maxBy { it.positionInRoot.y }
+            val said = last.config[SemanticsProperties.ContentDescription].joinToString()
+            val id = "m" + Regex("Message (\\d+)").find(said)!!.groupValues[1]
+            val part = last.boundsInRoot.height / last.size.height
+            if (part < 0.4f) {
+                edges++
+                assertFalse("$id shows $part", id in displayed)
+            } else if (part > 0.6f) {
+                halves++
+                assertTrue("$id shows $part", id in displayed)
+            }
+        }
+        assertTrue("$edges $halves", edges > 3 && halves > 3)
     }
 
     @Test

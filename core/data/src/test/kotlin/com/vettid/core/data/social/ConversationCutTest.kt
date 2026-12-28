@@ -9,11 +9,12 @@ import java.time.Instant
 class ConversationCutTest {
     private fun list(ids: String) = ids.map { MessageInfo("c1", "$it", false, "t", Instant.EPOCH, delivered = false, read = false) }
 
-    private fun seen(held: String, shown: String, nextBefore: String? = null, loaded: Boolean = true) =
-        ConversationCut.seen("c1", list(held), shown.map { "$it" }.toSet(), loaded, MessagePaging(nextBefore))
+    private fun seen(held: String, shown: String, nextBefore: String? = null) =
+        ConversationCut.seen("c1", list(held), shown.map { "$it" }.toSet(), MessagePaging(nextBefore))
 
-    /** The messages of [vault] that would go. */
-    private fun gone(vault: String, s: SeenConversation?) = vault.take(ConversationCut.through(list(vault), s!!) + 1)
+    /** The messages of [vault] that would go; [more]: the list read stops above the conversation's first message. */
+    private fun gone(vault: String, s: SeenConversation?, more: Boolean = false) =
+        vault.take(ConversationCut.through(ReadDown(list(vault), vault.take(1).takeIf { more }), s!!) + 1)
 
     @Test
     fun upToTheLastMessageShown() {
@@ -29,9 +30,23 @@ class ConversationCutTest {
     fun olderMessagesNeverLoadedGoToo() {
         assertEquals("12abc", gone("12abc", seen("abc", "c", nextBefore = "a")))
         assertEquals("12abc", gone("12abcd", seen("abc", "c", nextBefore = "a")))
-        assertEquals("the oldest loaded was deleted elsewhere", "12bc", gone("12bc", seen("abc", "c", nextBefore = "a")))
-        assertEquals("only events held, nothing loaded", "12c", gone("12c", seen("c", "c", loaded = false)))
+        assertEquals("and those below what was read", "abc", gone("abc", seen("abc", "c", nextBefore = "a"), more = true))
     }
+
+    /** Without the oldest loaded message, an older one and one this phone missed look the same: only what was shown may go. */
+    @Test
+    fun withoutTheOldestLoadedMessageOnlyWhatWasShownGoes() {
+        val s = seen("abcd", "d", nextBefore = "a")
+        assertEquals("a was deleted elsewhere: 1 and 2 are older, or missed", "", gone("12bcd", s))
+        assertEquals("u was missed, a to c are deleted", "", gone("ud", s))
+        assertEquals("nothing else is there", "bcd", gone("bcd", s))
+        assertEquals("b to d are shown, and what is below them is not known", "", gone("bcd", s, more = true))
+        assertEquals("the same loaded from the first message", "", gone("bcd", seen("abcd", "d"), more = true))
+    }
+
+    /** Before the first load nothing tells what else the vault has. */
+    @Test
+    fun nothingIsSeenOfAConversationNotLoaded() = assertNull(ConversationCut.seen("c1", list("d"), setOf("d"), paging = null))
 
     /** The vault's order counts, not the order this phone received them in. */
     @Test
