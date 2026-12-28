@@ -34,6 +34,8 @@
     <string name="history_kind_connection_added">Connection added</string>
     <string name="history_kind_connection_removed">Connection removed</string>
     <string name="history_kind_connection_stale">Connection went quiet</string>
+    <!-- The storage limit (VAULT-MESSAGING 0.101.4 §7.5): this one and history_kind_drop_full go to the owner with vettid-android#530. -->
+    <string name="history_kind_connection_suspended_storage">Connection paused: no room in your vault</string>
     <string name="history_kind_connection_reconnected">Connection reconnected</string>
     <!-- VAULT-MESSAGING 0.88.7 `connection.active_again`, with the connection's name, else without. Owner-approved 2026-11-10 (GC #7655), both apps. -->
     <string name="history_kind_connection_active_again">Connection with %1$s works again</string> <!-- Owner-approved 2026-11-10 -->
@@ -123,6 +125,7 @@
     <string name="history_kind_photo_received">Photo received</string>
     <string name="history_kind_photo_failed">Photo not delivered or not received</string>
     <string name="history_kind_photo_refused">Photo refused (vault full)</string>
+    <string name="history_kind_drop_full">Not received: storage limit reached</string>
     <string name="history_kind_drop_attachment_rate">Photos refused (too many today)</string>
     <string name="history_kind_drop_attachment_malformed">Photo refused: it was malformed</string>
     <string name="history_kind_call_outgoing">Outgoing call</string>

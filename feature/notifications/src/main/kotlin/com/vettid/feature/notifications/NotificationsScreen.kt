@@ -523,7 +523,7 @@ fun FeedRow(
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (attention) colors.onErrorContainer else lineColor,
-                    maxLines = if (FeedKinds.isStorage(item.kind)) STORAGE_TITLE_LINES else 2,
+                    maxLines = titleMaxLines(item),
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (supporting != null) {
@@ -580,8 +580,9 @@ internal fun secondLineMaxLines(item: FeedItem): Int = if (item.priority == Feed
 
 private const val URGENT_SECOND_LINES = 3
 
-/** The storage items are whole sentences of the owner's: never cut in a row, also with the largest text size. */
-private const val STORAGE_TITLE_LINES = Int.MAX_VALUE
+/** How many lines of its title a row shows: 2, but the storage items' whole sentences are never cut, whatever the text size. */
+internal fun titleMaxLines(item: FeedItem): Int = if (FeedKinds.isStorage(item.kind)) Int.MAX_VALUE else 2
+
 private val LIST_BOTTOM = 96.dp
 
 /** The connection's tile where the item names one; else the kind's icon in its History category colour. */

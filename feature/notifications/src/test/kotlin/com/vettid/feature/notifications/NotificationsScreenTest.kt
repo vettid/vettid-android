@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import com.vettid.core.data.feed.FeedKinds
 import com.vettid.core.data.feed.FeedNames
 import com.vettid.core.data.items.ListLoad
 import com.vettid.core.data.social.ConnectionInfo
@@ -73,6 +74,13 @@ class NotificationsScreenTest {
         }
         rule.onNodeWithTag("feed_row_s").assertExists()
         assertEquals(1, rule.onAllNodesWithText("Service", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aStorageItemsSentenceIsNeverCutInARow() {
+        for (kind in FeedKinds.STORAGE) assertEquals(kind, Int.MAX_VALUE, titleMaxLines(message.copy(kind = kind)))
+        assertEquals(2, titleMaxLines(message))
+        assertEquals("a newer vault's kind", 2, titleMaxLines(message.copy(kind = "storage.other")))
     }
 
     @Test
