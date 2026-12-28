@@ -96,9 +96,13 @@ interface MessagesRepository {
 
     /**
      * What the member has seen of a conversation now, to ask whether to delete it: the messages held up to the last of
-     * [shown] (those the chat displayed). Null when none was, or while the conversation is not [loaded].
+     * [shown] (those the chat displayed). Null when none was, or while the conversation is not [loaded]. With
+     * [SeenConversation.notShown] there is one to look at first: nothing can be deleted before.
      */
     fun seen(connectionId: String, shown: Set<String>): SeenConversation?
+
+    /** The chat displays the messages [ids] (other keys do no harm). */
+    fun displayed(connectionId: String, ids: Collection<String>)
 
     /**
      * Deletes the conversation on this vault only, up to the last message the member had seen (`message.delete` with

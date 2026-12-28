@@ -115,6 +115,9 @@ class SocialManager internal constructor(
     /** `message.send` (a seam for tests; the vault client in the app). */
     private val sendMessage: suspend (connectionId: String, text: String) -> com.vettid.core.vault.SentMessage =
         { id, text -> api().messageSend(id, text) },
+    /** `message.delete` of one message (a seam for tests; the vault client in the app). */
+    private val deleteMessage: suspend (connectionId: String, messageId: String) -> Unit =
+        { id, messageId -> api().messageDelete(id, messageId) },
     /** `message.delete` with `through` (a seam for tests; the vault client in the app). */
     private val deleteThrough: suspend (connectionId: String, through: String) -> Unit =
         { id, through -> api().conversationDelete(id, through) },
@@ -174,6 +177,18 @@ class SocialManager internal constructor(
 
     /** Changed while not loaded, or not read again (the read failed): the next load reads all of it. Under [localLock]. */
     private val rereadDue = mutableSetOf<String>()
+
+    /**
+     * Per conversation, the messages a later read put above one already here ([ConversationCut.movedAbove]), until they are
+     * displayed or gone: not seen until then. Under [localLock]; dropped with the messages.
+     */
+    private val above = mutableMapOf<String, Set<String>>()
+
+    /**
+     * Per conversation, the page that starts with its [MessagePaging.nextBefore], as the vault gave it: with no message
+     * between, so that when the first is deleted here the next is the oldest loaded one. Under [localLock]; dropped with them.
+     */
+    private val oldestPage = mutableMapOf<String, List<String>>()
     private val storedFlow = MutableStateFlow(local.events)
     private val listedFlow = MutableStateFlow<List<Approval>>(emptyList())
 
@@ -499,6 +514,8 @@ class SocialManager internal constructor(
         pagingFlow.value = emptyMap()
         rereadAgain.clear()
         rereadDue.clear()
+        above.clear()
+        oldestPage.clear()
     }
 
     /** Forgets everything (sign-out with a new vault, or a deleted vault). */
@@ -892,6 +909,7 @@ class SocialManager internal constructor(
                 messagesFlow.update { it - conn }
                 loadedFlow.update { it - conn }
                 pagingFlow.update { it - conn }
+                dropMarks(conn)
                 authFlow.update { it - conn }
             }
         }
@@ -1439,6 +1457,7 @@ class SocialManager internal constructor(
         messagesFlow.update { it - id }
         loadedFlow.update { it - id }
         pagingFlow.update { it - id }
+        dropMarks(id)
         authFlow.update { it - id }
     }
 
@@ -1601,9 +1620,8 @@ class SocialManager internal constructor(
                     val current = messagesFlow.value[connectionId].orEmpty()
                     val paging = if (fresh) MessagePaging() else pagingFlow.value[connectionId] ?: MessagePaging()
                     val merged = MessagePages.newest(list, page.nextBefore, current, paging, known)
-                    messagesFlow.update { it + (connectionId to merged.messages) }
-                    pagingFlow.update { it + (connectionId to merged.paging) }
                     val wasLoaded = connectionId in loadedFlow.value
+                    write(connectionId, merged, list, later = wasLoaded)
                     loadedFlow.update { it + connectionId }
                     if (!wasLoaded && reloadFailureFlow.value != null && allChatsLoaded()) {
                         // This page was the last unloaded row: a load error no longer describes the list. (A page of a
@@ -1614,6 +1632,31 @@ class SocialManager internal constructor(
             }
         }
         true
+    }
+
+    /**
+     * A conversation after a read, [page] being what the vault gave; under [localLock]. [later]: not its first load nor an
+     * older page, so that what it puts above a message already here was missed, and is not seen until it is displayed.
+     */
+    private fun write(connectionId: String, merged: PagedMessages, page: List<MessageInfo>, later: Boolean) {
+        val now = merged.messages.map { it.messageId }
+        val oldest = pagingFlow.value[connectionId]?.nextBefore
+        val moved = if (later) {
+            ConversationCut.movedAbove(messagesFlow.value[connectionId].orEmpty().map { it.messageId }, oldest, now)
+        } else {
+            emptySet()
+        }
+        above[connectionId] = above[connectionId].orEmpty().intersect(now.toSet()) + moved
+        val next = merged.paging.nextBefore
+        if (next == null || next != oldest) oldestPage -= connectionId
+        if (next != null && page.firstOrNull()?.messageId == next) oldestPage[connectionId] = page.map { it.messageId }
+        messagesFlow.update { it + (connectionId to merged.messages) }
+        pagingFlow.update { it + (connectionId to merged.paging) }
+    }
+
+    private fun dropMarks(connectionId: String) = synchronized(localLock) {
+        above -= connectionId
+        oldestPage -= connectionId
     }
 
     /** The messages of [connectionId] held now and the count of its deletes, to read before a page is asked for. */
@@ -1706,8 +1749,7 @@ class SocialManager internal constructor(
                     deletes[connectionId] != deleted || pagingFlow.value[connectionId] != paging -> false
                     else -> {
                         val merged = MessagePages.whole(read.messages, read.nextBefore, messagesFlow.value[connectionId].orEmpty(), known)
-                        messagesFlow.update { it + (connectionId to merged.messages) }
-                        pagingFlow.update { it + (connectionId to merged.paging) }
+                        write(connectionId, merged, read.messages, later = true)
                         true
                     }
                 }
@@ -1743,8 +1785,7 @@ class SocialManager internal constructor(
                     // A reload may have replaced the position meanwhile: then this page is not the next one.
                     if (epoch == lockEpoch.get() && pagingFlow.value[connectionId]?.nextBefore == before) {
                         val merged = MessagePages.older(list, page.nextBefore, messagesFlow.value[connectionId].orEmpty())
-                        messagesFlow.update { it + (connectionId to merged.messages) }
-                        pagingFlow.update { it + (connectionId to merged.paging) }
+                        write(connectionId, merged, list, later = false)
                     }
                 }
             }
@@ -1825,10 +1866,14 @@ class SocialManager internal constructor(
     }
 
     override suspend fun delete(connectionId: String, messageId: String) {
-        vaultGuard { api().messageDelete(connectionId, messageId) }
+        vaultGuard { deleteMessage(connectionId, messageId) }
         synchronized(localLock) {
             deletes[connectionId] = (deletes[connectionId] ?: 0) + 1 // a page asked for before this must not bring it back
             messagesFlow.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
+            // The oldest loaded one: the next of its page is that now (nothing lies between them but what was deleted here).
+            val page = oldestPage[connectionId]?.minus(messageId)?.takeIf { it.isNotEmpty() } ?: return
+            oldestPage[connectionId] = page
+            pagingFlow.update { all -> all + (connectionId to (all[connectionId] ?: MessagePaging()).copy(nextBefore = page.first())) }
         }
     }
 
@@ -1836,20 +1881,25 @@ class SocialManager internal constructor(
 
     override fun seen(connectionId: String, shown: Set<String>): SeenConversation? = synchronized(localLock) {
         val paging = if (connectionId in loadedFlow.value) pagingFlow.value[connectionId] ?: MessagePaging() else null
-        ConversationCut.seen(connectionId, messagesFlow.value[connectionId].orEmpty(), shown, paging)
+        ConversationCut.seen(connectionId, messagesFlow.value[connectionId].orEmpty(), shown, paging, above[connectionId].orEmpty())
+    }
+
+    override fun displayed(connectionId: String, ids: Collection<String>): Unit = synchronized(localLock) {
+        above[connectionId]?.let { above[connectionId] = it - ids.toSet() }
     }
 
     /**
      * The vault's order decides what goes, so it is read first (this phone may hold messages in another order, or miss
      * some): [ConversationCut], which has the rule. `not_found` for `through` means nothing was deleted by this request: it
      * was deleted meanwhile, by another device or by this very request when its answer was lost and it ran twice. The list
-     * is read once more to tell.
+     * is read once more to tell. When it returns, nothing of what was seen is left in the vault.
      *
-     * Every [FailureKind.CONFLICT] leaves the chat with the list just read (or being read again, when no list could be
-     * read): the next question is about what the vault has, so the next try goes through unless it changed again.
+     * Every [FailureKind.CONFLICT] deleted nothing and leaves the chat with the list just read (or being read again, when no
+     * list could be read): once the member has looked at what is new in it, the next try goes through unless it changed again.
      */
     override suspend fun deleteConversation(seen: SeenConversation) {
         val id = seen.connectionId
+        if (seen.notShown != null) throw VaultFailure(FailureKind.CONFLICT)
         repeat(DELETE_TRIES) {
             val (epoch, known) = synchronized(localLock) { lockEpoch.get() to heldNow(id).first }
             try {
@@ -1863,7 +1913,12 @@ class SocialManager internal constructor(
                 if (e.kind != FailureKind.NOT_FOUND) throw e
             }
         }
-        onConversationChanged(id)
+        try {
+            val (epoch, known) = synchronized(localLock) { lockEpoch.get() to heldNow(id).first }
+            takeOver(id, vaultGuard { readDown(id, seen.seen, seen.oldestLoaded) }, cut = -1, known, epoch)
+        } catch (_: VaultFailure) {
+            onConversationChanged(id)
+        }
         throw VaultFailure(FailureKind.CONFLICT)
     }
 
@@ -1896,9 +1951,9 @@ class SocialManager internal constructor(
             kept = next.mapTo(HashSet()) { it.messageId }
             // A list that stops above the conversation's start says nothing of those below it.
             gone = if (cut < 0 && vault.nextBefore != null) emptySet() else known + byId.keys + inVault - kept
-            messagesFlow.update { it + (id to next) }
             // After a delete nothing older is left.
-            pagingFlow.update { it + (id to if (cut < 0) MessagePaging(vault.nextBefore, olderLoaded = true) else MessagePaging()) }
+            val paging = if (cut < 0) MessagePaging(vault.nextBefore, olderLoaded = true) else MessagePaging()
+            write(id, PagedMessages(next, paging), left, later = true)
         }
         conversationDeleted(id, kept)
         // The notifications of the messages that are gone, not those of one that came since.

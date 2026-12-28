@@ -60,6 +60,7 @@ class ConversationDeleteTest {
     private fun page(before: String?): MessagePage {
         synchronized(reads) { reads += before }
         onRead()
+        if (vault.isEmpty() && before == null) return MessagePage(emptyList(), null) // emptied just now
         val end = if (before == null) vault.size else vault.indexOfFirst { it.messageId == before }.also { if (it < 0) notFound() }
         val start = maxOf(0, end - PAGE)
         return MessagePage(vault.subList(start, end).toList(), vault[start].messageId.takeIf { start > 0 })
@@ -82,6 +83,7 @@ class ConversationDeleteTest {
                 vault.subList(0, at + 1).clear()
                 onDeleted()
             },
+            deleteMessage = { _, id -> if (!vault.removeAll { it.messageId == id }) notFound() },
             conversationDeleted = { c, k -> kept = c to k },
             readContext = StandardTestDispatcher(testScheduler),
         )
@@ -312,10 +314,23 @@ class ConversationDeleteTest {
 
     // --- messages this phone missed (the vault sends none while the owner check holds) ---
 
-    /** Asks again after a conflict, with what the chat shows now, and sees it through. */
-    private suspend fun SocialManager.lookAgainAndDelete(shows: String) {
-        assertEquals("the chat shows what the vault has", shows, ids())
-        deleteConversation(seenAll(shows))
+    /**
+     * After a conflict the chat [shows] what the vault has. Its [new] messages were put above one already displayed: until
+     * they are displayed a next try deletes nothing, then it goes through.
+     */
+    private suspend fun SocialManager.lookAgainAndDelete(shows: String, new: String = "") {
+        assertEquals(shows, ids())
+        val vaultHas = vault.size
+        for (id in new) {
+            val s = seenAll((shows.toSet() - new.toSet()).joinToString(""))
+            assertEquals("$id", s.notShown)
+            failsWith(FailureKind.CONFLICT) { deleteConversation(s) }
+            assertEquals(vaultHas, vault.size)
+            displayed("c1", listOf("day-1", "$id"))
+        }
+        val s = seenAll(shows.last().toString())
+        assertNull(s.notShown)
+        deleteConversation(s)
         assertTrue(vault.isEmpty())
         assertEquals("", ids())
     }
@@ -331,33 +346,50 @@ class ConversationDeleteTest {
         return m
     }
 
-    /** A: the first request ran twice and says `not_found`; the list read after it has no a any more. */
+    /** All of what was seen goes or nothing: a to c do not go alone, with d left behind u. */
+    @Test
+    fun aMissedMessageAmongThoseSeenStopsTheDelete() = runTest {
+        val m = missing("u")
+        failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("abcd")) }
+        assertTrue(deletes.isEmpty())
+        assertEquals("12abcud", vault.joinToString("") { it.messageId })
+        m.lookAgainAndDelete("2abcud", new = "u")
+    }
+
+    /** A: the first request ran twice and says `not_found`; the list read after it has u, and no a any more. */
     @Test
     fun aMissedMessageStaysWhenTheDeleteRanTwice() = runTest {
-        val m = missing("u")
+        store("12abc")
+        val m = manager()
+        m.load("c1")
         onDeleted = {
             onDeleted = {}
+            store("ud")
             notFound()
         }
-        failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("abcd")) }
+        failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("abc")) }
         assertEquals(listOf("c"), deletes.map { it.second })
-        assertEquals(listOf("u", "d"), vault.map { it.messageId })
+        assertEquals("ud", vault.joinToString("") { it.messageId })
         m.lookAgainAndDelete("ud")
     }
 
-    /** B: the answer was lost, and the member asks again. */
+    /** B: the answer was lost, u was missed and d came, and the member asks again. */
     @Test
     fun aMissedMessageStaysAfterALostAnswer() = runTest {
-        val m = missing("u")
+        store("12abc")
+        val m = manager()
+        m.load("c1")
         onDeleted = {
             onDeleted = {}
             throw VaultFailure(FailureKind.NO_RESPONSE)
         }
-        failsWith(FailureKind.NO_RESPONSE) { m.deleteConversation(m.seenAll("abcd")) }
+        failsWith(FailureKind.NO_RESPONSE) { m.deleteConversation(m.seenAll("abc")) }
+        store("ud")
+        m.arrives("d")
         failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("abcd")) }
         assertEquals(listOf("c"), deletes.map { it.second })
-        assertEquals(listOf("u", "d"), vault.map { it.messageId })
-        m.lookAgainAndDelete("ud")
+        assertEquals("ud", vault.joinToString("") { it.messageId })
+        m.lookAgainAndDelete("ud", new = "u")
     }
 
     /** C: more than a page was missed: the list read ends before a. */
@@ -369,7 +401,7 @@ class ConversationDeleteTest {
         assertEquals("12abcuvwxyzd", vault.joinToString("") { it.messageId })
         assertTrue("a to c are not deleted: their notices stay", feedRead.isEmpty())
         assertTrue("and are the older page now", m.olderAvailable("c1").first())
-        m.lookAgainAndDelete("vwxyzd")
+        m.lookAgainAndDelete("vwxyzd", new = "vwxyz")
     }
 
     /** Another device deleted the oldest loaded message, or all of them: asked again once, with what is left. */
@@ -379,7 +411,7 @@ class ConversationDeleteTest {
         vault.removeAll { it.messageId in "abc" }
         failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("abcd")) }
         assertTrue(deletes.isEmpty())
-        m.lookAgainAndDelete("12ud")
+        m.lookAgainAndDelete("12ud", new = "12u")
     }
 
     /** Everything seen is gone, and older messages the member never loaded are left: said, not taken for done. */
@@ -460,6 +492,196 @@ class ConversationDeleteTest {
             assertTrue(vault.isEmpty())
             assertEquals("", m.ids())
             assertFalse(m.olderAvailable("c1").first())
+        }
+    }
+
+    /** A re-read or a reload in the background puts u above d, which was displayed: no conflict yet, and u is not seen. */
+    @Test
+    fun whatALaterReadPutsAboveIsNotSeenUntilDisplayed() = runTest {
+        for (reload in listOf(false, true)) {
+            vault.clear()
+            val m = missing("u")
+            if (reload) m.load("c1") else m.changed()
+            runCurrent()
+            assertEquals("d is held already, older pages stay", "ud", m.ids().takeLast(2))
+            m.lookAgainAndDelete(m.ids(), new = "u")
+        }
+    }
+
+    /** A first load and "load older" are the ordinary way to come by older messages: seen like all above the screen. */
+    @Test
+    fun aFirstLoadAndOlderPagesAreSeenAsBefore() = runTest {
+        store("123ab")
+        val m = manager()
+        store("c")
+        m.arrives("c")
+        m.load("c1")
+        assertEquals("abc", m.ids())
+        assertNull(m.seenAll("c").notShown)
+        m.loadOlder("c1")
+        assertNull(m.seenAll("c").notShown)
+        // Pages moved by a new message: the re-read brings older ones below the oldest loaded with it.
+        store("d")
+        m.arrives("d")
+        m.changed()
+        runCurrent()
+        m.lookAgainAndDelete(m.ids())
+    }
+
+    @Test
+    fun aLockForgetsWhatWasPutAbove() = runTest {
+        val m = missing("u")
+        m.changed()
+        runCurrent()
+        assertEquals("u", m.seenAll("d").notShown)
+        m.forgetOpenVault()
+        m.load("c1")
+        assertNull(m.seenAll("d").notShown)
+    }
+
+    /** The oldest loaded message deleted by itself: the next of its page takes its place, so the rest goes at the first try. */
+    @Test
+    fun afterTheOldestLoadedMessageWasDeletedAloneTheConversationGoesAtOnce() = runTest {
+        store("12abc")
+        val m = manager()
+        m.load("c1")
+        m.delete("c1", "a")
+        m.delete("c1", "b")
+        assertEquals("c", m.ids())
+        m.deleteConversation(m.seenAll("c"))
+        assertEquals(listOf("c"), deletes.map { it.second })
+        assertTrue(vault.isEmpty())
+    }
+
+    /** Not past what the vault gave with it: u was missed, and d is not the oldest loaded one. */
+    @Test
+    fun afterAllOfTheOldestPageWasDeletedAMissedMessageIsNotTakenForAnOlderOne() = runTest {
+        val m = missing("u")
+        for (id in listOf("b", "a", "c")) m.delete("c1", id)
+        assertEquals("d", m.ids())
+        failsWith(FailureKind.CONFLICT) { m.deleteConversation(m.seenAll("d")) }
+        assertTrue(deletes.isEmpty())
+        m.lookAgainAndDelete("12ud", new = "12u")
+    }
+
+    /**
+     * Random runs (seeded): messages missed or swapped, another device deleting, older pages, re-reads, deletes of one
+     * message, lost and `not_found` answers, changes while a delete runs. Only what was displayed, came by the first load or
+     * as it arrived, or is below the oldest loaded message is ever deleted; a success leaves nothing that was seen.
+     */
+    @Test
+    fun randomRunsDeleteNothingUnseen() = runTest {
+        val ends = mutableMapOf<FailureKind?, Int>()
+        for (seed in 1..RUNS) {
+            val kind = RandomRun(seed, manager()).run { runCurrent() } ?: continue
+            ends.merge(kind.kind, 1, Int::plus)
+        }
+        for (k in listOf(null, FailureKind.CONFLICT, FailureKind.NO_RESPONSE)) assertTrue("$ends", (ends[k] ?: 0) > RUNS / 20)
+    }
+
+    private class End(val kind: FailureKind?)
+
+    private inner class RandomRun(private val seed: Int, private val m: SocialManager) {
+        private val r = kotlin.random.Random(seed)
+        private var next = 0
+        private val displayed = mutableSetOf<String>()
+
+        /** The ordinary ways here: the first load, older pages, what arrived, and what a read put below all that was here. */
+        private val received = mutableSetOf<String>()
+
+        private fun add() = "s$seed-${next++}".also { vault += msg(it) }
+        private fun age(id: String) = id.substringAfter('-').toInt()
+
+        private suspend fun arrive(id: String) {
+            received += id
+            m.arrives(id)
+        }
+
+        private fun otherDevice() {
+            if (vault.isEmpty()) return
+            if (r.nextBoolean()) vault.removeAt(r.nextInt(vault.size)) else vault.subList(0, r.nextInt(vault.size)).clear()
+        }
+
+        private suspend fun look() {
+            val held = m.shown().map { it.messageId }
+            if (held.isEmpty()) return
+            val at = r.nextInt(held.size)
+            val rows = held.subList(at, minOf(held.size, at + 2))
+            displayed += rows
+            m.displayed("c1", rows)
+        }
+
+        /** Makes a [change] and notes which of the messages it brought came in an ordinary way. */
+        private suspend fun step(settle: () -> Unit) {
+            val held = m.shown().map { it.messageId }
+            val oldest = m.seen("c1", held.toSet())?.oldestLoaded?.let(::age) ?: 0
+            change()
+            settle()
+            val now = m.shown().map { it.messageId }
+            val lastHeld = now.indexOfLast { it in held }
+            now.forEachIndexed { i, id -> if (id !in held && (i > lastHeld || age(id) < oldest)) received += id }
+        }
+
+        private suspend fun change() {
+            when (r.nextInt(9)) {
+                0 -> arrive(add())
+                1 -> repeat(r.nextInt(1, 9)) { add() }
+                2 -> otherDevice()
+                3 -> runCatching { m.loadOlder("c1") }
+                4 -> m.changed()
+                5 -> listOf(add(), add()).reversed().forEach { arrive(it) }
+                6 -> m.shown().firstOrNull()?.let { runCatching { m.delete("c1", it.messageId) } }
+                else -> look()
+            }
+        }
+
+        suspend fun run(settle: () -> Unit): End? {
+            vault.clear()
+            onRead = {}
+            onDelete = {}
+            onDeleted = {}
+            repeat(r.nextInt(1, 9)) { add() }
+            m.load("c1")
+            received += m.shown().map { it.messageId }
+            look()
+            repeat(r.nextInt(12)) { step(settle) }
+            val s = m.seen("c1", displayed) ?: return null
+            val shown = displayed.toSet()
+            repeat(r.nextInt(3)) { step(settle) }
+            return End(delete(s, shown))
+        }
+
+        private suspend fun delete(s: SeenConversation, shown: Set<String>): FailureKind? {
+            val meanwhile = {
+                if (r.nextInt(4) == 0) kotlinx.coroutines.runBlocking { if (r.nextBoolean()) otherDevice() else arrive(add()) }
+            }
+            var before = emptyList<String>()
+            val taken = mutableSetOf<String>()
+            onRead = meanwhile
+            onDelete = {
+                meanwhile()
+                before = vault.map { it.messageId }
+            }
+            val answer = r.nextInt(5)
+            onDeleted = {
+                taken += before - vault.map { it.messageId }.toSet()
+                if (answer == 0) notFound()
+                if (answer == 1) throw VaultFailure(FailureKind.NO_RESPONSE)
+            }
+            val failure = try {
+                m.deleteConversation(s)
+                null
+            } catch (e: VaultFailure) {
+                e.kind
+            }
+            val oldest = s.oldestLoaded?.let(::age) ?: 0
+            val unseen = taken.filterNot { it in shown || it in received && it in s.seen || age(it) < oldest }
+            assertEquals("seed $seed", emptyList<String>(), unseen)
+            if (failure == null) {
+                val left = vault.map { it.messageId }.filter { it in s.seen || it in shown }
+                assertEquals("seed $seed: seen and left", emptyList<String>(), left)
+            }
+            return failure
         }
     }
 
@@ -590,5 +812,6 @@ class ConversationDeleteTest {
 
     private companion object {
         const val PAGE = 3
+        const val RUNS = 1_500
     }
 }

@@ -55,11 +55,11 @@ class ConversationCutTest {
         assertEquals("abc", gone("abcd", seen("acb", "acb")))
     }
 
-    /** The vault stored a message before the last one seen, and this phone had not shown it: it stays. */
+    /** The vault stored a message before the last one seen, and this phone had not shown it: all or nothing. */
     @Test
-    fun aMessageNotSeenStopsTheDeleteBeforeIt() {
-        assertEquals("a", gone("axb", seen("ab", "ab")))
-        assertEquals("12a", gone("12axb", seen("ab", "ab", nextBefore = "a")))
+    fun aMessageNotSeenAmongThoseSeenStopsTheDelete() {
+        assertEquals("a would go and b stay: nothing goes", "", gone("axb", seen("ab", "ab")))
+        assertEquals("", gone("12axb", seen("ab", "ab", nextBefore = "a")))
         assertEquals("it is before all: nothing goes", "", gone("xab", seen("ab", "ab")))
     }
 
@@ -68,5 +68,31 @@ class ConversationCutTest {
         assertEquals("", gone("xy", seen("ab", "ab")))
         assertEquals("", gone("", seen("ab", "ab")))
         assertEquals("the last one seen is gone, the others go", "a", gone("ax", seen("ab", "ab")))
+    }
+
+    /** What a later read put above a message already here is not seen until it was displayed; what is before it is. */
+    @Test
+    fun aMessagePutAboveIsNotSeenUntilDisplayed() {
+        fun seen(shown: String) = ConversationCut.seen("c1", list("abuvd"), shown.map { "$it" }.toSet(), MessagePaging(), setOf("u", "v"))!!
+        assertEquals("u", seen("abd").notShown)
+        assertEquals(setOf("a", "b"), seen("abd").seen)
+        assertEquals("v", seen("abdu").notShown)
+        assertNull(seen("abduv").notShown)
+        assertEquals(5, seen("abduv").seen.size)
+        assertNull("nothing after it is shown", seen("ab").notShown)
+    }
+
+    @Test
+    fun whatAReadPutAbove() {
+        fun moved(held: String, now: String, oldest: String? = null) =
+            ConversationCut.movedAbove(held.map { "$it" }, oldest, now.map { "$it" }).joinToString("")
+        assertEquals("vu", moved("abd", "abuvd"))
+        assertEquals("at the end", "", moved("abd", "abdu"))
+        assertEquals("moved from the end to above d", "u", moved("abdu", "abud"))
+        assertEquals("older than the oldest loaded one", "", moved("abd", "12abd", oldest = "a"))
+        assertEquals("u", moved("abd", "12abud", oldest = "a"))
+        assertEquals("a is gone: 1 and 2 may have been missed", "21", moved("abd", "12bd", oldest = "a"))
+        assertEquals("", moved("", "ab"))
+        assertEquals("", moved("abc", "bc"))
     }
 }

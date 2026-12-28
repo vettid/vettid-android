@@ -154,6 +154,8 @@ data class ConversationUiState(
     val deleteRunning: Boolean = false,
     /** The conversation is loaded, and one of its messages was displayed: only then could anything be deleted. */
     val deletable: Boolean = false,
+    /** A message the member has to see before the conversation can be deleted: the chat scrolls to it, once. */
+    val lookAt: String? = null,
     val error: FailureKind? = null,
     /** Whether calls can be made now ([CallAccess]: this build has them and the vault is open); the button follows it. */
     val call: CallAvailability = CallAvailability.NOT_IN_BUILD,
@@ -458,13 +460,25 @@ class ConversationViewModel @Inject constructor(
     /** The chat displays the rows [keys] now (a message's key is its id; calls and day lines have others). */
     fun onDisplayed(keys: Collection<String>) {
         displayed.update { it + keys }
+        messages.displayed(connectionId, keys)
     }
 
-    /** "Delete conversation": what the member has seen up to now is fixed here, before they decide. */
+    /**
+     * "Delete conversation": what the member has seen up to now is fixed here, before they decide. When a message came in
+     * above what they saw, there is no question yet: the chat says that it changed and goes to that message.
+     */
     fun askDeleteAll() {
         if (!uiState.value.canDeleteAll) return
-        local.update { it.copy(deletingAll = messages.seen(connectionId, displayed.value)) }
+        val seen = messages.seen(connectionId, displayed.value) ?: return
+        if (seen.notShown != null) {
+            local.update { it.copy(error = FailureKind.CONFLICT, errorCode = null, lookAt = seen.notShown) }
+        } else {
+            local.update { it.copy(deletingAll = seen) }
+        }
     }
+
+    /** The chat has scrolled to [ConversationUiState.lookAt]. */
+    fun onLookedAt(id: String) = local.update { if (it.lookAt == id) it.copy(lookAt = null) else it }
 
     fun cancelDeleteAll() = local.update { it.copy(deletingAll = null) }
 
@@ -476,7 +490,8 @@ class ConversationViewModel @Inject constructor(
                 messages.deleteConversation(seen)
                 local.update { it.copy(deleteRunning = false) }
             } catch (e: VaultFailure) {
-                local.update { it.copy(deleteRunning = false, error = e.kind, errorCode = e.shownCode) }
+                val look = if (e.kind == FailureKind.CONFLICT) messages.seen(connectionId, displayed.value)?.notShown else null
+                local.update { it.copy(deleteRunning = false, error = e.kind, errorCode = e.shownCode, lookAt = look) }
             }
         }
     }

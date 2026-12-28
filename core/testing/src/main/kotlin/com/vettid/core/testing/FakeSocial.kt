@@ -241,8 +241,17 @@ class FakeSocial : ConnectionsRepository, MessagesRepository, ApprovalsRepositor
         val held = messageMap.value[connectionId].orEmpty().map { it.messageId }
         val last = held.indexOfLast { it in shown }
         if (last < 0 || connectionId in unread.value) return null
-        val ids = held.take(last + 1).toSet()
-        return com.vettid.core.data.social.SeenConversation(connectionId, ids, oldestLoaded = null)
+        val upTo = held.take(last + 1)
+        val ids = upTo.takeWhile { it !in above || it in shown }
+        val notShown = upTo.getOrNull(ids.size)
+        return com.vettid.core.data.social.SeenConversation(connectionId, ids.toSet(), oldestLoaded = null, notShown)
+    }
+
+    /** Messages a later read put above ones already here, not displayed since. */
+    val above = mutableSetOf<String>()
+
+    override fun displayed(connectionId: String, ids: Collection<String>) {
+        above -= ids.toSet()
     }
 
     override suspend fun deleteConversation(seen: com.vettid.core.data.social.SeenConversation) {

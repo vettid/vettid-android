@@ -47,11 +47,11 @@ class DeleteConversationTest {
         "c1", "m$n", outgoing = false, text = "Message $n", sentAt = Instant.ofEpochSecond(1_000L + n), delivered = true, read = true,
     )
 
-    private fun hold(ids: IntRange) = social.seed(listOf(sam), mapOf("c1" to ids.map(::note)))
+    private fun hold(ids: Iterable<Int>) = social.seed(listOf(sam), mapOf("c1" to ids.map(::note)))
 
     private lateinit var vm: ConversationViewModel
 
-    private fun open(ids: IntRange) {
+    private fun open(ids: Iterable<Int>) {
         hold(ids)
         vm = ConversationViewModel(SavedStateHandle(mapOf(ConversationRoute.ARG to "c1")), social, social, FakeAttachments())
         rule.setContent {
@@ -60,6 +60,7 @@ class DeleteConversationTest {
                 s,
                 ConversationActions(
                     onDisplayed = vm::onDisplayed,
+                    onLookedAt = vm::onLookedAt,
                     onDeleteAll = vm::askDeleteAll,
                     onConfirmDeleteAll = vm::confirmDeleteAll,
                     onCancelDeleteAll = vm::cancelDeleteAll,
@@ -234,5 +235,52 @@ class DeleteConversationTest {
     fun anEmptyChatHasNoMenu() {
         open(IntRange.EMPTY)
         rule.onNodeWithTag("conversation_more").assertDoesNotExist()
+    }
+
+    private val changed = "This changed on another device. Look again and retry."
+
+    /** A later read brings m30, far above what is on the screen. */
+    private fun putAbove() {
+        social.above += "m30"
+        hold(1..60)
+        settle()
+    }
+
+    /** A read put m30 above what was displayed: the tap says that the chat changed and goes there; then the question comes. */
+    @Test
+    fun aMessagePutAboveIsLookedAtFirst() {
+        open((1..60) - 30)
+        rule.onNodeWithTag("messages").performScrollToIndex(59)
+        settle()
+        putAbove()
+        vm.askDeleteAll()
+        settle()
+        rule.onNodeWithText("Delete this conversation?").assertDoesNotExist()
+        rule.onNodeWithText(changed).assertExists()
+        rule.onNodeWithText("Message 30", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        assertTrue("it is displayed now", social.above.isEmpty())
+        assertEquals("the scroll was once", null, vm.uiState.value.lookAt)
+        ask()
+        rule.onNodeWithText("Delete this conversation?").assertIsDisplayed()
+        rule.onNodeWithText("Delete").performClick()
+        settle()
+        assertEquals(60, social.deletedConversations.single().seen.size)
+    }
+
+    /** The vault's list had such a message only when the delete was asked for: the conflict's text and the same scroll. */
+    @Test
+    fun afterAConflictTheChatGoesToWhatIsNew() {
+        open((1..60) - 30)
+        rule.onNodeWithTag("messages").performScrollToIndex(59)
+        settle()
+        social.fail["deleteConversation"] = VaultFailure(FailureKind.CONFLICT)
+        ask()
+        putAbove()
+        rule.onNodeWithText("Delete").performClick()
+        settle()
+        rule.onNodeWithText(changed).assertExists()
+        rule.onNodeWithText("Message 30", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(60, held.size)
+        assertTrue(social.deletedConversations.isEmpty())
     }
 }

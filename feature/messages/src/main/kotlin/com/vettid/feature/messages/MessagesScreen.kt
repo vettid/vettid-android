@@ -171,6 +171,7 @@ fun NavGraphBuilder.messagesDestination(chrome: ShellChrome, host: MessagesHost)
                 onLongPress = vm::askDelete,
                 onConfirmDelete = vm::confirmDelete,
                 onDisplayed = vm::onDisplayed,
+                onLookedAt = vm::onLookedAt,
                 onDeleteAll = vm::askDeleteAll,
                 onConfirmDeleteAll = vm::confirmDeleteAll,
                 onCancelDeleteAll = vm::cancelDeleteAll,
@@ -398,6 +399,8 @@ data class ConversationActions(
     val onConfirmDelete: () -> Unit = {},
     /** The rows on the screen now, by key (a message's is its id): what the member has seen of the conversation. */
     val onDisplayed: (List<String>) -> Unit = {},
+    /** The list has scrolled to [ConversationUiState.lookAt]. */
+    val onLookedAt: (String) -> Unit = {},
     /** The menu's "Delete conversation", and the answers to its question. */
     val onDeleteAll: () -> Unit = {},
     val onConfirmDeleteAll: () -> Unit = {},
@@ -671,6 +674,19 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
         snapshotFlow { listState.layoutInfo.displayed() }
             .distinctUntilChanged()
             .collect { onDisplayed(it) }
+    }
+    // The list's items in order, as below: only their count before a row matters.
+    val onLookedAt by rememberUpdatedState(actions.onLookedAt)
+    LaunchedEffect(state.lookAt) {
+        val id = state.lookAt ?: return@LaunchedEffect
+        withFrameNanos { } // after the frame that has the row
+        val top = (if (state.olderAvailable) 1 else 0) + if (state.callsNotShown) 1 else 0
+        val row = byDay.values.flatMap { listOf(null) + it.map { r -> r.key } }.indexOf(id)
+        try {
+            if (row >= 0) listState.animateScrollToItem(top + row)
+        } finally {
+            onLookedAt(id)
+        }
     }
     LazyColumn(Modifier.fillMaxSize().testTag("messages"), state = listState, contentPadding = PaddingValues(vertical = Spacing.s)) {
         if (state.olderAvailable) {
