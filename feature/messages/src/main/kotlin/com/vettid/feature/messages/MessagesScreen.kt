@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,7 +70,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
@@ -175,6 +178,7 @@ fun NavGraphBuilder.messagesDestination(chrome: ShellChrome, host: MessagesHost)
                 onLongPress = vm::askDelete,
                 onConfirmDelete = vm::confirmDelete,
                 onDisplayed = vm::onDisplayed,
+                onSeeable = vm::setSeeable,
                 onLookedAt = vm::onLookedAt,
                 onDeleteAll = vm::askDeleteAll,
                 onConfirmDeleteAll = vm::confirmDeleteAll,
@@ -403,6 +407,8 @@ data class ConversationActions(
     val onConfirmDelete: () -> Unit = {},
     /** The rows on the screen now, by key (a message's is its id): what the member has seen of the conversation. */
     val onDisplayed: (List<String>) -> Unit = {},
+    /** Whether the chat can be seen: on the screen, the app in the foreground, nothing over it. */
+    val onSeeable: (Boolean) -> Unit = {},
     /** The list has scrolled to [ConversationUiState.lookAt]. */
     val onLookedAt: (String) -> Unit = {},
     /** The menu's "Delete conversation", and the answers to its question. */
@@ -427,6 +433,8 @@ data class ConversationActions(
 fun ConversationScreen(state: ConversationUiState, actions: ConversationActions, modifier: Modifier = Modifier) {
     val name = AccountNames.isolateOrNull(state.connection?.displayName) ?: stringResource(R.string.messages_name_not_shared)
     val listState = rememberLazyListState()
+    val hidden = underACover(state)
+    TellSeeable(hidden, actions.onSeeable)
     // To the newest entry when one is added at the end, a message or a call (calls are their own list, and may load
     // after the messages), not when an older page is added at the top (§10.5.2): the list keeps its place then, by
     // the items' keys.
@@ -541,7 +549,7 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
                             title = stringResource(R.string.messages_conversation_empty_title),
                             body = stringResource(R.string.messages_conversation_empty_body, name),
                         )
-                        else -> MessageList(state, name, listState, actions)
+                        else -> MessageList(state, name, listState, hidden, actions)
                     }
                 }
                 val error = state.error
@@ -651,9 +659,43 @@ private fun LazyListLayoutInfo.displayed(): List<String> = visibleItemsInfo.filt
     visible > 0 && visible * 2 >= minOf(it.size, viewportEndOffset - viewportStartOffset)
 }.mapNotNull { it.key as? String }
 
+/**
+ * Whether something is over the chat, so that nothing of it is seen though it is laid out: the camera, the photo draft, a call's
+ * screen, the daily check or the frames before it, "This phone can't use your vault". Under the app lock and the release gate
+ * nothing is composed.
+ */
+@Composable
+private fun underACover(state: ConversationUiState): Boolean {
+    val refused by CredentialRequired.state.collectAsState()
+    return state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current || refused != null
+}
+
+/** Tells [onSeeable] whether the chat can be seen, and that it can't when it leaves the composition (another screen, a lock). */
+@Composable
+private fun TellSeeable(hidden: Boolean, onSeeable: (Boolean) -> Unit) {
+    val tell by rememberUpdatedState(onSeeable)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, hidden) {
+        // Told the state it is in as it is added, and each change after it.
+        val observer = LifecycleEventObserver { _, _ -> tell(!hidden && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            tell(false)
+        }
+    }
+}
+
 @Suppress("CyclomaticComplexMethod") // messages, calls and photo bubbles of one list
 @Composable
-private fun MessageList(state: ConversationUiState, name: String, listState: LazyListState, actions: ConversationActions) {
+private fun MessageList(
+    state: ConversationUiState,
+    name: String,
+    listState: LazyListState,
+    /** Under a cover ([underACover]). */
+    hidden: Boolean,
+    actions: ConversationActions,
+) {
     val onLongPress = actions.onLongPress
     val rows = CallEntries.rows(
         state.messages,
@@ -674,12 +716,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
             .collect { onLoadOlder() }
     }
     val onDisplayed by rememberUpdatedState(actions.onDisplayed)
-    // Laid out under a cover (the camera, the photo draft, a call's screen, the daily check or the frames before it,
-    // "This phone can't use your vault") is not seen: the rows count once it goes, which starts this again. Under the app lock
-    // and the release gate nothing is composed.
-    val refused by CredentialRequired.state.collectAsState()
-    val hidden = state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current ||
-        refused != null
+    // Laid out under a cover is not seen: the rows count once it goes, which starts this again.
     LaunchedEffect(listState, hidden) {
         if (hidden) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.displayed() }

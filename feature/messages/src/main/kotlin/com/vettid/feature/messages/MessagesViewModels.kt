@@ -288,6 +288,9 @@ class ConversationViewModel @Inject constructor(
     /** The screen is at least STARTED or stopped ([setVisible]): presence is asked only while it is shown. */
     private val shown = MutableStateFlow(true)
 
+    /** Whether the chat can be seen ([setSeeable]): an incoming message is marked read only then. */
+    private val seeable = MutableStateFlow(false)
+
     /** The upload being sent, kept for Retry (the same request) or Cancel (a discard). */
     private var pendingPhoto: PendingPhoto? = null
 
@@ -367,9 +370,10 @@ class ConversationViewModel @Inject constructor(
             if (c.askable) presence.queryOncePolicyRead(connectionId, shown)
         }
         viewModelScope.launch {
-            // Read while open: every new incoming message is marked read (best effort).
-            messages.messages(connectionId).collect { ms ->
-                if (ms.any { !it.outgoing && !it.read }) {
+            // Read while the chat can be seen: every incoming message is marked read (best effort), which tells its sender.
+            // What comes while it can't be seen (the app in the background or locked, a call, another screen) waits for that.
+            combine(messages.messages(connectionId), seeable) { ms, seen -> seen && ms.any { !it.outgoing && !it.read } }.collect { due ->
+                if (due) {
                     try {
                         messages.markRead(connectionId)
                     } catch (_: VaultFailure) {
@@ -383,6 +387,11 @@ class ConversationViewModel @Inject constructor(
     /** The screen is at least STARTED ([shown]) or stopped: presence is asked only while it is shown. */
     fun setVisible(visible: Boolean) {
         shown.value = visible
+    }
+
+    /** The chat can be seen: on the screen, the app in the foreground, nothing over it (the screen tells). */
+    fun setSeeable(on: Boolean) {
+        seeable.value = on
     }
 
     /** Presence is asked of a person who is connected, never of a service (a service is not a person). */

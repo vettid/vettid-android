@@ -154,7 +154,10 @@ class MessagesViewModelsTest {
         val vm = ConversationViewModel(SavedStateHandle(mapOf(ConversationRoute.ARG to "c2")), social, social, attachments)
         advanceUntilIdle()
         assertEquals("Alex", vm.uiState.value.connection?.name)
-        // Open: the unread incoming message is marked read.
+        // Open, but not to be seen yet: nothing is marked read, so the sender is told nothing.
+        assertFalse("markRead" in social.calls)
+        vm.setSeeable(true)
+        advanceUntilIdle()
         assertTrue("markRead" in social.calls)
         assertTrue(vm.uiState.value.messages.all { it.read })
 
