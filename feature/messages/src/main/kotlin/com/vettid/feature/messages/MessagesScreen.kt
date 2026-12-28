@@ -664,28 +664,26 @@ private fun LazyListLayoutInfo.displayed(): List<String> = visibleItemsInfo.filt
  * Whether something is over the chat, so that nothing of it is seen though it is laid out: the camera, the photo draft, a call's
  * screen, the daily check or the frames before it, "This phone can't use your vault". Under the app lock and the release gate
  * nothing is composed.
+ *
+ * Also without the window's focus: the notification shade and the system's sheets and dialogs lie over the chat with the app
+ * still started, and take the focus. Beside another app (split screen) or under a dialog of its own the chat may be in view
+ * without it; what comes then counts as seen at the next touch, or once the dialog goes: late rather than unseen.
  */
 @Composable
 private fun underACover(state: ConversationUiState): Boolean {
     val refused by CredentialRequired.state.collectAsState()
-    return state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current || refused != null
+    return state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current || refused != null ||
+        !LocalWindowInfo.current.isWindowFocused
 }
 
-/**
- * Tells [onSeeable] whether the chat can be seen, and that it can't when it leaves the composition (another screen, a lock).
- *
- * The app's window has the focus too: the notification shade and the system's sheets and dialogs lie over the chat with the app
- * still started, and take the focus. Beside another app (split screen) or under a dialog of its own the chat may be in view
- * without it; what comes then is marked at the next touch, or once the dialog goes: late rather than unseen.
- */
+/** Tells [onSeeable] whether the chat can be seen, and that it can't when it leaves the composition (another screen, a lock). */
 @Composable
 private fun TellSeeable(hidden: Boolean, onSeeable: (Boolean) -> Unit) {
-    val away = hidden || !LocalWindowInfo.current.isWindowFocused
     val tell by rememberUpdatedState(onSeeable)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, away) {
+    DisposableEffect(lifecycle, hidden) {
         // Told the state it is in as it is added, and each change after it.
-        val observer = LifecycleEventObserver { _, _ -> tell(!away && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        val observer = LifecycleEventObserver { _, _ -> tell(!hidden && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)

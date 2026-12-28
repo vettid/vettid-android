@@ -5,6 +5,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -235,20 +237,30 @@ class DeleteConversationTest {
         var state by mutableStateOf(open)
         var check by mutableStateOf(false)
         var call by mutableStateOf(false)
+        var shade by mutableStateOf(false)
+        val window = object : WindowInfo {
+            override val isWindowFocused get() = !shade
+        }
         val covers = listOf<Pair<String, (Boolean) -> Unit>>(
             "the camera" to { on -> state = open.copy(capturing = on) },
             "the photo draft" to { on -> state = open.copy(photoDraft = PhotoDraft(preparing = true).takeIf { on }) },
             "the daily check" to { on -> check = on },
             "a call's screen" to { on -> call = on },
+            "the notification shade" to { on -> shade = on },
             "This phone can't use your vault" to { on -> if (on) refuse() else CredentialRequired.clear() },
         )
         covers.first().second(true)
         rule.setContent {
-            CompositionLocalProvider(LocalCheckComing provides check, LocalCallScreenShown provides call) {
+            CompositionLocalProvider(
+                LocalCheckComing provides check,
+                LocalCallScreenShown provides call,
+                LocalWindowInfo provides window,
+            ) {
                 ConversationScreen(state, ConversationActions(onDisplayed = { displayed += it }))
             }
         }
         for ((name, cover) in covers) {
+            state = state.copy(messages = open.messages) // without the message of the cover before
             cover(true)
             settle()
             displayed.clear()
