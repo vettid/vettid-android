@@ -59,6 +59,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -670,14 +671,21 @@ private fun underACover(state: ConversationUiState): Boolean {
     return state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current || refused != null
 }
 
-/** Tells [onSeeable] whether the chat can be seen, and that it can't when it leaves the composition (another screen, a lock). */
+/**
+ * Tells [onSeeable] whether the chat can be seen, and that it can't when it leaves the composition (another screen, a lock).
+ *
+ * The app's window has the focus too: the notification shade and the system's sheets and dialogs lie over the chat with the app
+ * still started, and take the focus. Beside another app (split screen) or under a dialog of its own the chat may be in view
+ * without it; what comes then is marked at the next touch, or once the dialog goes: late rather than unseen.
+ */
 @Composable
 private fun TellSeeable(hidden: Boolean, onSeeable: (Boolean) -> Unit) {
+    val away = hidden || !LocalWindowInfo.current.isWindowFocused
     val tell by rememberUpdatedState(onSeeable)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, hidden) {
+    DisposableEffect(lifecycle, away) {
         // Told the state it is in as it is added, and each change after it.
-        val observer = LifecycleEventObserver { _, _ -> tell(!hidden && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        val observer = LifecycleEventObserver { _, _ -> tell(!away && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)

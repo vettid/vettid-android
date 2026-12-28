@@ -5,6 +5,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -52,6 +54,10 @@ class ReadWhenSeenTest {
     private var composed by mutableStateOf(true)
     private var call by mutableStateOf(false)
     private var check by mutableStateOf(false)
+    private var focus by mutableStateOf(true)
+    private val window = object : WindowInfo {
+        override val isWindowFocused get() = focus
+    }
     private var last = 0
 
     @After
@@ -65,6 +71,7 @@ class ReadWhenSeenTest {
                 LocalLifecycleOwner provides owner,
                 LocalCallScreenShown provides call,
                 LocalCheckComing provides check,
+                LocalWindowInfo provides window,
             ) {
                 val s by vm.uiState.collectAsState()
                 if (composed) ConversationScreen(s, ConversationActions(onSeeable = vm::setSeeable))
@@ -107,6 +114,13 @@ class ReadWhenSeenTest {
         open()
         val life = owner.lifecycle
         check("the background", { life.currentState = Lifecycle.State.CREATED }, { life.currentState = Lifecycle.State.RESUMED })
+        // The app is still in the foreground (resumed, or paused) under these; only the window's focus goes.
+        check("the notification shade", { focus = false }, { focus = true })
+        check(
+            "the photo picker or a system dialog",
+            { focus = false; life.currentState = Lifecycle.State.STARTED },
+            { life.currentState = Lifecycle.State.RESUMED; focus = true },
+        )
         check("another screen or the app lock", { composed = false }, { composed = true })
         check("a call's screen", { call = true }, { call = false })
         check("the daily check", { check = true }, { check = false })
@@ -144,9 +158,9 @@ class ReadWhenSeenTest {
         assertEquals(1, code.count { it == "onSeeable = vm::setSeeable," })
     }
 
-    /** A system dialog or the notification shade over the app: paused, and still seen. */
+    /** The window's focus says whether something lies over the app, not that it is paused. */
     @Test
-    fun aPausedAppIsStillSeen() {
+    fun aPausedAppWithTheFocusIsStillSeen() {
         open()
         owner.lifecycle.currentState = Lifecycle.State.STARTED
         settle()
