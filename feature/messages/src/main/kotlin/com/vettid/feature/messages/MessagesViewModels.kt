@@ -302,6 +302,9 @@ class ConversationViewModel @Inject constructor(
         local.update { it.copy(calls = h.entries, callsNotShown = h.someNotShown, callsStale = false) }
     }
 
+    /** The messages the chat has displayed since it opened, by id: what comes after the last of them was never seen. */
+    private val displayed = mutableSetOf<String>()
+
     init {
         viewModelScope.launch {
             // The calls of this conversation: read when the vault is open, and again after each call
@@ -444,9 +447,6 @@ class ConversationViewModel @Inject constructor(
             }
         }
     }
-
-    /** The messages the chat has displayed since it opened, by id: what comes after the last of them was never seen. */
-    private val displayed = mutableSetOf<String>()
 
     /** The chat displays the rows [keys] now (a message's key is its id; calls and day lines have others). */
     fun onDisplayed(keys: Collection<String>) {
