@@ -1,5 +1,6 @@
 package com.vettid.feature.messages
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,10 +30,12 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +78,7 @@ import com.vettid.core.data.social.ConnectionInfo
 import com.vettid.core.data.social.ConnectionState
 import com.vettid.core.data.social.ConversationSummary
 import com.vettid.core.data.social.MessageInfo
+import com.vettid.core.data.social.MessageOutcome
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.data.vault.vaultCode
@@ -86,6 +90,7 @@ import com.vettid.core.ui.components.CenteredTitle
 import com.vettid.core.ui.components.ConfirmDialog
 import com.vettid.core.ui.components.DayDivider
 import com.vettid.core.ui.components.DetailScaffold
+import com.vettid.core.ui.components.DropdownMenu
 import com.vettid.core.ui.components.EmptyState
 import com.vettid.core.ui.components.FloatingFilterChip
 import com.vettid.core.ui.components.MessageBubble
@@ -165,6 +170,10 @@ fun NavGraphBuilder.messagesDestination(chrome: ShellChrome, host: MessagesHost)
                 onSend = vm::send,
                 onLongPress = vm::askDelete,
                 onConfirmDelete = vm::confirmDelete,
+                onDisplayed = vm::onDisplayed,
+                onDeleteAll = vm::askDeleteAll,
+                onConfirmDeleteAll = vm::confirmDeleteAll,
+                onCancelDeleteAll = vm::cancelDeleteAll,
                 onDismissError = vm::dismissError,
                 onDetails = { host.onOpenConnection(state.connectionId) },
                 onCall = vm::call,
@@ -387,6 +396,12 @@ data class ConversationActions(
     val onSend: () -> Unit = {},
     val onLongPress: (MessageInfo?) -> Unit = {},
     val onConfirmDelete: () -> Unit = {},
+    /** The rows on the screen now, by key (a message's is its id): what the member has seen of the conversation. */
+    val onDisplayed: (List<String>) -> Unit = {},
+    /** The menu's "Delete conversation", and the answers to its question. */
+    val onDeleteAll: () -> Unit = {},
+    val onConfirmDeleteAll: () -> Unit = {},
+    val onCancelDeleteAll: () -> Unit = {},
     val onDismissError: () -> Unit = {},
     val onDetails: () -> Unit = {},
     /** The call button (builds and vaults with calls). */
@@ -479,6 +494,7 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
                 IconButton(onClick = actions.onDetails) {
                     Icon(Icons.Outlined.Info, contentDescription = stringResource(R.string.messages_cd_details, name))
                 }
+                if (state.canDeleteAll) ConversationMenu(actions.onDeleteAll)
             },
             overlay = {
                 // Photos picked or taken, then the camera (ANDROID-PLAN 0.1.39): over the whole conversation.
@@ -547,6 +563,37 @@ fun ConversationScreen(state: ConversationUiState, actions: ConversationActions,
             destructive = true,
         )
     }
+    if (state.deletingAll != null) {
+        ConfirmDialog(
+            title = stringResource(R.string.messages_delete_all_title),
+            text = stringResource(R.string.messages_delete_all_body, name),
+            confirmLabel = stringResource(R.string.messages_delete_confirm),
+            onConfirm = actions.onConfirmDeleteAll,
+            onDismiss = actions.onCancelDeleteAll,
+            destructive = true,
+        )
+    }
+}
+
+/** The chat's ⋯ menu: "Delete conversation". */
+@Composable
+private fun ConversationMenu(onDeleteAll: () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.testTag("conversation_more")) {
+            Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.messages_more))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.messages_delete_all)) },
+                onClick = {
+                    open = false
+                    onDeleteAll()
+                },
+                modifier = Modifier.testTag("conversation_delete"),
+            )
+        }
+    }
 }
 
 /** (GC #7718) One short line: some of the vault's calls with this connection did not read. */
@@ -591,6 +638,12 @@ private fun CallsStaleLine() {
     )
 }
 
+/** The keys of the rows on the screen; one of which only an edge shows (less than half of it, or of the list) is not displayed yet. */
+private fun LazyListLayoutInfo.displayed(): List<String> = visibleItemsInfo.filter {
+    val visible = minOf(it.offset + it.size, viewportEndOffset) - maxOf(it.offset, viewportStartOffset)
+    visible > 0 && visible * 2 >= minOf(it.size, viewportEndOffset - viewportStartOffset)
+}.mapNotNull { it.key as? String }
+
 @Suppress("CyclomaticComplexMethod") // messages, calls and photo bubbles of one list
 @Composable
 private fun MessageList(state: ConversationUiState, name: String, listState: LazyListState, actions: ConversationActions) {
@@ -613,6 +666,12 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
             .filter { it && older }
             .collect { onLoadOlder() }
     }
+    val onDisplayed by rememberUpdatedState(actions.onDisplayed)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.displayed() }
+            .distinctUntilChanged()
+            .collect { onDisplayed(it) }
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("messages"), state = listState, contentPadding = PaddingValues(vertical = Spacing.s)) {
         if (state.olderAvailable) {
             item(key = "older") { OlderRow(state.loadingOlder, actions.onLoadOlder) }
@@ -631,13 +690,7 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
                     return@items
                 }
                 val time = Times.time(m.sentAt)
-                val status = when {
-                    !m.outgoing -> null
-                    m.read -> stringResource(R.string.messages_status_read)
-                    m.delivered -> stringResource(R.string.messages_status_delivered)
-                    state.unconfirmedSends -> stringResource(R.string.messages_status_not_confirmed)
-                    else -> stringResource(R.string.messages_status_sent)
-                }
+                val status = messageStatus(m, state.unconfirmedSends)?.let { stringResource(it) }
                 val shown = AuthContext.bubble(m.text)
                 val label = if (status != null) {
                     stringResource(R.string.messages_cd_outgoing, AccountNames.cleanedMessage(m.text), time, status)
@@ -656,6 +709,20 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
         // The newest end of the list, just above the composer, where the newest call would be (both apps).
         if (state.callsStale) item(key = "calls_stale") { CallsStaleLine() }
     }
+}
+
+/**
+ * The status of a text message of the member's; null for one of theirs. In the order of VAULT-MESSAGING 0.101.4 §8.3 "What is
+ * shown": a receipt, the message's own outcome, what the connection's state gives ([unconfirmed]), then sent.
+ */
+@StringRes
+internal fun messageStatus(m: MessageInfo, unconfirmed: Boolean): Int? = when {
+    !m.outgoing -> null
+    m.read -> R.string.messages_status_read
+    m.delivered -> R.string.messages_status_delivered
+    m.outcome == MessageOutcome.NOT_DELIVERED -> R.string.messages_status_not_delivered
+    m.outcome == MessageOutcome.NOT_CONFIRMED || unconfirmed -> R.string.messages_status_not_confirmed
+    else -> R.string.messages_status_sent
 }
 
 /** A call in the conversation: what became of it, and when (the vault's history; no content). */
