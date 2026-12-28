@@ -504,6 +504,8 @@ object AuditKinds {
         "connection.added" to R.string.history_kind_connection_added,
         "connection.removed" to R.string.history_kind_connection_removed,
         "connection.stale" to R.string.history_kind_connection_stale,
+        // VAULT-MESSAGING 0.101.4 §7.5: the storage limit.
+        "connection.suspended_storage" to R.string.history_kind_connection_suspended_storage,
         "connection.reconnected" to R.string.history_kind_connection_reconnected,
         "connection.blocked" to R.string.history_kind_connection_blocked,
         "connection.unblocked" to R.string.history_kind_connection_unblocked,
@@ -622,6 +624,7 @@ object AuditKinds {
         "drop.ask_cooldown" to R.string.history_kind_drop_ask_cooldown,
         "drop.ask_pending" to R.string.history_kind_drop_ask_pending,
         "drop.ask_rate" to R.string.history_kind_drop_ask_rate,
+        "drop.full" to R.string.history_kind_drop_full,
         "drop.attachment_rate" to R.string.history_kind_drop_attachment_rate,
         "drop.attachment_malformed" to R.string.history_kind_drop_attachment_malformed,
         "drop.grant_rate_limited" to R.string.history_kind_drop_grant_rate_limited,
