@@ -349,6 +349,35 @@ class ConversationDeleteTest {
         CoroutineScope(coroutineContext + chat).launch { m.delete("c1", "b") }.join()
         assertTrue(chat.isCancelled)
         assertEquals("ac", m.ids())
+        assertEquals("its photo in memory goes", "c1" to setOf("a", "c"), kept)
+    }
+
+    /** A lock while one message is deleted: nothing of the chat is written after it, not even that it is there. */
+    @Test
+    fun aLockDuringOneMessagesDeleteWritesNothingBack() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        onDelete = { m.forgetOpenVault() }
+        m.delete("c1", "b")
+        assertTrue(m.conversationsHeld.isEmpty())
+        assertNull(kept)
+    }
+
+    /** Locked and opened again while the first try was refused: the second try is not sent for the new opening. */
+    @Test
+    fun aLockBetweenTheTriesSendsNoOther() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        val seen = m.seenAll("abc")
+        onDelete = {
+            m.forgetOpenVault()
+            notFound()
+        }
+        failsWith(FailureKind.OTHER) { m.deleteConversation(seen) }
+        assertEquals(1, deletes.size)
+        assertEquals(3, vault.size)
     }
 
     /** A page read before the delete lands after it: the deleted messages do not come back. */

@@ -19,12 +19,16 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.SavedStateHandle
 import com.vettid.core.data.social.ConnectionInfo
 import com.vettid.core.data.social.MessageInfo
+import com.vettid.core.data.vault.CredentialRequired
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
+import com.vettid.core.data.vault.vaultGuard
 import com.vettid.core.testing.FakeAttachments
 import com.vettid.core.testing.FakeSocial
 import com.vettid.core.ui.components.LocalCallScreenShown
-import com.vettid.core.ui.components.LocalCheckCovered
+import com.vettid.core.ui.components.LocalCheckComing
+import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -236,10 +240,11 @@ class DeleteConversationTest {
             "the photo draft" to { on -> state = open.copy(photoDraft = PhotoDraft(preparing = true).takeIf { on }) },
             "the daily check" to { on -> check = on },
             "a call's screen" to { on -> call = on },
+            "This phone can't use your vault" to { on -> if (on) refuse() else CredentialRequired.clear() },
         )
         covers.first().second(true)
         rule.setContent {
-            CompositionLocalProvider(LocalCheckCovered provides check, LocalCallScreenShown provides call) {
+            CompositionLocalProvider(LocalCheckComing provides check, LocalCallScreenShown provides call) {
                 ConversationScreen(state, ConversationActions(onDisplayed = { displayed += it }))
             }
         }
@@ -251,9 +256,15 @@ class DeleteConversationTest {
             settle()
             assertEquals(name, emptySet<String>(), displayed)
             cover(false)
+            state = state.copy(messages = open.messages + note(4)) // the camera's and the draft's state above had it not
             settle()
-            assertTrue(name, displayed.containsAll(listOf("m1", "m2", "m3")))
+            assertEquals(name, setOf("m1", "m2", "m3", "m4"), displayed.filter { it.startsWith("m") }.toSet())
         }
+    }
+
+    /** The vault answers `credential_required`: its screen comes over the app. */
+    private fun refuse() {
+        runBlocking { runCatching { vaultGuard { throw VaultOpException("item.list", "credential_required", "") } } }
     }
 
     @Test

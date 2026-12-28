@@ -302,6 +302,14 @@ class AttachmentManagerTest {
         assertNotNull(m.cachedThumbnail("c2", "M5"))
     }
 
+    /** What is on its way for a message that stays (another one was deleted, or the vault refused the delete) is kept. */
+    @Test
+    fun aDeleteKeepsWhatIsOnItsWayForAMessageThatStays() = runTest {
+        ops.duringThumb = { m.dropConversation("c1", setOf("M5")) }
+        m.thumbnail("c1", "M5")
+        assertNotNull(m.cachedThumbnail("c1", "M5"))
+    }
+
     @Test
     fun aThumbnailFetchedAcrossAClearIsZeroedAndNotKept() = runTest {
         ops.duringThumb = { m.clear() }

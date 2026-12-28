@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -79,12 +80,13 @@ import com.vettid.core.data.social.ConnectionState
 import com.vettid.core.data.social.ConversationSummary
 import com.vettid.core.data.social.MessageInfo
 import com.vettid.core.data.social.MessageOutcome
+import com.vettid.core.data.vault.CredentialRequired
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.data.vault.vaultCode
 import com.vettid.core.ui.components.HoldsInput
 import com.vettid.core.ui.components.LocalCallScreenShown
-import com.vettid.core.ui.components.LocalCheckCovered
+import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.ui.components.BottomFloatingControls
 import com.vettid.core.data.presence.PresenceReading
 import com.vettid.core.data.presence.PresenceText
@@ -672,9 +674,12 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
             .collect { onLoadOlder() }
     }
     val onDisplayed by rememberUpdatedState(actions.onDisplayed)
-    // Laid out under a cover (the camera, the photo draft, a call's screen, the daily check) is not seen: the rows count once it
-    // goes, which starts this again. Under the app lock and the release gate nothing is composed.
-    val hidden = state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckCovered.current
+    // Laid out under a cover (the camera, the photo draft, a call's screen, the daily check or the frames before it,
+    // "This phone can't use your vault") is not seen: the rows count once it goes, which starts this again. Under the app lock
+    // and the release gate nothing is composed.
+    val refused by CredentialRequired.state.collectAsState()
+    val hidden = state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckComing.current ||
+        refused != null
     LaunchedEffect(listState, hidden) {
         if (hidden) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.displayed() }

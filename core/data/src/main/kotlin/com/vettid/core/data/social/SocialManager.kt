@@ -440,6 +440,9 @@ class SocialManager internal constructor(
     @Volatile
     internal var pageHook: (() -> Unit)? = null
 
+    /** The connections whose messages are in memory (tests: none after a lock). */
+    internal val conversationsHeld: Set<String> get() = messagesFlow.value.keys
+
     private fun edit(f: (Local) -> Local) = synchronized(localLock) {
         editHook?.invoke()
         val next = f(local)
@@ -1867,19 +1870,23 @@ class SocialManager internal constructor(
     }
 
     /** Runs to its end once asked for, also when the chat that asked is left (see [deleteConversation]). */
-    override suspend fun delete(connectionId: String, messageId: String) = withContext(NonCancellable) {
+    override suspend fun delete(connectionId: String, messageId: String) = withContext<Unit>(NonCancellable) {
         vaultGuard { deleteMessage(connectionId, messageId) }
-        dropDeleted(connectionId, messageId)
+        dropDeleted(connectionId, messageId)?.let { conversationDeleted(connectionId, it) }
     }
 
-    private fun dropDeleted(connectionId: String, messageId: String) {
+    /** The message goes from the chat; the ids left in it, or null when a lock has dropped the chat meanwhile. */
+    private fun dropDeleted(connectionId: String, messageId: String): Set<String>? {
         synchronized(localLock) {
             deletes[connectionId] = (deletes[connectionId] ?: 0) + 1 // a page asked for before this must not bring it back
-            messagesFlow.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
+            val left = messagesFlow.value[connectionId]?.filterNot { it.messageId == messageId } ?: return null
+            messagesFlow.update { map -> map + (connectionId to left) }
             // The oldest loaded one: the next of its page is that now (nothing lies between them but what was deleted here).
-            val page = oldestPage[connectionId]?.minus(messageId)?.takeIf { it.isNotEmpty() } ?: return
-            oldestPage[connectionId] = page
-            pagingFlow.update { all -> all + (connectionId to (all[connectionId] ?: MessagePaging()).copy(nextBefore = page.first())) }
+            oldestPage[connectionId]?.minus(messageId)?.takeIf { it.isNotEmpty() }?.let { page ->
+                oldestPage[connectionId] = page
+                pagingFlow.update { all -> all + (connectionId to (all[connectionId] ?: MessagePaging()).copy(nextBefore = page.first())) }
+            }
+            return left.mapTo(HashSet()) { it.messageId }
         }
     }
 
@@ -1905,7 +1912,7 @@ class SocialManager internal constructor(
      *
      * The member confirmed it, so it runs to its end also when they leave the chat meanwhile (the caller's scope is
      * cancelled): stopping halfway would leave it unsaid whether anything went, or the chat list and the photos in memory
-     * as they were. Only a lock stops it, before the delete is sent.
+     * as they were. A lock before the delete is sent stops it.
      */
     override suspend fun deleteConversation(seen: SeenConversation) = withContext(NonCancellable) { deleteSeen(seen) }
 
