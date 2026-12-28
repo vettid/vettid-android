@@ -254,7 +254,8 @@ class NotificationsViewModel @Inject constructor(
         feed.markReadQuietly(item.itemId)
         // The device list's ids for `device.update_needed` (GC #7254): this phone's never (its page would close at once).
         val listed = devices.devices.value.filterNot { it.thisPhone }.map { it.id }
-        val target = FeedKinds.target(item, state.value.names.approvals.values, listed)
+        val names = state.value.names
+        val target = FeedKinds.target(item, names.approvals.values, listed, names.isService(item))
         if (target == FeedTarget.Sheet || !exists(target)) {
             state.update { it.copy(sheet = item, sheetGone = target != FeedTarget.Sheet || FeedKinds.isAsk(item.kind)) }
         } else {

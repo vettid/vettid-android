@@ -1182,4 +1182,17 @@ class FeedNotifierTest {
         assertEquals(2, source.refreshCalls)
         assertEquals("Vote results not checked yet", poster.shown.getValue("v3").title)
     }
+
+    /** A service's storage notice opens its page: that page on the screen covers it, as a chat covers a connection's. */
+    @Test
+    fun aServicesStorageNoticeIsCoveredByItsPage() = runTest {
+        notifier()
+        source.names = FeedNames(mapOf("c1" to ConnectionInfo("c1", "Shop", ConnectionState.ACTIVE, service = true)))
+        visible.value = Visible.Target(FeedTarget.Connection("c1"))
+        arrive(item("i1", "storage.conversation_full"))
+        assertTrue(poster.shown.isEmpty())
+        visible.value = Visible.Target(FeedTarget.Conversation("c1"))
+        arrive(item("i2", "storage.conversation_full"))
+        assertEquals(1, poster.shown.size)
+    }
 }

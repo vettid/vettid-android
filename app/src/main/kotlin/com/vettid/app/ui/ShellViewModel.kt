@@ -73,6 +73,7 @@ class ShellViewModel @Inject constructor(
     private val devices: com.vettid.core.data.devices.DevicesRepository? = null,
     // Scan to add items (GC #22684); a default for the tests that build the shell by hand.
     private val snackLinks: com.vettid.core.data.items.SnackLinkInbox = com.vettid.core.data.items.SnackLinkInbox(),
+    private val connections: com.vettid.core.data.social.ConnectionsRepository? = null,
 ) : ViewModel() {
     /** The clock of the approvals' deadlines; tests set a virtual one before the first read. */
     @androidx.annotation.VisibleForTesting
@@ -91,7 +92,8 @@ class ShellViewModel @Inject constructor(
      * Where a tapped notification's [item] leads, as the Notifications screen opens it: `device.update_needed` opens its
      * device's page only if the device list has it (GC #7254), this phone never. A tap usually finds the list unread (memory
      * only, cleared at a lock and a hold): it is read first, for at most [DEVICES_WAIT_MS]; a read that fails or takes longer
-     * opens the list.
+     * opens the list. A storage item of a service opens the service's page, as it has no chat: the connections are waited for
+     * the same way.
      */
     suspend fun tapTarget(item: FeedItem): com.vettid.core.data.feed.FeedTarget {
         val d = devices
@@ -105,7 +107,14 @@ class ShellViewModel @Inject constructor(
             }
         }
         val ids = d?.devices?.value.orEmpty().filterNot { it.thisPhone }.map { it.id }
-        return com.vettid.core.data.feed.FeedKinds.target(item, openAsks(), ids)
+        return com.vettid.core.data.feed.FeedKinds.target(item, openAsks(), ids, isService(item))
+    }
+
+    private suspend fun isService(item: FeedItem): Boolean {
+        val c = connections?.connections
+        if (c == null || item.connectionId == null || !com.vettid.core.data.feed.FeedKinds.isStorage(item.kind)) return false
+        val list = c.value.ifEmpty { withTimeoutOrNull(DEVICES_WAIT_MS) { c.first { it.isNotEmpty() } }.orEmpty() }
+        return list.any { it.id == item.connectionId && it.service }
     }
 
     /** The tapped item, read (not waiting for the answer); waits a little for the feed after a cold start. */
