@@ -424,7 +424,10 @@ class FeedNotifier(
     private fun shownOnScreen(item: FeedItem): Boolean = when (val v = visibility.value) {
         null -> false
         Visible.Notifications -> true
-        is Visible.Target -> v.target == FeedKinds.target(item)
+        is Visible.Target -> {
+            val service = FeedKinds.isStorage(item.kind) && source.names().isService(item)
+            v.target == FeedKinds.target(item, service = service)
+        }
     }
 
     /** Read, archived or deleted here or on another device: its notification goes. */

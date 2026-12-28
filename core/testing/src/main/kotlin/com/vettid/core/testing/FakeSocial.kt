@@ -229,6 +229,37 @@ class FakeSocial : ConnectionsRepository, MessagesRepository, ApprovalsRepositor
         messageMap.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
     }
 
+    /** Conversations whose newest page was not read ([loaded] false). */
+    val unread = MutableStateFlow<Set<String>>(emptySet())
+
+    override fun loaded(connectionId: String): Flow<Boolean> = unread.map { connectionId !in it }
+
+    /** What each [deleteConversation] was asked to delete. */
+    val deletedConversations = mutableListOf<com.vettid.core.data.social.SeenConversation>()
+
+    override fun seen(connectionId: String, shown: Set<String>): com.vettid.core.data.social.SeenConversation? {
+        val held = messageMap.value[connectionId].orEmpty().map { it.messageId }
+        val last = held.indexOfLast { it in shown }
+        if (last < 0 || connectionId in unread.value) return null
+        val upTo = held.take(last + 1)
+        val ids = upTo.takeWhile { it !in above || it in shown }
+        val notShown = upTo.getOrNull(ids.size)
+        return com.vettid.core.data.social.SeenConversation(connectionId, ids.toSet(), oldestLoaded = null, notShown)
+    }
+
+    /** Messages a later read put above ones already here, not displayed since. */
+    val above = mutableSetOf<String>()
+
+    override fun displayed(connectionId: String, ids: Collection<String>) {
+        above -= ids.toSet()
+    }
+
+    override suspend fun deleteConversation(seen: com.vettid.core.data.social.SeenConversation) {
+        call("deleteConversation")
+        deletedConversations += seen
+        messageMap.value += seen.connectionId to messageMap.value[seen.connectionId].orEmpty().filterNot { it.messageId in seen.seen }
+    }
+
     override suspend fun refreshApprovals() = call("refreshApprovals")
 
     override suspend fun refreshRequests() = call("refreshRequests")

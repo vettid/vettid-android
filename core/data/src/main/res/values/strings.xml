@@ -210,6 +210,11 @@
     <string name="data_feed_storage_conversation_full">%1$s\'s conversation has reached its limit. New messages from %2$s can\'t be received until you delete it or some of its messages. If that isn\'t enough, remove %2$s, or wait a few days.</string> <!-- Owner-approved 2026-12-27 -->
     <string name="data_feed_storage_connection_refused">A new connection could not be added because your vault is full. Delete old conversations or remove connections you no longer use.</string> <!-- Owner-approved 2026-12-27 -->
     <string name="data_feed_connection_suspended_storage">The connection with %1$s is paused: your vault had no room to store their new key. Make room, remove %1$s, then connect again.</string> <!-- Owner-approved 2026-12-27 -->
+    <!-- VAULT-MESSAGING 0.101.4 §8.3 "The member's notice", §10.9: owner-approved 2026-11-11 (GC #7711, #7861, #8099), word for word. The name is the connection's, or "a connection". -->
+    <string name="data_feed_not_delivered_one">1 message to %1$s couldn\'t be delivered. Send it again if it still matters.</string> <!-- Owner-approved 2026-11-11 -->
+    <string name="data_feed_not_delivered_many">%1$d messages to %2$s couldn\'t be delivered. Send it again if it still matters.</string> <!-- Owner-approved 2026-11-11 -->
+    <string name="data_feed_delivery_unconfirmed_one">A message to %1$s may not have been delivered: it was sent, but VettID couldn\'t confirm it arrived.</string> <!-- Owner-approved 2026-11-11 -->
+    <string name="data_feed_delivery_unconfirmed_many">%1$d messages to %2$s may not have been delivered: they were sent, but VettID couldn\'t confirm they arrived.</string> <!-- Owner-approved 2026-11-11 -->
     <string name="data_feed_signer_from_to">From %1$s to %2$s</string>
     <string name="data_signer_google_play">Google Play (signed by Google)</string>
     <string name="data_signer_vettid">F-Droid or direct (signed by VettID)</string>

@@ -24,8 +24,40 @@ internal object MessagePages {
      * The newest page ([page] oldest first, [nextBefore] as the vault answered) over [current] and its [paging]. Pages
      * are joined by the vault's order (a message's position), never by `sent_at`, which is the sender's clock: what
      * [current] holds before the page's first message is older, what it holds after the page's last one arrived since.
+     * [known]: the messages held before the page was asked for: one of them that the page's range lacks was deleted, not
+     * received meanwhile.
      */
-    fun newest(page: List<MessageInfo>, nextBefore: String?, current: List<MessageInfo>, paging: MessagePaging): PagedMessages {
+    fun newest(
+        page: List<MessageInfo>,
+        nextBefore: String?,
+        current: List<MessageInfo>,
+        paging: MessagePaging,
+        known: Set<String> = emptySet(),
+    ): PagedMessages = joined(over(page, current), nextBefore, current, paging, known)
+
+    /**
+     * Every page read again, from the newest down to the oldest loaded ([pages], oldest first), over [current]: the vault's
+     * wins, and what arrived since ([known]: held before the first page was asked for) stays after it.
+     */
+    fun whole(pages: List<MessageInfo>, nextBefore: String?, current: List<MessageInfo>, known: Set<String>): PagedMessages {
+        val ids = pages.mapTo(HashSet()) { it.messageId }
+        val arrived = current.filter { it.messageId !in ids && it.messageId !in known }
+        return PagedMessages(over(pages, current) + arrived, MessagePaging(nextBefore, olderLoaded = true))
+    }
+
+    /** The vault's [page], each message over the copy held of it ([MessageInfo.over]). */
+    private fun over(page: List<MessageInfo>, current: List<MessageInfo>): List<MessageInfo> {
+        val held = current.associateBy { it.messageId }
+        return page.map { it.over(held[it.messageId]) }
+    }
+
+    private fun joined(
+        page: List<MessageInfo>,
+        nextBefore: String?,
+        current: List<MessageInfo>,
+        paging: MessagePaging,
+        known: Set<String>,
+    ): PagedMessages {
         val ids = page.mapTo(HashSet()) { it.messageId }
         val firstAt = page.firstOrNull()?.let { f -> current.indexOfFirst { it.messageId == f.messageId } } ?: -1
         // The last position in [current] of any message of the page (one deleted meanwhile is simply not in it).
@@ -34,7 +66,7 @@ internal object MessagePages {
             page.isEmpty() -> current
             lastAt >= 0 -> current.subList(lastAt + 1, current.size)
             else -> emptyList()
-        }
+        }.filter { it.messageId !in known }
         return when {
             page.isEmpty() -> PagedMessages(arrived, MessagePaging())
             nextBefore == null -> PagedMessages(page + arrived, MessagePaging(null, paging.olderLoaded))

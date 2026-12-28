@@ -25,6 +25,7 @@ import com.vettid.core.data.social.ConnectionsRepository
 import com.vettid.core.data.social.ConversationSummary
 import com.vettid.core.data.social.MessageInfo
 import com.vettid.core.data.social.MessagesRepository
+import com.vettid.core.data.social.SeenConversation
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.OwnerCheckRepository
 import com.vettid.core.data.vault.VaultCodes
@@ -41,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
@@ -146,6 +148,14 @@ data class ConversationUiState(
     val tooLong: Boolean = false,
     /** The message the member long-pressed: delete is confirmed first. */
     val deleting: MessageInfo? = null,
+    /** "Delete this conversation?" is open: what the member had seen when it opened, all that may go. */
+    val deletingAll: SeenConversation? = null,
+    /** The conversation is being deleted: not asked for again meanwhile. */
+    val deleteRunning: Boolean = false,
+    /** The conversation is loaded, and one of its messages was displayed: only then could anything be deleted. */
+    val deletable: Boolean = false,
+    /** A message the member has to see before the conversation can be deleted: the chat scrolls to it, once. */
+    val lookAt: String? = null,
     val error: FailureKind? = null,
     /** Whether calls can be made now ([CallAccess]: this build has them and the vault is open); the button follows it. */
     val call: CallAvailability = CallAvailability.NOT_IN_BUILD,
@@ -192,6 +202,9 @@ data class ConversationUiState(
     val noComposer: Boolean get() = serviceRefused || connection?.service == true
     val active: Boolean get() = connection?.state == ConnectionState.ACTIVE
 
+    /** The menu with "Delete conversation": only while there is something to delete that the member has seen. */
+    val canDeleteAll: Boolean get() = deletable && !deleteRunning
+
     /** Messages without a receipt show "Not confirmed", not "Sent" ([ConnectionInfo.unconfirmedSends]). */
     val unconfirmedSends: Boolean get() = connection?.unconfirmedSends == true
 
@@ -234,17 +247,26 @@ class ConversationViewModel @Inject constructor(
     private val connectionId: String = checkNotNull(savedState[ConversationRoute.ARG]) { "no connection" }
     private val local = MutableStateFlow(ConversationUiState(connectionId))
 
+    /** The rows the chat has displayed since it opened, by key: what comes after the last message of them was never seen. */
+    private val displayed = MutableStateFlow<Set<String>>(emptySet())
+
+    private val deletable = combine(messages.messages(connectionId), displayed, messages.loaded(connectionId)) { ms, keys, loaded ->
+        loaded && ms.any { it.messageId in keys }
+    }.distinctUntilChanged()
+
     val uiState: StateFlow<ConversationUiState> =
         combine(
             local,
             messages.messages(connectionId),
             connections.connections,
             messages.olderAvailable(connectionId),
-        ) { s, ms, cs, older ->
+            deletable,
+        ) { s, ms, cs, older, canDelete ->
             s.copy(
                 messages = ms,
                 connection = cs.firstOrNull { it.id == connectionId } ?: s.connection,
                 olderAvailable = older,
+                deletable = canDelete,
             )
         }.combine(calls.availability) { s, call -> s.copy(call = call, videoCalls = calls.videoCalls) }
             .combine(calls.permissions) { s, p ->
@@ -431,6 +453,45 @@ class ConversationViewModel @Inject constructor(
                 messages.delete(connectionId, m.messageId)
             } catch (e: VaultFailure) {
                 local.update { it.copy(error = e.kind, errorCode = e.shownCode) }
+            }
+        }
+    }
+
+    /** The chat displays the rows [keys] now (a message's key is its id; calls and day lines have others). */
+    fun onDisplayed(keys: Collection<String>) {
+        displayed.update { it + keys }
+        messages.displayed(connectionId, keys)
+    }
+
+    /**
+     * "Delete conversation": what the member has seen up to now is fixed here, before they decide. When a message came in
+     * above what they saw, there is no question yet: the chat says that it changed and goes to that message.
+     */
+    fun askDeleteAll() {
+        if (!uiState.value.canDeleteAll) return
+        val seen = messages.seen(connectionId, displayed.value) ?: return
+        if (seen.notShown != null) {
+            local.update { it.copy(error = FailureKind.CONFLICT, errorCode = null, lookAt = seen.notShown) }
+        } else {
+            local.update { it.copy(deletingAll = seen) }
+        }
+    }
+
+    /** The chat has scrolled to [ConversationUiState.lookAt]. */
+    fun onLookedAt(id: String) = local.update { if (it.lookAt == id) it.copy(lookAt = null) else it }
+
+    fun cancelDeleteAll() = local.update { it.copy(deletingAll = null) }
+
+    fun confirmDeleteAll() {
+        val seen = local.value.deletingAll ?: return
+        local.update { it.copy(deletingAll = null, deleteRunning = true, error = null) }
+        viewModelScope.launch {
+            try {
+                messages.deleteConversation(seen)
+                local.update { it.copy(deleteRunning = false) }
+            } catch (e: VaultFailure) {
+                val look = if (e.kind == FailureKind.CONFLICT) messages.seen(connectionId, displayed.value)?.notShown else null
+                local.update { it.copy(deleteRunning = false, error = e.kind, errorCode = e.shownCode, lookAt = look) }
             }
         }
     }

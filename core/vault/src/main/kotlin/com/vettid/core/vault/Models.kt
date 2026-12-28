@@ -237,6 +237,8 @@ data class Message(
     val read: Boolean = false,
     /** (0.32.0, release A) The device view of the message's attachment (§10.5.1); `thumb` only in `message.new`. */
     val attachment: AttachmentView? = null,
+    /** (0.101.4 §8.3 "Each message's outcome") What became of an outgoing text message without a receipt; absent otherwise. */
+    val outcome: String? = null,
 )
 
 /**
@@ -390,6 +392,8 @@ data class FeedItem(
     val status: String,
     val priority: String = "normal",
     @SerialName("connection_id") val connectionId: String? = null,
+    /** (0.88.10 §10.9) Only on `message.not_delivered` and `message.delivery_unconfirmed`: names a connection that is gone. */
+    @SerialName("connection_name") val connectionName: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
     val ref: String? = null,
     /** The number of asks a batch's item stands for (0.23.0 §10.4.1), from 2; null for every other item. */

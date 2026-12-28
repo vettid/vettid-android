@@ -78,7 +78,7 @@ class NotificationsScreenTest {
 
     @Test
     fun aStorageItemsSentenceIsNeverCutInARow() {
-        for (kind in FeedKinds.STORAGE) assertEquals(kind, Int.MAX_VALUE, titleMaxLines(message.copy(kind = kind)))
+        for (kind in FeedKinds.STORAGE + FeedKinds.UNDELIVERED) assertEquals(kind, Int.MAX_VALUE, titleMaxLines(message.copy(kind = kind)))
         assertEquals(2, titleMaxLines(message))
         assertEquals("a newer vault's kind", 2, titleMaxLines(message.copy(kind = "storage.other")))
     }

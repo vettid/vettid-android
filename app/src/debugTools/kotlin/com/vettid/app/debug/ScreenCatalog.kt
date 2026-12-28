@@ -1299,6 +1299,16 @@ object ScreenCatalog {
             val unconfirmed = thread + thread.last().copy(messageId = "w1", outgoing = true, delivered = false, read = false)
             ConversationScreen(ConversationUiState("c1", sam.copy(relayHeld = true), unconfirmed, loading = false), ConversationActions())
         },
+        "messages.conversation_outcomes" to {
+            val out = thread.first { it.outgoing }.copy(delivered = false, read = false)
+            val outcomes = listOf(null, com.vettid.core.data.social.MessageOutcome.NOT_CONFIRMED, com.vettid.core.data.social.MessageOutcome.NOT_DELIVERED)
+                .mapIndexed { i, o -> out.copy(messageId = "o$i", outcome = o) }
+            ConversationScreen(ConversationUiState("c1", sam, outcomes, loading = false), ConversationActions())
+        },
+        "messages.delete_conversation" to {
+            val seen = com.vettid.core.data.social.SeenConversation("c1", emptySet(), null)
+            ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, deletable = true, deletingAll = seen), ConversationActions())
+        },
         "messages.delete" to { ConversationScreen(ConversationUiState("c1", sam, thread, loading = false, deleting = thread[1]), ConversationActions()) },
         "messages.new" to { NewMessageScreen(NewMessageUiState(false, listOf(sam, alex)), {}, {}, {}) },
         "connections" to {

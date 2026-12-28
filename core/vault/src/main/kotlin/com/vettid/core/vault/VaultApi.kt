@@ -685,6 +685,14 @@ class VaultApi(
         }
     }
 
+    /**
+     * Deletes a whole conversation locally (VAULT-MESSAGING 0.101.4 §7.5 "Deleting"), up to and including the message
+     * [through] in the vault's order; with that message gone, nothing is deleted and the answer is `not_found`.
+     */
+    suspend fun conversationDelete(connectionId: String, through: String) {
+        device.op("message.delete", conversationDeleteBody(connectionId, through))
+    }
+
     /** Deletes a message locally (the peer keeps its copy). */
     suspend fun messageDelete(connectionId: String, messageId: String) {
         op("message.delete") {
@@ -977,3 +985,9 @@ internal fun authenticateDocumentBody(requestId: String): JsonObject = buildJson
 
 /** The `document` string of a `connection.authenticate.document` answer; null when it is absent or not a string. */
 internal fun authenticateDocumentOf(answer: JsonObject): String? = VaultJson.str(answer, "document")
+
+/** `message.delete` of a whole conversation (§10.5): no `message_id`, which would make it a single message's delete. */
+internal fun conversationDeleteBody(connectionId: String, through: String): JsonObject = buildJsonObject {
+    put("connection_id", connectionId)
+    put("through", through)
+}

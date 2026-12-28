@@ -241,17 +241,53 @@ data class MessageInfo(
     val read: Boolean,
     /** (VAULT-MESSAGING 0.32.0, release A) The message's photo, if it has one; [text] is then its caption. */
     val attachment: AttachmentInfo? = null,
+    /** (VAULT-MESSAGING 0.101.4 §8.3 "Each message's outcome") Only for a text message of the member's without a receipt. */
+    val outcome: MessageOutcome? = null,
 ) {
     /**
      * (VAULT-MESSAGING 0.100.30 §10.4) One of the member's messages with nothing that says it arrived or failed: no receipt,
-     * or for a photo, one still on its way. A photo that is delivered or failed keeps its own text.
+     * or for a photo, one still on its way. A photo that is delivered or failed keeps its own text, as does a message that
+     * couldn't be delivered.
      */
     val awaitsReceipt: Boolean
         get() = outgoing && when (attachment?.state) {
-            null -> !delivered && !read
+            null -> !delivered && !read && outcome != MessageOutcome.NOT_DELIVERED
             AttachmentState.PREPARING, AttachmentState.SENDING -> true
             else -> false
         }
+
+    /**
+     * This message as the vault just gave it, over the copy [held] on this phone: a receipt is never taken back (one may have
+     * come while the vault's answer was on its way) and ends an outcome; without one, the vault's outcome counts, also when
+     * it has none any more (a message sent again, §8.3).
+     */
+    internal fun over(held: MessageInfo?): MessageInfo {
+        if (held == null) return this
+        return copy(delivered = delivered || held.delivered, read = read || held.read).settled()
+    }
+
+    /** Without its outcome if a receipt came (§8.3 "A receipt always wins"). */
+    internal fun settled(): MessageInfo = if (outcome != null && (delivered || read)) copy(outcome = null) else this
+}
+
+/**
+ * What became of a text message of the member's when no receipt came (VAULT-MESSAGING 0.101.4 §8.3 "Each message's outcome").
+ * The vault's `refused` (the contact's vault had no room) is [NOT_DELIVERED] from here on: the member is never told the
+ * reason (owner decision 2026-10-15), so nothing past the parser knows it.
+ */
+enum class MessageOutcome {
+    NOT_DELIVERED,
+    NOT_CONFIRMED,
+    ;
+
+    companion object {
+        /** Null for none, and for a value a newer vault may add. */
+        fun of(wire: String?): MessageOutcome? = when (wire) {
+            "not_delivered", "refused" -> NOT_DELIVERED
+            "not_confirmed" -> NOT_CONFIRMED
+            else -> null
+        }
+    }
 }
 
 /**

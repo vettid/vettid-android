@@ -580,8 +580,8 @@ internal fun secondLineMaxLines(item: FeedItem): Int = if (item.priority == Feed
 
 private const val URGENT_SECOND_LINES = 3
 
-/** How many lines of its title a row shows: 2, but the storage items' whole sentences are never cut, whatever the text size. */
-internal fun titleMaxLines(item: FeedItem): Int = if (FeedKinds.isStorage(item.kind)) Int.MAX_VALUE else 2
+/** How many lines of its title a row shows: 2, but whole sentences ([FeedKinds.isSentence]) are never cut, whatever the text size. */
+internal fun titleMaxLines(item: FeedItem): Int = if (FeedKinds.isSentence(item.kind)) Int.MAX_VALUE else 2
 
 private val LIST_BOTTOM = 96.dp
 

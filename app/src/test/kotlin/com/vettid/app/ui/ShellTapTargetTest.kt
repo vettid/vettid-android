@@ -45,11 +45,12 @@ class ShellTapTargetTest {
 
     private val devices = FakeDevices()
 
+    private val social = FakeSocial()
+
     private fun vm(): ShellViewModel {
-        val social = FakeSocial()
         return ShellViewModel(
             social, social, InviteLinkInbox(), FakeVault(), FakeFeed(), InMemoryPreferencesRepository(), NotificationOpenInbox(),
-            NotifyVisibility(), FakeVotes(), NoWalletAccess, FakePresence(), devices = devices,
+            NotifyVisibility(), FakeVotes(), NoWalletAccess, FakePresence(), devices = devices, connections = social,
         )
     }
 
@@ -95,5 +96,18 @@ class ShellTapTargetTest {
         val calls = devices.calls.count { it == "refresh" }
         vm.tapTarget(item.copy(kind = "device.paired"))
         assertEquals(calls, devices.calls.count { it == "refresh" })
+    }
+
+    /** A service has no chat: a tapped storage notice opens its page, also at a cold start, once the connections are read. */
+    @Test
+    fun aServicesStorageNoticeOpensItsPage() = runTest {
+        val vm = vm()
+        val full = FeedItem("s1", 1, "storage.conversation_full", "2026-12-27T12:00:00Z", "active", connectionId = "s", ref = "s")
+        val early = async { vm.tapTarget(full) }
+        advanceTimeBy(100)
+        social.seed(listOf(FakeSocial.connection("s", "Shop").copy(service = true), FakeSocial.connection("c1", "Sam")))
+        assertEquals(FeedTarget.Connection("s"), early.await())
+        assertEquals(FeedTarget.Conversation("c1"), vm.tapTarget(full.copy(connectionId = "c1")))
+        assertEquals("another kind asks nothing", FeedTarget.Conversation("s"), vm.tapTarget(full.copy(kind = "message.not_delivered")))
     }
 }

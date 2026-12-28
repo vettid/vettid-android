@@ -50,6 +50,7 @@ interface ConnectionsRepository {
 }
 
 /** Messages with connections (§10.5). */
+@Suppress("TooManyFunctions") // a conversation's pages, sends and deletes
 interface MessagesRepository {
     /** One entry per active connection with messages or not, and per one out of reach with messages; newest conversation first. */
     val conversations: StateFlow<List<ConversationSummary>>
@@ -89,6 +90,27 @@ interface MessagesRepository {
 
     /** Deletes a message on this vault only (the connection keeps its copy). */
     suspend fun delete(connectionId: String, messageId: String)
+
+    /** Whether the conversation's newest page was read since the vault opened: before that, other messages may exist unknown here. */
+    fun loaded(connectionId: String): Flow<Boolean>
+
+    /**
+     * What the member has seen of a conversation now, to ask whether to delete it: the messages held up to the last of
+     * [shown] (those the chat displayed). Null when none was, or while the conversation is not [loaded]. With
+     * [SeenConversation.notShown] there is one to look at first: nothing can be deleted before.
+     */
+    fun seen(connectionId: String, shown: Set<String>): SeenConversation?
+
+    /** The chat displays the messages [ids] (other keys do no harm). */
+    fun displayed(connectionId: String, ids: Collection<String>)
+
+    /**
+     * Deletes the conversation on this vault only, up to the last message the member had seen (`message.delete` with
+     * `through`, VAULT-MESSAGING 0.101.4 §7.5), older ones never loaded included; what came after it, or was not seen, stays.
+     * On a failure nothing is dropped from this phone; when it cannot be told what was seen (`CONFLICT`), nothing is deleted
+     * and the conversation shows what the vault has.
+     */
+    suspend fun deleteConversation(seen: SeenConversation)
 
     companion object {
         /** `message.send` limit (§10.5). */
