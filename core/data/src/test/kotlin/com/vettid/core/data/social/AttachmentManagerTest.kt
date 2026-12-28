@@ -13,6 +13,8 @@ import com.vettid.core.vault.BlobRef
 import com.vettid.core.vault.FetchedAttachment
 import com.vettid.core.vault.SentAttachment
 import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -34,7 +36,7 @@ class AttachmentManagerTest {
     private fun photo() = PreparedPhoto(jpeg.copyOf(), thumb.copyOf(), 2_560, 1_920)
 
     private class FakeOps : AttachmentOps {
-        val calls = mutableListOf<String>()
+        val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf()) // fetches run side by side
         val uploads = mutableListOf<ByteArray>()
         val requests = mutableListOf<Pair<String, JsonObject>>()
         val sendFailures = ArrayDeque<Exception>()
@@ -308,6 +310,33 @@ class AttachmentManagerTest {
         ops.duringThumb = { m.dropConversation("c1", setOf("M5")) }
         m.thumbnail("c1", "M5")
         assertNotNull(m.cachedThumbnail("c1", "M5"))
+        assertEquals("nothing is left on its way", 0, m.underWay)
+    }
+
+    /** Two photos are fetched at a time: one that still waits for its turn is on its way too. */
+    @Test
+    fun aPhotoWaitingForItsTurnDuringTheDeleteIsNotKept() = runTest {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(100) { 7 }
+        ops.serve(png)
+        val waited = java.util.concurrent.atomic.AtomicBoolean()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val dropped = java.util.concurrent.CountDownLatch(1)
+        // The first one deletes once all three are on their way; the other with a turn answers only after it.
+        ops.duringFetch = {
+            if (first.getAndSet(false)) {
+                val until = System.nanoTime() + 10_000_000_000
+                while (m.underWay < 3 && System.nanoTime() < until) Thread.sleep(5)
+                waited.set(m.underWay == 3)
+                m.dropConversation("c1", emptySet())
+                dropped.countDown()
+            } else {
+                dropped.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val got = listOf("M1", "M2", "M3").map { id -> async { runCatching { m.photo("c1", id) } } }.awaitAll()
+        assertTrue("the third waits", waited.get())
+        assertEquals(List(3) { AttachmentManager.CODE_UNAVAILABLE }, got.map { (it.exceptionOrNull() as? VaultFailure)?.code })
+        assertEquals(0, m.underWay)
     }
 
     @Test

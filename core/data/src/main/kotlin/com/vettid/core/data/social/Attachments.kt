@@ -216,6 +216,9 @@ class AttachmentManager(
 
     private val fetching = HashSet<Fetch>()
 
+    /** How many are on their way (tests). */
+    internal val underWay: Int get() = synchronized(clearLock) { fetching.size }
+
     private inline fun <T> asFetch(key: String, block: (Fetch) -> T): T {
         val f = synchronized(clearLock) { Fetch(key, clearedFlow.value).also { fetching += it } }
         try {
