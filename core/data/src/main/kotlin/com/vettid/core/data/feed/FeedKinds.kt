@@ -462,9 +462,9 @@ object FeedKinds {
             "vote.result" ->
                 FeedText(if (voteGaveUp(item, names)) R.string.data_feed_vote_result_gave_up else R.string.data_feed_vote_result)
             "vote.problem" -> FeedText(R.string.data_feed_vote_problem)
-            NOT_DELIVERED -> undelivered(R.string.data_feed_not_delivered_one, R.string.data_feed_not_delivered_many, item, names)
+            NOT_DELIVERED -> undelivered(R.string.data_feed_not_delivered_one, R.string.data_feed_not_delivered_many, item)
             DELIVERY_UNCONFIRMED ->
-                undelivered(R.string.data_feed_delivery_unconfirmed_one, R.string.data_feed_delivery_unconfirmed_many, item, names)
+                undelivered(R.string.data_feed_delivery_unconfirmed_one, R.string.data_feed_delivery_unconfirmed_many, item)
             "storage.warning" -> FeedText(R.string.data_feed_storage_warning)
             "storage.full" -> FeedText(R.string.data_feed_storage_full)
             "storage.conversation_warning" -> FeedText(R.string.data_feed_storage_conversation_warning, listOf(nameAtStart(item, names)))
@@ -482,11 +482,13 @@ object FeedKinds {
 
     /**
      * (§8.3) One message, or the item's `count` of them (from 2). Two strings, not a plural: some phone languages count 21 as
-     * "one", and the text for one message has no number.
+     * "one", and the text for one message has no number. The name is the one the item carries, as it was when the vault
+     * dropped the message, not the connection's name now; without it, "a connection" (owner decision #8099 a).
      */
-    private fun undelivered(@StringRes one: Int, @StringRes many: Int, item: FeedItem, names: FeedNames): FeedText {
+    private fun undelivered(@StringRes one: Int, @StringRes many: Int, item: FeedItem): FeedText {
         val n = item.count ?: 1
-        val name = nameInside(item, names)
+        val own = AccountNames.isolateOrNull(AccountNames.cleaned(item.connectionName))
+        val name = own?.let { FeedText(literal = it) } ?: FeedText(R.string.data_feed_a_connection_inline)
         return if (n > 1) FeedText(many, listOf(n, name)) else FeedText(one, listOf(name))
     }
 

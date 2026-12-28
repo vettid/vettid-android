@@ -30,15 +30,15 @@ class FeedUndeliveredTextTest {
 
     @Test
     fun oneAndSeveralWordForWord() {
-        assertEquals("1 message to ⁨Sam Lee⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST), sam))
-        assertEquals("3 messages to ⁨Sam Lee⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST, 3), sam))
+        assertEquals("1 message to ⁨Sam Lee⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST, name = "Sam Lee")))
+        assertEquals("3 messages to ⁨Sam Lee⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST, 3, name = "Sam Lee")))
         assertEquals(
             "A message to ⁨Sam Lee⁩ may not have been delivered: it was sent, but VettID couldn't confirm it arrived.",
-            title(item(UNSURE), sam),
+            title(item(UNSURE, name = "Sam Lee")),
         )
         assertEquals(
             "21 messages to ⁨Sam Lee⁩ may not have been delivered: they were sent, but VettID couldn't confirm they arrived.",
-            title(item(UNSURE, 21), sam),
+            title(item(UNSURE, 21, name = "Sam Lee")),
         )
     }
 
@@ -53,10 +53,23 @@ class FeedUndeliveredTextTest {
     @Test
     fun aConnectionThatIsGoneHasTheItemsOwnName() {
         assertEquals("1 message to ⁨Pat Fox⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST, name = "Pat Fox")))
-        assertEquals("the list's name first", title(item(LOST), sam), title(item(LOST, name = "Pat Fox"), sam))
         assertEquals("⁨Pat Fox⁩", FeedKinds.connectionName(item(UNSURE, name = "Pat Fox"), FeedNames()).resolve(res))
         // A name cannot reorder or break the sentence.
         assertEquals("1 message to ⁨evil⁩ couldn't be delivered. Send it again if it still matters.", title(item(LOST, name = "\u202Eevil\u2069\n")))
+    }
+
+    /** (§8.3) The name is the item's, as it was when the message was dropped: a later name, or one learned later, does not change it. */
+    @Test
+    fun aRenamedConnectionKeepsTheItemsName() {
+        for (kind in listOf(LOST, UNSURE)) {
+            val named = item(kind, 2, "Pat Fox")
+            assertEquals(title(named), title(named, sam))
+            assertTrue(title(named, sam).startsWith("2 messages to ⁨Pat Fox⁩ "))
+            assertEquals(title(item(kind)), title(item(kind), sam))
+            assertTrue(title(item(kind), sam).contains(" to a connection "))
+            // The item's details still say who that connection is now.
+            assertEquals("⁨Sam Lee⁩", FeedKinds.connectionName(named, sam).resolve(res))
+        }
     }
 
     @Test
