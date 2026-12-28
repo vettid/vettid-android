@@ -287,6 +287,29 @@ class AttachmentManagerTest {
         assertEquals(2, ops.calls.count { it == "content:M7" })
     }
 
+    /** The conversation was deleted while its photo or thumbnail was on its way; another conversation's stays. */
+    @Test
+    fun aFetchUnderWayDuringTheConversationsDeleteKeepsNothing() = runTest {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(100) { 7 }
+        ops.serve(png)
+        ops.duringFetch = { m.dropConversation("c1", emptySet()) }
+        assertEquals(AttachmentManager.CODE_UNAVAILABLE, unavailable { m.photo("c1", "M7") }.code)
+        ops.duringThumb = { m.dropConversation("c1", emptySet()) }
+        assertEquals(AttachmentManager.CODE_UNAVAILABLE, unavailable { m.thumbnail("c1", "M5") }.code)
+        assertTrue(ops.thumbsServed.single().all { it == 0.toByte() })
+        assertNull(m.cachedThumbnail("c1", "M5"))
+        m.thumbnail("c2", "M5")
+        assertNotNull(m.cachedThumbnail("c2", "M5"))
+    }
+
+    /** What is on its way for a message that stays (another one was deleted, or the vault refused the delete) is kept. */
+    @Test
+    fun aDeleteKeepsWhatIsOnItsWayForAMessageThatStays() = runTest {
+        ops.duringThumb = { m.dropConversation("c1", setOf("M5")) }
+        m.thumbnail("c1", "M5")
+        assertNotNull(m.cachedThumbnail("c1", "M5"))
+    }
+
     @Test
     fun aThumbnailFetchedAcrossAClearIsZeroedAndNotKept() = runTest {
         ops.duringThumb = { m.clear() }

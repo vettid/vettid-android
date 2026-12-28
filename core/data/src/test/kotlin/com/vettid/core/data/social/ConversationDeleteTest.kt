@@ -1,5 +1,5 @@
 // Test data: the wire bodies are clearer on one line.
-@file:Suppress("MaxLineLength")
+@file:Suppress("MaxLineLength", "LargeClass")
 
 package com.vettid.core.data.social
 
@@ -13,8 +13,11 @@ import com.vettid.core.vault.Message
 import com.vettid.core.vault.MessagePage
 import com.vettid.core.vault.VaultMessage
 import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -83,7 +86,10 @@ class ConversationDeleteTest {
                 vault.subList(0, at + 1).clear()
                 onDeleted()
             },
-            deleteMessage = { _, id -> if (!vault.removeAll { it.messageId == id }) notFound() },
+            deleteMessage = { _, id ->
+                onDelete()
+                if (!vault.removeAll { it.messageId == id }) notFound()
+            },
             conversationDeleted = { c, k -> kept = c to k },
             readContext = StandardTestDispatcher(testScheduler),
         )
@@ -284,6 +290,94 @@ class ConversationDeleteTest {
         m.deleteConversation(m.seenAll("abc"))
         assertEquals("", m.ids())
         assertNull(kept)
+    }
+
+    /** Back right after "Delete" was confirmed: the chat's scope goes while the vault's list is read. */
+    @Test
+    fun leavingTheChatDuringTheReadDoesNotStopAConfirmedDelete() = runTest {
+        store("12abc")
+        val m = manager()
+        m.load("c1")
+        val seen = m.seenAll("abc")
+        val chat = Job()
+        onRead = { chat.cancel() }
+        CoroutineScope(coroutineContext + chat).launch { m.deleteConversation(seen) }.join()
+        assertTrue(chat.isCancelled)
+        assertEquals(listOf("c1" to "c"), deletes)
+        assertTrue(vault.isEmpty())
+        assertEquals("", m.ids())
+        assertEquals("c1" to emptySet<String>(), kept)
+    }
+
+    /** The same after the vault deleted: the list, the photos and the notifications follow. */
+    @Test
+    fun leavingTheChatBeforeTheAnswerStillTakesTheDeleteOver() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        val seen = m.seenAll("abc")
+        val chat = Job()
+        onDeleted = { chat.cancel() }
+        CoroutineScope(coroutineContext + chat).launch { m.deleteConversation(seen) }.join()
+        assertTrue(chat.isCancelled)
+        assertEquals("", m.ids())
+        assertEquals("c1" to emptySet<String>(), kept)
+        assertEquals(setOf("a", "b", "c"), feedRead.map { it.first }.toSet())
+    }
+
+    @Test
+    fun aLockDuringTheReadSendsNoDelete() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        val seen = m.seenAll("abc")
+        onRead = { m.forgetOpenVault() }
+        failsWith(FailureKind.OTHER) { m.deleteConversation(seen) }
+        assertEquals(emptyList<Pair<String, String>>(), deletes)
+        assertEquals(3, vault.size)
+        assertNull(kept)
+    }
+
+    /** One message's delete, left before its answer: the message goes from the chat too. */
+    @Test
+    fun leavingTheChatDoesNotStopOneMessagesDelete() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        val chat = Job()
+        onDelete = { chat.cancel() }
+        CoroutineScope(coroutineContext + chat).launch { m.delete("c1", "b") }.join()
+        assertTrue(chat.isCancelled)
+        assertEquals("ac", m.ids())
+        assertEquals("its photo in memory goes", "c1" to setOf("a", "c"), kept)
+    }
+
+    /** A lock while one message is deleted: nothing of the chat is written after it, not even that it is there. */
+    @Test
+    fun aLockDuringOneMessagesDeleteWritesNothingBack() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        onDelete = { m.forgetOpenVault() }
+        m.delete("c1", "b")
+        assertTrue(m.conversationsHeld.isEmpty())
+        assertNull(kept)
+    }
+
+    /** Locked and opened again while the first try was refused: the second try is not sent for the new opening. */
+    @Test
+    fun aLockBetweenTheTriesSendsNoOther() = runTest {
+        store("abc")
+        val m = manager()
+        m.load("c1")
+        val seen = m.seenAll("abc")
+        onDelete = {
+            m.forgetOpenVault()
+            notFound()
+        }
+        failsWith(FailureKind.OTHER) { m.deleteConversation(seen) }
+        assertEquals(1, deletes.size)
+        assertEquals(3, vault.size)
     }
 
     /** A page read before the delete lands after it: the deleted messages do not come back. */

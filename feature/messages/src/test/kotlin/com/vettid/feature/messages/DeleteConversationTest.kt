@@ -1,7 +1,10 @@
 package com.vettid.feature.messages
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,10 +19,16 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.lifecycle.SavedStateHandle
 import com.vettid.core.data.social.ConnectionInfo
 import com.vettid.core.data.social.MessageInfo
+import com.vettid.core.data.vault.CredentialRequired
 import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.VaultFailure
+import com.vettid.core.data.vault.vaultGuard
 import com.vettid.core.testing.FakeAttachments
 import com.vettid.core.testing.FakeSocial
+import com.vettid.core.ui.components.LocalCallScreenShown
+import com.vettid.core.ui.components.LocalCheckComing
+import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -215,6 +224,47 @@ class DeleteConversationTest {
             }
         }
         assertTrue("$edges $halves", edges > 3 && halves > 3)
+    }
+
+    /** Rows laid out under a cover are not seen: they count once it goes. */
+    @Test
+    fun rowsUnderACoverAreDisplayedOnlyOnceItGoes() {
+        hold(1..3)
+        val open = ConversationUiState("c1", sam, (1..3).map(::note), loading = false)
+        val displayed = mutableSetOf<String>()
+        var state by mutableStateOf(open)
+        var check by mutableStateOf(false)
+        var call by mutableStateOf(false)
+        val covers = listOf<Pair<String, (Boolean) -> Unit>>(
+            "the camera" to { on -> state = open.copy(capturing = on) },
+            "the photo draft" to { on -> state = open.copy(photoDraft = PhotoDraft(preparing = true).takeIf { on }) },
+            "the daily check" to { on -> check = on },
+            "a call's screen" to { on -> call = on },
+            "This phone can't use your vault" to { on -> if (on) refuse() else CredentialRequired.clear() },
+        )
+        covers.first().second(true)
+        rule.setContent {
+            CompositionLocalProvider(LocalCheckComing provides check, LocalCallScreenShown provides call) {
+                ConversationScreen(state, ConversationActions(onDisplayed = { displayed += it }))
+            }
+        }
+        for ((name, cover) in covers) {
+            cover(true)
+            settle()
+            displayed.clear()
+            state = state.copy(messages = open.messages + note(4)) // a message comes under the cover
+            settle()
+            assertEquals(name, emptySet<String>(), displayed)
+            cover(false)
+            state = state.copy(messages = open.messages + note(4)) // the camera's and the draft's state above had it not
+            settle()
+            assertEquals(name, setOf("m1", "m2", "m3", "m4"), displayed.filter { it.startsWith("m") }.toSet())
+        }
+    }
+
+    /** The vault answers `credential_required`: its screen comes over the app. */
+    private fun refuse() {
+        runBlocking { runCatching { vaultGuard { throw VaultOpException("item.list", "credential_required", "") } } }
     }
 
     @Test

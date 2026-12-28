@@ -206,6 +206,25 @@ class AttachmentManager(
     private val clearedFlow = MutableStateFlow(0L)
     override val cleared: StateFlow<Long> = clearedFlow.asStateFlow()
 
+    /**
+     * A thumbnail or photo on its way, for the cache entry [key], begun at [cleared]; [dropped] once its message was deleted
+     * meanwhile ([dropConversation]). Guarded by [clearLock].
+     */
+    private class Fetch(val key: String, val cleared: Long) {
+        var dropped = false
+    }
+
+    private val fetching = HashSet<Fetch>()
+
+    private inline fun <T> asFetch(key: String, block: (Fetch) -> T): T {
+        val f = synchronized(clearLock) { Fetch(key, clearedFlow.value).also { fetching += it } }
+        try {
+            return block(f)
+        } finally {
+            synchronized(clearLock) { fetching -= f }
+        }
+    }
+
     /** Caches are keyed by conversation and message: a message id is unique only within its connection. */
     private fun cacheKey(connectionId: String, messageId: String) = "$connectionId\u0000$messageId"
 
@@ -492,37 +511,39 @@ class AttachmentManager(
     override suspend fun thumbnail(connectionId: String, messageId: String): ByteArray {
         thumbs.get(cacheKey(connectionId, messageId))?.let { return it.copyOf() }
         // The mark before the open check: a clear right after the check voids the answer.
-        val mark = clearedFlow.value
-        ensureOpenToFetch()
-        val t = vaultGuard { ops.thumb(connectionId, messageId) }
-        if (!acceptableThumb(t)) throw VaultFailure(FailureKind.OTHER, CODE_TYPE)
-        keepUnlessCleared(mark, t) { thumbs.put(cacheKey(connectionId, messageId), t) }
-        return t.copyOf()
+        return asFetch(cacheKey(connectionId, messageId)) { f ->
+            ensureOpenToFetch()
+            val t = vaultGuard { ops.thumb(connectionId, messageId) }
+            if (!acceptableThumb(t)) throw VaultFailure(FailureKind.OTHER, CODE_TYPE)
+            keepUnlessCleared(f, t) { thumbs.put(f.key, t) }
+            t.copyOf()
+        }
     }
 
     override suspend fun photo(connectionId: String, messageId: String): FetchedPhoto {
         photos.get(cacheKey(connectionId, messageId))?.let { return FetchedPhoto(it.bytes.copyOf(), it.type) }
         // The mark before the open check ([fetch], after the wait for a turn): a clear right after the check voids the answer.
-        val mark = clearedFlow.value
-        val got = fetches.withPermit { fetch(connectionId, messageId) }
-        keepUnlessCleared(mark, got.bytes) { photos.put(cacheKey(connectionId, messageId), got) }
-        return FetchedPhoto(got.bytes.copyOf(), got.type)
+        return asFetch(cacheKey(connectionId, messageId)) { f ->
+            val got = fetches.withPermit { fetch(connectionId, messageId) }
+            keepUnlessCleared(f, got.bytes) { photos.put(f.key, got) }
+            FetchedPhoto(got.bytes.copyOf(), got.type)
+        }
     }
 
     /**
      * (ANDROID-PLAN "Memory only, wiped at lock") What a fetch brought is kept ([keep]) only when no clear came since it
-     * started ([mark]); otherwise it is zeroed and the fetch fails as unavailable. Under the same lock as [clear], so
-     * that nothing is cached after a clear.
+     * started and its message was not deleted meanwhile; otherwise it is zeroed and the fetch fails as unavailable. Under
+     * the same lock as [clear], so that nothing is cached after a clear.
      */
-    private inline fun keepUnlessCleared(mark: Long, arrived: ByteArray, keep: () -> Unit) {
-        if (keptUnlessCleared(mark, arrived, keep)) return
+    private inline fun keepUnlessCleared(f: Fetch, arrived: ByteArray, keep: () -> Unit) {
+        if (keptUnlessCleared(f.cleared, arrived, f, keep)) return
         throw VaultFailure(FailureKind.OTHER, CODE_UNAVAILABLE)
     }
 
-    /** [keepUnlessCleared] without the failure: false (and [arrived] zeroed) when a clear came since [mark]. */
-    private inline fun keptUnlessCleared(mark: Long, arrived: ByteArray, keep: () -> Unit): Boolean {
+    /** [keepUnlessCleared] without the failure: false (and [arrived] zeroed) on a clear since [mark] or a delete of [f]'s message. */
+    private inline fun keptUnlessCleared(mark: Long, arrived: ByteArray, f: Fetch? = null, keep: () -> Unit): Boolean {
         synchronized(clearLock) {
-            if (clearedFlow.value == mark) {
+            if (clearedFlow.value == mark && f?.dropped != true) {
                 keep()
                 return true
             }
@@ -610,11 +631,18 @@ class AttachmentManager(
     /** 1 to `thumb_max_bytes`, and JPEG, PNG or WebP by its bytes. */
     private fun acceptableThumb(t: ByteArray) = t.isNotEmpty() && t.size <= PhotoLimits.THUMB_MAX_BYTES && ImageType.sniff(t) != null
 
-    /** The conversation was deleted: its thumbnails and photos in memory go (zeroized), except those of [kept] (message ids). */
+    /**
+     * Messages of the conversation were deleted: its thumbnails and photos in memory go (zeroized), except those of [kept]
+     * (message ids), and one on its way is not kept when it arrives.
+     */
     fun dropConversation(connectionId: String, kept: Set<String>) {
         val stay = kept.mapTo(HashSet()) { cacheKey(connectionId, it) }
         val mine = cacheKey(connectionId, "")
-        listOf(thumbs, photos).forEach { c -> c.removeIf { it.startsWith(mine) && it !in stay } }
+        val gone = { key: String -> key.startsWith(mine) && key !in stay }
+        synchronized(clearLock) {
+            fetching.forEach { if (gone(it.key)) it.dropped = true }
+            listOf(thumbs, photos).forEach { c -> c.removeIf(gone) }
+        }
     }
 
     /**
