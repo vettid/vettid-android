@@ -17,6 +17,7 @@ import com.vettid.core.vault.connectionAsksResume
 import com.vettid.core.vault.VaultJson
 import com.vettid.core.vault.VaultMessage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -1865,8 +1866,13 @@ class SocialManager internal constructor(
         }
     }
 
-    override suspend fun delete(connectionId: String, messageId: String) {
+    /** Runs to its end once asked for, also when the chat that asked is left (see [deleteConversation]). */
+    override suspend fun delete(connectionId: String, messageId: String) = withContext(NonCancellable) {
         vaultGuard { deleteMessage(connectionId, messageId) }
+        dropDeleted(connectionId, messageId)
+    }
+
+    private fun dropDeleted(connectionId: String, messageId: String) {
         synchronized(localLock) {
             deletes[connectionId] = (deletes[connectionId] ?: 0) + 1 // a page asked for before this must not bring it back
             messagesFlow.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
@@ -1896,15 +1902,24 @@ class SocialManager internal constructor(
      *
      * Every [FailureKind.CONFLICT] deleted nothing and leaves the chat with the list just read (or being read again, when no
      * list could be read): once the member has looked at what is new in it, the next try goes through unless it changed again.
+     *
+     * The member confirmed it, so it runs to its end also when they leave the chat meanwhile (the caller's scope is
+     * cancelled): stopping halfway would leave it unsaid whether anything went, or the chat list and the photos in memory
+     * as they were. Only a lock stops it, before the delete is sent.
      */
-    override suspend fun deleteConversation(seen: SeenConversation) {
+    override suspend fun deleteConversation(seen: SeenConversation) = withContext(NonCancellable) { deleteSeen(seen) }
+
+    @Suppress("ThrowsCount") // each is another answer to the member
+    private suspend fun deleteSeen(seen: SeenConversation) {
         val id = seen.connectionId
         if (seen.notShown != null) throw VaultFailure(FailureKind.CONFLICT)
+        val began = lockEpoch.get()
         repeat(DELETE_TRIES) {
             val (epoch, known) = synchronized(localLock) { lockEpoch.get() to heldNow(id).first }
             try {
                 val vault = vaultGuard { readDown(id, seen.seen, seen.oldestLoaded) }
                 val cut = ConversationCut.through(vault, seen)
+                if (began != lockEpoch.get()) throw VaultFailure(FailureKind.OTHER) // locked since it was confirmed
                 if (cut >= 0) vaultGuard { deleteThrough(id, vault.messages[cut].messageId) }
                 takeOver(id, vault, cut, known, epoch)
                 if (cut < 0 && !wasDone(vault, seen, known)) throw VaultFailure(FailureKind.CONFLICT)

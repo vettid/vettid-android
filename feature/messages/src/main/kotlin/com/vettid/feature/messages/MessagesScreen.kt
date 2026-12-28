@@ -83,6 +83,8 @@ import com.vettid.core.data.vault.FailureKind
 import com.vettid.core.data.vault.messageRes
 import com.vettid.core.data.vault.vaultCode
 import com.vettid.core.ui.components.HoldsInput
+import com.vettid.core.ui.components.LocalCallScreenShown
+import com.vettid.core.ui.components.LocalCheckCovered
 import com.vettid.core.ui.components.BottomFloatingControls
 import com.vettid.core.data.presence.PresenceReading
 import com.vettid.core.data.presence.PresenceText
@@ -670,7 +672,11 @@ private fun MessageList(state: ConversationUiState, name: String, listState: Laz
             .collect { onLoadOlder() }
     }
     val onDisplayed by rememberUpdatedState(actions.onDisplayed)
-    LaunchedEffect(listState) {
+    // Laid out under a cover (the camera, the photo draft, a call's screen, the daily check) is not seen: the rows count once it
+    // goes, which starts this again. Under the app lock and the release gate nothing is composed.
+    val hidden = state.capturing || state.photoDraft != null || LocalCallScreenShown.current || LocalCheckCovered.current
+    LaunchedEffect(listState, hidden) {
+        if (hidden) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.displayed() }
             .distinctUntilChanged()
             .collect { onDisplayed(it) }

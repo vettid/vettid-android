@@ -206,6 +206,12 @@ class AttachmentManager(
     private val clearedFlow = MutableStateFlow(0L)
     override val cleared: StateFlow<Long> = clearedFlow.asStateFlow()
 
+    /** How often a conversation was deleted ([dropConversation]), by connection; guarded by [clearLock]. */
+    private val drops = HashMap<String, Int>()
+
+    /** What a fetch for [connectionId] began with: a [clear] or a delete of the conversation since then voids its answer. */
+    private fun fetchMark(connectionId: String) = synchronized(clearLock) { clearedFlow.value to (drops[connectionId] ?: 0) }
+
     /** Caches are keyed by conversation and message: a message id is unique only within its connection. */
     private fun cacheKey(connectionId: String, messageId: String) = "$connectionId\u0000$messageId"
 
@@ -492,37 +498,37 @@ class AttachmentManager(
     override suspend fun thumbnail(connectionId: String, messageId: String): ByteArray {
         thumbs.get(cacheKey(connectionId, messageId))?.let { return it.copyOf() }
         // The mark before the open check: a clear right after the check voids the answer.
-        val mark = clearedFlow.value
+        val mark = fetchMark(connectionId)
         ensureOpenToFetch()
         val t = vaultGuard { ops.thumb(connectionId, messageId) }
         if (!acceptableThumb(t)) throw VaultFailure(FailureKind.OTHER, CODE_TYPE)
-        keepUnlessCleared(mark, t) { thumbs.put(cacheKey(connectionId, messageId), t) }
+        keepUnlessCleared(connectionId, mark, t) { thumbs.put(cacheKey(connectionId, messageId), t) }
         return t.copyOf()
     }
 
     override suspend fun photo(connectionId: String, messageId: String): FetchedPhoto {
         photos.get(cacheKey(connectionId, messageId))?.let { return FetchedPhoto(it.bytes.copyOf(), it.type) }
         // The mark before the open check ([fetch], after the wait for a turn): a clear right after the check voids the answer.
-        val mark = clearedFlow.value
+        val mark = fetchMark(connectionId)
         val got = fetches.withPermit { fetch(connectionId, messageId) }
-        keepUnlessCleared(mark, got.bytes) { photos.put(cacheKey(connectionId, messageId), got) }
+        keepUnlessCleared(connectionId, mark, got.bytes) { photos.put(cacheKey(connectionId, messageId), got) }
         return FetchedPhoto(got.bytes.copyOf(), got.type)
     }
 
     /**
-     * (ANDROID-PLAN "Memory only, wiped at lock") What a fetch brought is kept ([keep]) only when no clear came since it
-     * started ([mark]); otherwise it is zeroed and the fetch fails as unavailable. Under the same lock as [clear], so
-     * that nothing is cached after a clear.
+     * (ANDROID-PLAN "Memory only, wiped at lock") What a fetch brought is kept ([keep]) only when no clear, and no delete
+     * of its conversation, came since it started ([mark]); otherwise it is zeroed and the fetch fails as unavailable. Under
+     * the same lock as [clear], so that nothing is cached after a clear.
      */
-    private inline fun keepUnlessCleared(mark: Long, arrived: ByteArray, keep: () -> Unit) {
-        if (keptUnlessCleared(mark, arrived, keep)) return
+    private inline fun keepUnlessCleared(connectionId: String, mark: Pair<Long, Int>, arrived: ByteArray, keep: () -> Unit) {
+        if (keptUnlessCleared(connectionId, mark, arrived, keep)) return
         throw VaultFailure(FailureKind.OTHER, CODE_UNAVAILABLE)
     }
 
-    /** [keepUnlessCleared] without the failure: false (and [arrived] zeroed) when a clear came since [mark]. */
-    private inline fun keptUnlessCleared(mark: Long, arrived: ByteArray, keep: () -> Unit): Boolean {
+    /** [keepUnlessCleared] without the failure: false (and [arrived] zeroed) when a clear or such a delete came since [mark]. */
+    private inline fun keptUnlessCleared(connectionId: String, mark: Pair<Long, Int>, arrived: ByteArray, keep: () -> Unit): Boolean {
         synchronized(clearLock) {
-            if (clearedFlow.value == mark) {
+            if (fetchMark(connectionId) == mark) {
                 keep()
                 return true
             }
@@ -595,15 +601,16 @@ class AttachmentManager(
     /** A thumbnail that arrived inline in `message.new` (§10.5.1), kept in memory. */
     fun onEvent(type: String, body: JsonObject) {
         if (type != "message.new") return
-        val mark = clearedFlow.value
+        val cleared = clearedFlow.value
         // Nothing of a photo is kept while closed (the hold's clear stands until the check passes).
         if (closed()) return
         val m = runCatching { VaultJson.decode(Message.serializer(), body) }.getOrNull()
         val bytes = m?.attachment?.thumb?.let { t -> runCatching { Base64s.decodeStd(t) }.getOrNull() }
         if (m != null && bytes != null && acceptableThumb(bytes)) {
+            val mark = cleared to fetchMark(m.connectionId).second
             testHook?.invoke(HOOK_EVENT)
             // A clear while it was read: nothing of it is kept.
-            keptUnlessCleared(mark, bytes) { thumbs.put(cacheKey(m.connectionId, m.messageId), bytes) }
+            keptUnlessCleared(m.connectionId, mark, bytes) { thumbs.put(cacheKey(m.connectionId, m.messageId), bytes) }
         }
     }
 
@@ -614,7 +621,10 @@ class AttachmentManager(
     fun dropConversation(connectionId: String, kept: Set<String>) {
         val stay = kept.mapTo(HashSet()) { cacheKey(connectionId, it) }
         val mine = cacheKey(connectionId, "")
-        listOf(thumbs, photos).forEach { c -> c.removeIf { it.startsWith(mine) && it !in stay } }
+        synchronized(clearLock) {
+            drops[connectionId] = (drops[connectionId] ?: 0) + 1 // a fetch under way for this conversation is not kept
+            listOf(thumbs, photos).forEach { c -> c.removeIf { it.startsWith(mine) && it !in stay } }
+        }
     }
 
     /**
