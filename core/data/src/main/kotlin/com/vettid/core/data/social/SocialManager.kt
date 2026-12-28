@@ -115,6 +115,11 @@ class SocialManager internal constructor(
     /** `message.send` (a seam for tests; the vault client in the app). */
     private val sendMessage: suspend (connectionId: String, text: String) -> com.vettid.core.vault.SentMessage =
         { id, text -> api().messageSend(id, text) },
+    /** `message.delete` with `through` (a seam for tests; the vault client in the app). */
+    private val deleteThrough: suspend (connectionId: String, through: String) -> Unit =
+        { id, through -> api().conversationDelete(id, through) },
+    /** A conversation was deleted; of its messages only [kept] are left (their photos in memory go). */
+    private val conversationDeleted: (connectionId: String, kept: Set<String>) -> Unit = { _, _ -> },
     /** Where a background read runs (the IO dispatcher; a test passes its own so the read stays on its scheduler). */
     private val readContext: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO,
 ) : ConnectionsRepository, MessagesRepository, ApprovalsRepository {
@@ -159,6 +164,16 @@ class SocialManager internal constructor(
     /** Per conversation, where its loaded history stands (§10.5.2); dropped with its messages. */
     private val pagingFlow = MutableStateFlow<Map<String, MessagePaging>>(emptyMap())
     private val pages = Mutex()
+
+    /** Counts the deletes of each conversation: a page asked for before one is read again, never written. Under [localLock]. */
+    private val deletes = mutableMapOf<String, Int>()
+
+    /** `conversation.changed` (§10.1): the conversations being read again, and of those the ones to read once more. Under [localLock]. */
+    private val rereading = mutableSetOf<String>()
+    private val rereadAgain = mutableSetOf<String>()
+
+    /** Changed while not loaded, or not read again (the read failed): the next load reads all of it. Under [localLock]. */
+    private val rereadDue = mutableSetOf<String>()
     private val storedFlow = MutableStateFlow(local.events)
     private val listedFlow = MutableStateFlow<List<Approval>>(emptyList())
 
@@ -482,6 +497,8 @@ class SocialManager internal constructor(
         loadedFlow.value = emptySet()
         reloadFailureFlow.value = null
         pagingFlow.value = emptyMap()
+        rereadAgain.clear()
+        rereadDue.clear()
     }
 
     /** Forgets everything (sign-out with a new vault, or a deleted vault). */
@@ -947,13 +964,15 @@ class SocialManager internal constructor(
                 val conn = s("connection_id") ?: return
                 val id = s("message_id") ?: return
                 val read = s("receipt") == "read"
-                patch(conn, id) { it.copy(delivered = true, read = it.read || read) }
+                patch(conn, id) { it.copy(delivered = true, read = it.read || read).settled() }
             }
             "message.read" -> patch(s("connection_id") ?: return, s("message_id") ?: return) { it.copy(read = true) }
             // §10.5.1: each change of an attachment's state; the message itself is unchanged.
             "message.attachment" -> patch(s("connection_id") ?: return, s("message_id") ?: return) { m ->
                 m.attachment?.let { a -> m.copy(attachment = a.copy(state = AttachmentState.of(s("state")), reason = s("reason"))) } ?: m
             }
+            // (0.101.4 §8.3) Outcomes changed: read this conversation again.
+            "conversation.changed" -> s("connection_id")?.let { onConversationChanged(it) }
             "connection.changed", "block.added", "block.removed" -> runCatching { refresh() }
             "connection.request" -> onRequestSync(b)
             "connection.authenticate.decided" -> s("request_id")?.let { onAuthenticateDecided(it, b, ts) }
@@ -1551,22 +1570,37 @@ class SocialManager internal constructor(
     override suspend fun load(connectionId: String) = load(connectionId, fresh = false)
 
     private suspend fun load(connectionId: String, fresh: Boolean) {
-        val epoch = lockEpoch.get() // before the read, on the caller's thread: a lock after this point voids the page
-        loadPage(connectionId, fresh, epoch)
+        // Before the read, on the caller's thread: a lock after this point voids the page.
+        val (epoch, due) = synchronized(localLock) { lockEpoch.get() to rereadDue.remove(connectionId) }
+        try {
+            while (!loadPage(connectionId, fresh, epoch)) Unit // a delete came meanwhile: the page is asked for again
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            if (due) synchronized(localLock) { if (epoch == lockEpoch.get()) rereadDue += connectionId }
+            throw e
+        }
+        // Changed before this load (the older pages held are from before it) or during it.
+        val again = synchronized(localLock) {
+            epoch == lockEpoch.get() && (rereadDue.remove(connectionId) || due && pagingFlow.value[connectionId]?.olderLoaded == true)
+        }
+        if (again) onConversationChanged(connectionId)
     }
 
-    private suspend fun loadPage(connectionId: String, fresh: Boolean, epoch: Int) = vaultGuard(resend = true) {
+    /** False when the conversation was deleted while the page was on its way: nothing was written. */
+    private suspend fun loadPage(connectionId: String, fresh: Boolean, epoch: Int): Boolean = vaultGuard(resend = true) {
+        val (known, deleted) = heldNow(connectionId)
         val page = pageFitting { limit -> readPage(connectionId, limit, null) }
         val list = page.messages.map(ApprovalParser::message)
         pages.withLock {
-            val current = messagesFlow.value[connectionId].orEmpty()
-            val paging = if (fresh) MessagePaging() else pagingFlow.value[connectionId] ?: MessagePaging()
-            val merged = MessagePages.newest(list, page.nextBefore, current, paging)
             pageHook?.invoke()
             // Epoch check and writes under [localLock], where a lock bumps the epoch and clears: a page read across a
             // lock writes nothing, whatever the maps held (an empty map equals its clear, so a bare update could land).
             synchronized(localLock) {
                 if (epoch == lockEpoch.get()) {
+                    if (deletes[connectionId] != deleted) return@vaultGuard false
+                    // Merged here, where nothing else writes: a receipt or a message that comes now is not lost.
+                    val current = messagesFlow.value[connectionId].orEmpty()
+                    val paging = if (fresh) MessagePaging() else pagingFlow.value[connectionId] ?: MessagePaging()
+                    val merged = MessagePages.newest(list, page.nextBefore, current, paging, known)
                     messagesFlow.update { it + (connectionId to merged.messages) }
                     pagingFlow.update { it + (connectionId to merged.paging) }
                     val wasLoaded = connectionId in loadedFlow.value
@@ -1575,6 +1609,108 @@ class SocialManager internal constructor(
                         // This page was the last unloaded row: a load error no longer describes the list. (A page of a
                         // row that was loaded before says nothing about the failed reload.)
                         reloadFailureFlow.value = null
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /** The messages of [connectionId] held now and the count of its deletes, to read before a page is asked for. */
+    private fun heldNow(connectionId: String): Pair<Set<String>, Int?> = synchronized(localLock) {
+        messagesFlow.value[connectionId].orEmpty().mapTo(HashSet()) { it.messageId } to deletes[connectionId]
+    }
+
+    /** Consecutive pages of one conversation, oldest first; [nextBefore] continues to older ones. */
+    private class ReadDown(val messages: List<MessageInfo>, val nextBefore: String?)
+
+    /**
+     * Reads the conversation from its newest message down to [oldest] (its first message when null), in the vault's order. A
+     * page past everything [held] ends it too ([oldest] was deleted meanwhile).
+     */
+    private suspend fun readDown(connectionId: String, held: Set<String>, oldest: String?): ReadDown {
+        var messages = emptyList<MessageInfo>()
+        var before: String? = null
+        var met = false
+        while (true) {
+            val page = pageFitting { limit -> readPage(connectionId, limit, before) }
+            val list = page.messages.map(ApprovalParser::message)
+            messages = list + messages
+            val holds = list.any { it.messageId in held }
+            before = page.nextBefore
+            val end = list.any { it.messageId == oldest } || met && !holds
+            if (end || before == null) return ReadDown(messages, before)
+            met = met || holds
+        }
+    }
+
+    /**
+     * `sync.event{conversation.changed}` (§10.1; 0.101.4 §8.3): every part of the conversation held here is read again, the
+     * older pages too. Off the event collector, one read at a time per conversation; events that come while it runs cost one
+     * more read together. Nothing is read for a conversation that is not loaded: its first load gives it all.
+     */
+    private fun onConversationChanged(connectionId: String) {
+        synchronized(localLock) {
+            if (connectionId !in loadedFlow.value) {
+                rereadDue += connectionId
+                return
+            }
+            if (!rereading.add(connectionId)) {
+                rereadAgain += connectionId
+                return
+            }
+        }
+        // A job that ends abnormally (cancelled with its scope, or before it started) frees the slot; the others did.
+        scope.launch { rereadConversation(connectionId) }.invokeOnCompletion { cause ->
+            if (cause != null) synchronized(localLock) { rereading -= connectionId }
+        }
+    }
+
+    private suspend fun rereadConversation(connectionId: String) {
+        do {
+            val done = try {
+                withContext(readContext) { rereadOnce(connectionId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") _: Exception) {
+                // A background read the member did not ask for: not raised. The next load of the conversation reads it all.
+                synchronized(localLock) { if (connectionId in loadedFlow.value) rereadDue += connectionId }
+                true
+            }
+            val more = synchronized(localLock) {
+                (rereadAgain.remove(connectionId) || !done).also { if (!it) rereading -= connectionId }
+            }
+        } while (more)
+    }
+
+    /** Test hook: runs between a whole re-read and its guarded write. */
+    @Volatile
+    internal var rereadHook: (() -> Unit)? = null
+
+    /** One read of all that is held; false when it must be done again (a delete or another page came meanwhile). */
+    private suspend fun rereadOnce(connectionId: String): Boolean {
+        val epoch: Int
+        val paging: MessagePaging?
+        val held: Pair<Set<String>, Int?>
+        synchronized(localLock) {
+            if (connectionId !in loadedFlow.value) return true // locked or removed since
+            epoch = lockEpoch.get()
+            paging = pagingFlow.value[connectionId]
+            held = heldNow(connectionId)
+        }
+        val (known, deleted) = held
+        val read = readDown(connectionId, known, paging?.nextBefore)
+        rereadHook?.invoke()
+        return pages.withLock {
+            synchronized(localLock) {
+                when {
+                    epoch != lockEpoch.get() || connectionId !in loadedFlow.value -> true
+                    deletes[connectionId] != deleted || pagingFlow.value[connectionId] != paging -> false
+                    else -> {
+                        val merged = MessagePages.whole(read.messages, read.nextBefore, messagesFlow.value[connectionId].orEmpty(), known)
+                        messagesFlow.update { it + (connectionId to merged.messages) }
+                        pagingFlow.update { it + (connectionId to merged.paging) }
+                        true
                     }
                 }
             }
@@ -1639,7 +1775,8 @@ class SocialManager internal constructor(
     private fun upsert(m: MessageInfo) = messagesFlow.update { map ->
         val list = map[m.connectionId].orEmpty()
         val next = if (list.any { it.messageId == m.messageId }) {
-            list.map { if (it.messageId == m.messageId) m.copy(delivered = it.delivered || m.delivered, read = it.read || m.read) else it }
+            // An outcome already read is kept when this copy has none (the answer to a send); a receipt ends it.
+            list.map { if (it.messageId == m.messageId) m.copy(outcome = m.outcome ?: it.outcome).over(it) else it }
         } else {
             // A new message joins at the end, in the order it reached this phone (the vault's order), never by
             // `sent_at`, the sender's clock: the pages join by that order (MessagePages).
@@ -1691,7 +1828,76 @@ class SocialManager internal constructor(
 
     override suspend fun delete(connectionId: String, messageId: String) {
         vaultGuard { api().messageDelete(connectionId, messageId) }
-        messagesFlow.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
+        synchronized(localLock) {
+            deletes[connectionId] = (deletes[connectionId] ?: 0) + 1 // a page asked for before this must not bring it back
+            messagesFlow.update { map -> map + (connectionId to map[connectionId].orEmpty().filterNot { it.messageId == messageId }) }
+        }
+    }
+
+    override fun seen(connectionId: String, shown: Set<String>): SeenConversation? = synchronized(localLock) {
+        ConversationCut.seen(
+            connectionId,
+            messagesFlow.value[connectionId].orEmpty(),
+            shown,
+            loaded = connectionId in loadedFlow.value,
+            paging = pagingFlow.value[connectionId] ?: MessagePaging(),
+        )
+    }
+
+    /**
+     * The vault's order decides what goes, so it is read first (this phone may hold messages in another order, or miss
+     * one): [ConversationCut.through]. `not_found` for `through` means nothing was deleted by this request: it was deleted
+     * meanwhile, by another device or by this very request when its answer was lost and it ran twice. The list is read once
+     * more to tell; nothing seen left is what the member asked for.
+     */
+    override suspend fun deleteConversation(seen: SeenConversation) {
+        val id = seen.connectionId
+        repeat(DELETE_TRIES) {
+            val epoch = lockEpoch.get()
+            try {
+                val vault = vaultGuard { readDown(id, seen.seen, seen.oldestLoaded) }.messages
+                val cut = ConversationCut.through(vault, seen)
+                // A message not shown yet is before all those seen: nothing is deleted, and it shows now.
+                if (cut < 0 && vault.any { it.messageId in seen.seen }) throw changedMeanwhile(id)
+                if (cut >= 0) vaultGuard { deleteThrough(id, vault[cut].messageId) }
+                dropDeleted(seen, vault, cut, epoch)
+                return
+            } catch (e: VaultFailure) {
+                if (e.kind != FailureKind.NOT_FOUND) throw e
+            }
+        }
+        throw changedMeanwhile(id)
+    }
+
+    /** The conversation is not what the member saw: it is read again, for them to look and decide again. */
+    private fun changedMeanwhile(connectionId: String): VaultFailure {
+        onConversationChanged(connectionId)
+        return VaultFailure(FailureKind.CONFLICT)
+    }
+
+    /**
+     * The vault deleted [vault] up to [cut] (-1: it had already): this phone keeps the rest of it and what arrived since,
+     * each as held here if it is (a receipt may have come meanwhile).
+     */
+    private fun dropDeleted(seen: SeenConversation, vault: List<MessageInfo>, cut: Int, epoch: Int) {
+        val id = seen.connectionId
+        val gone = vault.take(cut + 1).mapTo(HashSet(seen.seen)) { it.messageId }
+        val left = vault.drop(cut + 1)
+        gone -= left.mapTo(HashSet()) { it.messageId }
+        val kept = synchronized(localLock) {
+            if (epoch != lockEpoch.get()) return
+            deletes[id] = (deletes[id] ?: 0) + 1
+            val held = messagesFlow.value[id].orEmpty()
+            val byId = held.associateBy { it.messageId }
+            val leftIds = left.mapTo(HashSet()) { it.messageId }
+            val next = left.map { byId[it.messageId] ?: it } + held.filter { it.messageId !in leftIds && it.messageId !in gone }
+            messagesFlow.update { it + (id to next) }
+            pagingFlow.update { it + (id to MessagePaging()) }
+            next.mapTo(HashSet()) { it.messageId }
+        }
+        conversationDeleted(id, kept)
+        // The notifications of the messages that are gone, not those of one that came since.
+        gone.forEach { feedRead(ABOUT_A_MESSAGE, it, id) }
     }
 
     // --- ApprovalsRepository ---
@@ -2466,6 +2672,14 @@ class SocialManager internal constructor(
 
         /** Messages asked for per `message.list` page; the vault also stops at 131,072 bytes (§10.5.2). */
         private const val PAGE = 100
+
+        /** A conversation's delete whose `through` is gone reads the list again, once. */
+        private const val DELETE_TRIES = 2
+
+        /** Feed kinds whose `ref` is a `message_id` of the conversation (§10.9). */
+        private val ABOUT_A_MESSAGE = setOf(
+            com.vettid.core.data.feed.FeedAsks.MESSAGE_RECEIVED, "message.attachment_failed", "message.attachment_refused",
+        )
 
         /** `connection.event` `event`s of a new epoch (§10.4): a `stale` connection is active again (0.88.7). */
         private const val EVENT_REKEYED = "rekeyed"

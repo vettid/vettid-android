@@ -90,6 +90,19 @@ interface MessagesRepository {
     /** Deletes a message on this vault only (the connection keeps its copy). */
     suspend fun delete(connectionId: String, messageId: String)
 
+    /**
+     * What the member has seen of a conversation now, to ask whether to delete it: the messages held up to the last of
+     * [shown] (those the chat displayed). Null when none was.
+     */
+    fun seen(connectionId: String, shown: Set<String>): SeenConversation?
+
+    /**
+     * Deletes the conversation on this vault only, up to the last message the member had seen (`message.delete` with
+     * `through`, VAULT-MESSAGING 0.101.4 §7.5), older ones never loaded included; what came after it, or was not seen, stays.
+     * On a failure nothing is dropped from this phone.
+     */
+    suspend fun deleteConversation(seen: SeenConversation)
+
     companion object {
         /** `message.send` limit (§10.5). */
         const val MAX_TEXT_BYTES = 16 * 1024

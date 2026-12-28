@@ -297,7 +297,9 @@ object ApprovalParser {
         delivered = m.delivered,
         read = m.read,
         attachment = m.attachment?.let(::attachment),
-    )
+        // A photo goes by its own state (§10.5.1), and an incoming message has none.
+        outcome = MessageOutcome.of(m.outcome).takeIf { m.direction == "out" && m.attachment == null },
+    ).settled()
 
     /** The device view of an attachment (§10.5.1); the thumbnail is not kept here. */
     fun attachment(a: com.vettid.core.vault.AttachmentView): AttachmentInfo = AttachmentInfo(

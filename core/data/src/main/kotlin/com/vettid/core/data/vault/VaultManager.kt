@@ -1020,7 +1020,7 @@ class VaultManager(
     )
 
     /** Connections, messages and approvals (A4): the repositories of those features. */
-    val social = SocialManager(
+    val social: SocialManager = SocialManager(
         scope,
         api = { openApi() },
         credential = this,
@@ -1034,6 +1034,7 @@ class VaultManager(
         itemCache = { items.items.value },
         deviceListed = { id -> devices.load.value == ListLoad.LOADED && devices.devices.value.any { it.id == id && !it.thisPhone } },
         runCwdAllowed = { agent, item -> runCwdAllowed(agent, item) },
+        conversationDeleted = { connectionId, kept -> attachments.dropConversation(connectionId, kept) },
     )
 
     /**

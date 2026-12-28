@@ -92,6 +92,10 @@ class MemoryCache<K : Any, V : Any>(val maxBytes: Long, private val sizeOf: (V) 
         map.remove(key)?.let { bytes -= sizeOf(it); onEvict(it) }
     }
 
+    /** Drops every entry whose key [which] picks. */
+    @Synchronized
+    fun removeIf(which: (K) -> Boolean) = map.keys.filter(which).forEach(::remove)
+
     /** Drops everything ([onEvict] zeroizes what it can). */
     @Synchronized
     fun clear() {

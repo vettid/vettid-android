@@ -610,6 +610,13 @@ class AttachmentManager(
     /** 1 to `thumb_max_bytes`, and JPEG, PNG or WebP by its bytes. */
     private fun acceptableThumb(t: ByteArray) = t.isNotEmpty() && t.size <= PhotoLimits.THUMB_MAX_BYTES && ImageType.sniff(t) != null
 
+    /** The conversation was deleted: its thumbnails and photos in memory go (zeroized), except those of [kept] (message ids). */
+    fun dropConversation(connectionId: String, kept: Set<String>) {
+        val stay = kept.mapTo(HashSet()) { cacheKey(connectionId, it) }
+        val mine = cacheKey(connectionId, "")
+        listOf(thumbs, photos).forEach { c -> c.removeIf { it.startsWith(mine) && it !in stay } }
+    }
+
     /**
      * [clear], and the cleanups kept for the next opening are forgotten: signing out, a missing vault, a deletion or a wipe
      * (the mailboxes they were for are not this phone's any more).
