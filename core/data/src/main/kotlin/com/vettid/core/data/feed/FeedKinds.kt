@@ -71,6 +71,9 @@ data class FeedNames(
     /** The `pending_id` of that pairing: only the feed item whose `ref` is this one is named by [pairingName]. */
     val pairingPendingId: String? = null,
 ) {
+    /** Whether [item]'s connection is a service (it has no chat). */
+    fun isService(item: FeedItem): Boolean = item.connectionId?.let { connections[it] }?.service == true
+
     companion object {
         /** [votesGaveUp] from the Votes list in memory: the keys of the votes whose check is `gave_up`. */
         fun votesGaveUp(list: List<com.vettid.core.data.votes.VoteSummary>): Set<String> =
@@ -164,6 +167,9 @@ sealed interface FeedTarget {
  */
 @Suppress("TooManyFunctions")
 object FeedKinds {
+    private const val NOT_DELIVERED = "message.not_delivered"
+    private const val DELIVERY_UNCONFIRMED = "message.delivery_unconfirmed"
+
     /** Every kind §10.9 names (0.23.1). */
     val KNOWN = setOf(
         "connection.request", "connection.request.peer_declined", "connection.added", "connection.removed",
@@ -196,18 +202,26 @@ object FeedKinds {
         // VAULT-MESSAGING 0.101.4 §7.5, §10.9: the storage limit's items (owner-approved 2026-12-27, GC #35596, #35623).
         "storage.warning", "storage.full", "storage.conversation_warning", "storage.conversation_full",
         "storage.connection_refused", "connection.suspended_storage",
+        // VAULT-MESSAGING 0.101.4 §8.3 "The member's notice", §10.9: messages of the member's that didn't arrive, or may not have.
+        NOT_DELIVERED, DELIVERY_UNCONFIRMED,
     )
 
-    /**
-     * The storage limit's items (§7.5): whole sentences of the owner's, so a row shows them in full (never cut to two lines)
-     * and a notification carries them as its text.
-     */
+    /** The storage limit's items (§7.5): about the vault, not about messages. */
     val STORAGE = setOf(
         "storage.warning", "storage.full", "storage.conversation_warning", "storage.conversation_full",
         "storage.connection_refused", "connection.suspended_storage",
     )
 
     fun isStorage(kind: String): Boolean = kind in STORAGE
+
+    /** (§8.3) `count` messages to a connection, whose name the item carries itself (`connection_name`). */
+    val UNDELIVERED = setOf(NOT_DELIVERED, DELIVERY_UNCONFIRMED)
+
+    /**
+     * The items whose title is the owner's whole sentences: a row shows them in full (never cut to two lines) and a
+     * notification carries them as its text.
+     */
+    fun isSentence(kind: String): Boolean = isStorage(kind) || kind in UNDELIVERED
 
     /**
      * Feed kinds the app neither lists nor notifies (ANDROID-PLAN 0.1.52 §4 "Event titles", de-duplication): one recovery
@@ -256,9 +270,8 @@ object FeedKinds {
     }
 
     /**
-     * The connection's name for a sentence of the storage items: its "First Last"; when that is not known, "A connection" at
-     * the start of the sentence ([nameAtStart]) and "a connection" inside it ([nameInside]), as the feed item carries no
-     * name of its own.
+     * The connection's name for a whole sentence ([isSentence]): its "First Last"; when that is not known, "A connection" at
+     * the start of the sentence ([nameAtStart]) and "a connection" inside it ([nameInside]).
      */
     private fun nameAtStart(item: FeedItem, names: FeedNames): FeedText =
         knownName(item, names)?.let { FeedText(literal = it) } ?: FeedText(R.string.data_feed_name_not_shared)
@@ -266,11 +279,17 @@ object FeedKinds {
     private fun nameInside(item: FeedItem, names: FeedNames): FeedText =
         knownName(item, names)?.let { FeedText(literal = it) } ?: FeedText(R.string.data_feed_a_connection_inline)
 
-    /** The connection's "First Last" or the request's sender; null when neither is known. */
+    /**
+     * The connection's "First Last" or the request's sender, or for a connection that is gone the name the item carries
+     * ([UNDELIVERED]); null when none is known. Cleaned and isolated.
+     */
     private fun knownName(item: FeedItem, names: FeedNames): String? {
         val c = item.connectionId?.let { names.connections[it] }
         val sender = FeedAsks.approvalKey(item.kind, item.ref)?.let { names.approvals[it] }?.let { a -> senderOf(a) }
-        return AccountNames.isolateOrNull(AccountNames.cleaned(c?.accountName) ?: AccountNames.cleaned(c?.name) ?: sender)
+        val own = item.connectionName.takeIf { item.kind in UNDELIVERED }
+        return AccountNames.isolateOrNull(
+            AccountNames.cleaned(c?.accountName) ?: AccountNames.cleaned(c?.name) ?: sender ?: AccountNames.cleaned(own),
+        )
     }
 
     /**
@@ -443,6 +462,9 @@ object FeedKinds {
             "vote.result" ->
                 FeedText(if (voteGaveUp(item, names)) R.string.data_feed_vote_result_gave_up else R.string.data_feed_vote_result)
             "vote.problem" -> FeedText(R.string.data_feed_vote_problem)
+            NOT_DELIVERED -> undelivered(R.string.data_feed_not_delivered_one, R.string.data_feed_not_delivered_many, item, names)
+            DELIVERY_UNCONFIRMED ->
+                undelivered(R.string.data_feed_delivery_unconfirmed_one, R.string.data_feed_delivery_unconfirmed_many, item, names)
             "storage.warning" -> FeedText(R.string.data_feed_storage_warning)
             "storage.full" -> FeedText(R.string.data_feed_storage_full)
             "storage.conversation_warning" -> FeedText(R.string.data_feed_storage_conversation_warning, listOf(nameAtStart(item, names)))
@@ -456,6 +478,16 @@ object FeedKinds {
                 ?: FeedText(R.string.data_feed_leash_item_used_any)
             else -> if (item.kind.startsWith("leash.")) FeedText(R.string.data_feed_leash) else unknown(item.kind)
         }
+    }
+
+    /**
+     * (§8.3) One message, or the item's `count` of them (from 2). Two strings, not a plural: some phone languages count 21 as
+     * "one", and the text for one message has no number.
+     */
+    private fun undelivered(@StringRes one: Int, @StringRes many: Int, item: FeedItem, names: FeedNames): FeedText {
+        val n = item.count ?: 1
+        val name = nameInside(item, names)
+        return if (n > 1) FeedText(many, listOf(n, name)) else FeedText(one, listOf(name))
     }
 
     /**
@@ -548,7 +580,7 @@ object FeedKinds {
 
     /** The row's second line: the item's name or the batch's "3 things" ("3 missed calls" for merged missed calls); null for none. */
     fun supporting(item: FeedItem, names: FeedNames): FeedText? = when {
-        (item.count ?: 0) > 1 -> batch(item.kind, item.count ?: 0)
+        (item.count ?: 0) > 1 -> batch(item.kind, item.count ?: 0).takeIf { item.kind !in UNDELIVERED } // whose title has the count
         item.kind == "guide" -> item.body?.takeIf { it.isNotBlank() }?.let { FeedText(literal = it.lineSequence().first()) }
         item.kind == "device.signer_changed" -> signerChange(item.ref)
         item.kind in VOTE_NAMED -> voteLine(item, names)
@@ -599,10 +631,16 @@ object FeedKinds {
 
     /**
      * Where [item] leads, before checking that it still exists (the screen's ViewModel does that). [devices]: the ids of the
-     * device list in memory (empty or null when it was not read), for `device.update_needed`.
+     * device list in memory (empty or null when it was not read), for `device.update_needed`. [service]: whether the item's
+     * connection is a service, which has no chat: its storage items open the connection.
      */
     @Suppress("CyclomaticComplexMethod") // one target per kind
-    fun target(item: FeedItem, open: Collection<Approval>? = null, devices: Collection<String>? = null): FeedTarget {
+    fun target(
+        item: FeedItem,
+        open: Collection<Approval>? = null,
+        devices: Collection<String>? = null,
+        service: Boolean = false,
+    ): FeedTarget {
         val c = item.connectionId
         val ref = item.ref
         FeedAsks.approvalKey(item.kind, item.ref)?.let { return askTarget(item, it, open) }
@@ -610,7 +648,8 @@ object FeedKinds {
             "connection.request.peer_declined" -> c?.let { FeedTarget.Connection(it) } ?: FeedTarget.Connections
             "connection.added", "connection.stale", "connection.active_again", "connection.asks_paused" ->
                 c?.let { FeedTarget.Connection(it) } ?: FeedTarget.Sheet
-            "message.received", "call.missed", "message.attachment_failed", "message.attachment_refused" ->
+            "message.received", "call.missed", "message.attachment_failed", "message.attachment_refused",
+            NOT_DELIVERED, DELIVERY_UNCONFIRMED ->
                 c?.let { FeedTarget.Conversation(it) } ?: FeedTarget.Sheet
             "grant.shared", "grant.revoked" -> c?.let { FeedTarget.SharedWithYou(it) } ?: FeedTarget.Sheet
             // L1b: "{First} is sharing their location with you" opens the connection.
@@ -635,7 +674,8 @@ object FeedKinds {
                 if (c != null && !ref.isNullOrEmpty()) FeedTarget.Vote(c, ref) else FeedTarget.VoteList
             // §7.5: the vault's room is made in the conversations and connections; one conversation's, in that conversation.
             "storage.warning", "storage.full", "storage.connection_refused" -> FeedTarget.Connections
-            "storage.conversation_warning", "storage.conversation_full" -> c?.let { FeedTarget.Conversation(it) } ?: FeedTarget.Sheet
+            "storage.conversation_warning", "storage.conversation_full" ->
+                c?.let { if (service) FeedTarget.Connection(it) else FeedTarget.Conversation(it) } ?: FeedTarget.Sheet
             "connection.suspended_storage" -> c?.let { FeedTarget.Connection(it) } ?: FeedTarget.Sheet
             "credential.alarm" -> FeedTarget.Alarm
             "credential.password_failed" -> FeedTarget.History
