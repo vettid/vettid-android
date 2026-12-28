@@ -218,9 +218,16 @@ class FakeSocial : ConnectionsRepository, MessagesRepository, ApprovalsRepositor
         return m
     }
 
+    /** While set, a [markRead] waits for it before it marks what was unread when it was asked. */
+    var markReadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun markRead(connectionId: String) {
         call("markRead")
-        messageMap.update { map -> map + (connectionId to map[connectionId].orEmpty().map { it.copy(read = true) }) }
+        val ids = messageMap.value[connectionId].orEmpty().map { it.messageId }.toSet()
+        markReadGate?.await()
+        messageMap.update { map ->
+            map + (connectionId to map[connectionId].orEmpty().map { if (it.messageId in ids) it.copy(read = true) else it })
+        }
         recompute()
     }
 

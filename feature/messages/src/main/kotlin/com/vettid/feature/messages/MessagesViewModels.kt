@@ -230,7 +230,7 @@ private const val HISTORY_AGAIN_MS = 2_000L
 
 /**
  * A conversation (ANDROID-PLAN §4): the messages with one connection, oldest
- * first; incoming messages are marked read while it is open (the vault sends
+ * first; incoming messages are marked read while it can be seen (the vault sends
  * read receipts, §10.5); send, and delete a message on this vault only.
  */
 
@@ -373,7 +373,8 @@ class ConversationViewModel @Inject constructor(
             // Read while the chat can be seen: every incoming message is marked read (best effort), which tells its sender.
             // What comes while it can't be seen (the app in the background or locked, a call, another screen) waits for that.
             combine(messages.messages(connectionId), seeable) { ms, seen -> seen && ms.any { !it.outgoing && !it.read } }.collect { due ->
-                if (due) {
+                // [due] can be from before a slow mark: whether the chat can be seen is asked again now.
+                if (due && seeable.value) {
                     try {
                         messages.markRead(connectionId)
                     } catch (_: VaultFailure) {

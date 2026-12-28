@@ -19,6 +19,7 @@ import com.vettid.core.testing.FakeSocial
 import com.vettid.core.ui.components.LocalCallScreenShown
 import com.vettid.core.ui.components.LocalCheckComing
 import com.vettid.core.vault.VaultOpException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -27,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Instant
 
 /**
@@ -114,6 +116,32 @@ class ReadWhenSeenTest {
             { runBlocking { runCatching { vaultGuard { throw VaultOpException("item.list", "credential_required", "") } } } },
             { CredentialRequired.clear() },
         )
+    }
+
+    /** The vault is slow to mark one, more come, and the member leaves the app: nothing after that is marked. */
+    @Test
+    fun aSlowMarkDoesNotTakeWhatCameAfterTheMemberLeft() {
+        open()
+        val gate = CompletableDeferred<Unit>()
+        social.markReadGate = gate
+        repeat(3) { arrives() }
+        owner.lifecycle.currentState = Lifecycle.State.CREATED
+        settle()
+        arrives()
+        gate.complete(Unit)
+        settle()
+        val read = social.messageMap.value["c1"].orEmpty().map { it.read }
+        assertEquals("only the one it was asked for", listOf(true, false, false, false), read)
+        owner.lifecycle.currentState = Lifecycle.State.RESUMED
+        settle()
+        assertEquals(true, social.messageMap.value["c1"].orEmpty().all { it.read })
+    }
+
+    /** The app's own chat route hands the screen's word to the view model (else nothing would ever be marked). */
+    @Test
+    fun theRouteTellsTheViewModel() {
+        val code = File("src/main/kotlin/com/vettid/feature/messages/MessagesScreen.kt").readLines().map { it.substringBefore("//").trim() }
+        assertEquals(1, code.count { it == "onSeeable = vm::setSeeable," })
     }
 
     /** A system dialog or the notification shade over the app: paused, and still seen. */
