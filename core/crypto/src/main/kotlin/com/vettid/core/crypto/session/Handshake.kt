@@ -143,7 +143,7 @@ class Initiator private constructor(
             Suite.checkChosen(resp.suite, cfg.suites, cfg.pinnedSuite)
             var verifyIk = cfg.responderIk
             var newKem: KemPublicKey? = null
-            if (cfg.purpose == Purpose.RECONNECT) {
+            if (cfg.purpose.takesRotations) {
                 val (ik, kem) = Rotation.resolveChain(cfg.responderIk, resp.rotations)
                 verifyIk = ik
                 newKem = kem
@@ -266,6 +266,8 @@ class ResponderConfig(
     val recordRelayKey: ByteArray? = null,
     /** Stored ik of the peer (rekey, reconnect). */
     val knownInitiatorIk: ByteArray? = null,
+    /** The initiator's links followed up to [knownInitiatorIk], in order (rekey): only these are skipped (§3.4.1). */
+    val followedLinks: List<Rotation> = emptyList(),
     /** If set, must equal hs.init ctx (required for reconnect). */
     val expectedCtx: String? = null,
     val id: String? = null,
@@ -336,7 +338,14 @@ class PendingInit private constructor(
         return when (body.purpose) {
             Purpose.REKEY -> {
                 if (!Ed25519.equalPublic(cfg.collectSender, cfg.recordRelayKey)) throw CryptoException.Protocol("relay sender")
-                if (!Ed25519.equalPublic(from.ik(), cfg.knownInitiatorIk)) throw CryptoException.Protocol("identity")
+                // (§3.4.1 S8) The initiator's links since the signer of the current epoch, which this side may have
+                // followed already, all or some.
+                val known = cfg.knownInitiatorIk ?: throw CryptoException.Protocol("config")
+                val new = Rotation.toFollow(known, cfg.followedLinks, body.rotations)
+                val finalIk = new.lastOrNull()?.newIk() ?: known
+                val kem = body.rotations.lastOrNull()?.newKem
+                if (!Ed25519.equalPublic(finalIk, from.ik())) throw CryptoException.Protocol("identity")
+                if (kem != null && kem != from.kem) throw CryptoException.Protocol("identity")
                 from.ik()
             }
             Purpose.RECONNECT -> {
@@ -413,6 +422,9 @@ class Responder internal constructor(
     private val nR: ByteArray?,
 ) {
     private var done = false
+
+    /** Whether its hs.fin must verify under [ik]: the initiator's identity key when it was answered (§3.4.1 H5). */
+    fun pins(ik: ByteArray): Boolean = Ed25519.equalPublic(verifyIk, ik)
 
     /** (recipient_kid, sender_kid) that hs.fin carries, for routing. */
     val kids: Pair<Kid, Kid> get() = sched.kidI2R to sched.kidR2I

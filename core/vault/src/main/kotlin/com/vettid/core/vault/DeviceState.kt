@@ -164,6 +164,12 @@ internal data class VaultRecord(
      * its confirmed one (0.88.1, "`hs.confirm` again"). Not scaled.
      */
     var confirmAtMs: Long? = null,
+    /**
+     * The vault's identity links this device followed since its pairing, in order, the last one's `new_ik` being [ik] (§3.4,
+     * each as its statement's JSON). Not capped: a key once left never comes back. Empty in a state written before the record
+     * was kept: then a chain that begins before [ik] is refused.
+     */
+    var links: List<String> = emptyList(),
 )
 
 /**

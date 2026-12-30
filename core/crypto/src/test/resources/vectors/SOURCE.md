@@ -26,6 +26,12 @@ TEST-ONLY.
   call (`relay_vault_ik_b64`, `k_call2_relayed_callee_hex`, `confirm_relayed_b64`). Checked by
   `CallForm2VectorsTest`, which also holds the §16 values.
 
+`identity_rotate.json` (VAULT-MESSAGING §3.4 and §3.4.1, the vault's identity links):
+
+- Source commit: d2a7c02f45f0c652d3564aceb8a0a5fed7321fb9 (vettid-vault `main`)
+- Copied: 2026-12-30. Checked by `IdentityRotateVectorsTest` in `:core:crypto`, each case against the rule a device
+  follows its vault's links by.
+
 `unlock.json`, `recovery.json` and `verdicts.json` (VAULT-MESSAGING 0.33.0 §11.14, release R; `verdicts.json` is
 vettid-vault's `testdata/passwords/verdicts.json`) come from the **draft** vettid-vault PR #101 (release R 3/3), not
 yet merged; copy them again from `main` once it is:

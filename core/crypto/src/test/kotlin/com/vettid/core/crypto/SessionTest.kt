@@ -316,6 +316,39 @@ class SessionTest {
         assertThrows(CryptoException.Signature::class.java) { Rotation.create(newIk, newIk, newKem.publicKey) }
     }
 
+    /** (§3.4.1 S8) A vault's rekey carries its links since the signer of the current epoch; at most 32. */
+    @Test
+    fun rekeyCarriesTheVaultsRotationLinks() {
+        val (a, v) = pair()
+        val keys = (0..33).map { if (it == 0) vault.ik to vault.kem else Ed25519PrivateKey.generate() to KemPrivateKey.generate() }
+        val links = keys.zipWithNext { x, y -> Rotation.create(x.first, y.first, y.second.publicKey) }
+        fun answer(n: Int, known: Int, verifyAs: Int = n): InitiatorResult {
+            val i = Initiator.create(
+                InitiatorConfig(
+                    purpose = Purpose.REKEY, ctx = "", identity = keys[n].first, staticKem = keys[n].second.publicKey, relay = vault.relay,
+                    responderIk = app.ik.publicKey, responderEk = null, responderRelayKey = app.relayKey.publicKey,
+                    current = v, policy = Policy.VAULT_TO_DEVICE, now = now, rotations = links.take(n),
+                ),
+            )
+            val (r, resp) = PendingInit.openRekey(i.envelope(), a, now).respond(
+                ResponderConfig(
+                    identity = app.ik, policy = Policy.VAULT_TO_DEVICE, collectSender = vault.relayKey.publicKey,
+                    recordRelayKey = vault.relayKey.publicKey, knownInitiatorIk = keys[known].first.publicKey,
+                    followedLinks = links.take(known), now = now,
+                ),
+            )
+            assertTrue(r.pins(keys[verifyAs].first.publicKey))
+            assertFalse(r.pins(keys[n + 1].first.publicKey))
+            return i.handleResp(resp, app.relayKey.publicKey, now).also { r.handleFin(it.fin, vault.relayKey.publicKey, now) }
+        }
+        answer(1, known = 0)
+        answer(2, known = 1) // the first followed before
+        answer(2, known = 2) // both
+        answer(32, known = 0)
+        assertThrows(CryptoException.Protocol::class.java) { answer(2, known = 3) } // this side is further
+        assertThrows(CryptoException.Format::class.java) { answer(33, known = 0) }
+    }
+
     @Test
     fun keyringExportKeepsCurrentAndRetainedEpochs() {
         val (a1, v1) = pair()

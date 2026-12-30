@@ -42,6 +42,7 @@ import com.vettid.core.crypto.invite.InviteKind
 import com.vettid.core.crypto.invite.InviteQr
 import com.vettid.core.crypto.json.JsonBuilder
 import com.vettid.core.crypto.json.StrictJson
+import com.vettid.core.crypto.json.asObject
 import com.vettid.core.crypto.session.DeviceFeatures
 import com.vettid.core.crypto.session.Epoch
 import com.vettid.core.crypto.session.HsTypes
@@ -710,10 +711,17 @@ class VaultDevice private constructor(
      * it is ([pruneTime]).
      */
     private fun restoreAwaiting(): List<Awaiting> {
-        return st.vault?.awaiting.orEmpty().mapNotNull { a ->
+        val v = st.vault ?: return emptyList()
+        return v.awaiting.mapNotNull { a ->
             try {
                 val bytes = a.resp?.let(Base64s::decodeStd)
-                Awaiting(Responder.import(Base64s.decodeStd(a.state)), a.createdMs, a.initId, bytes, mayHaveArrived = bytes != null)
+                val resp = Responder.import(Base64s.decodeStd(a.state))
+                // One kept by a version that did not end the answers to an earlier `ik` ([follow]).
+                if (!resp.pins(Base64s.decodeStd(v.ik))) {
+                    resp.abort()
+                    return@mapNotNull null
+                }
+                Awaiting(resp, a.createdMs, a.initId, bytes, mayHaveArrived = bytes != null)
             } catch (_: CryptoException) {
                 null
             }
@@ -2976,10 +2984,12 @@ class VaultDevice private constructor(
         val (resp, env) = pi.respond(
             ResponderConfig(
                 identity = secrets.identity, policy = Policy.VAULT_TO_DEVICE, pinnedSuite = v.suite, collectSender = sender,
-                recordRelayKey = Base64s.decodeStd(v.relayPk), knownInitiatorIk = Base64s.decodeStd(v.ik), now = t,
-                features = DeviceFeatures.ALL,
+                recordRelayKey = Base64s.decodeStd(v.relayPk), knownInitiatorIk = Base64s.decodeStd(v.ik),
+                followedLinks = followedLinks(v), now = t, features = DeviceFeatures.ALL,
             ),
         )
+        // (§3.4.1 "A device or agent and its vault's links") The links are followed at the answer, in the write that stores it.
+        follow(v, pi.body.rotations)
         val a = Awaiting(resp, t.toEpochMilli(), initId, env)
         awaiting.add(a)
         unsavedAwaiting.add(a)
@@ -3158,10 +3168,34 @@ class VaultDevice private constructor(
     private fun followRotation(body: ByteArray) {
         val o = StrictJson.parseObject(body)
         val r = Rotation.parse(o.obj("rotation"))
+        // (§3.4.1 S8) `rotations`: every link since the signer of the epoch it travels in, `rotation` the last of them, so an
+        // earlier `identity.rotate` that was lost leaves no gap.
+        val links = o.optArray("rotations")?.also { if (it.size > Rotation.MAX_LINKS) throw CryptoException.Format("rotations") }
+            ?.map { Rotation.parse(it.asObject()) }?.takeIf { it.isNotEmpty() } ?: listOf(r)
+        if (links.last().marshal() != r.marshal()) throw CryptoException.Format("rotations")
         val v = st.vault ?: return
-        val (finalIk, kem) = Rotation.resolveChain(Base64s.decodeStd(v.ik), listOf(r))
-        v.ik = Base64s.encodeStd(finalIk)
-        kem?.let { v.kem = Base64s.encodeStd(it.bytes()) }
+        follow(v, links)
+    }
+
+    private fun followedLinks(v: VaultRecord): List<Rotation> = v.links.map { Rotation.parse(StrictJson.parseObject(it)) }
+
+    /**
+     * Follows the vault's [links] ([Rotation.toFollow]; throws, and moves nothing, when one is refused), in memory: the
+     * caller's save holds them with what brought them. (§3.4.1 "A device or agent and its vault's links") Every answer
+     * awaiting `hs.fin` that pins another `ik` ends in the same write, its `hs.resp` not yet deposited with it: an old copy of
+     * the vault could otherwise finish one and take this device to its own epoch.
+     */
+    private fun follow(v: VaultRecord, links: List<Rotation>) {
+        val new = Rotation.toFollow(Base64s.decodeStd(v.ik), followedLinks(v), links)
+        val last = new.lastOrNull() ?: return
+        val ik = last.newIk()
+        v.ik = Base64s.encodeStd(ik)
+        v.kem = Base64s.encodeStd(last.newKem.bytes())
+        v.links += new.map { it.marshal() }
+        val old = awaiting.filterNot { it.resp.pins(ik) }
+        old.forEach { it.resp.abort() }
+        awaiting.removeAll(old.toSet())
+        unsavedAwaiting.removeAll(old.toSet())
     }
 
     private fun standing(tok: String) = buildJsonObject {
