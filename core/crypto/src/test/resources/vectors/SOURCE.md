@@ -32,6 +32,12 @@ TEST-ONLY.
 - Copied: 2026-12-30. Checked by `IdentityRotateVectorsTest` in `:core:crypto`, each case against the rule a device
   follows its vault's links by.
 
+`rekey_rotations.json` (VAULT-MESSAGING §6.5 and §3.4.1, the vault's rekey after its identity key changed):
+
+- Source commit: 4eeb1894ff6c9c4eb05577d64bcab2d32d164701 (vettid-vault `main`, the merge of PR #452)
+- Copied: 2026-12-31. Checked by `RekeyRotationsVectorsTest` in `:core:crypto`, byte for byte, and its `init_*` cases by
+  `VaultDeviceTest` in `:core:vault`, their links and keys in the app's own session.
+
 `unlock.json`, `recovery.json` and `verdicts.json` (VAULT-MESSAGING 0.33.0 §11.14, release R; `verdicts.json` is
 vettid-vault's `testdata/passwords/verdicts.json`) come from the **draft** vettid-vault PR #101 (release R 3/3), not
 yet merged; copy them again from `main` once it is:
