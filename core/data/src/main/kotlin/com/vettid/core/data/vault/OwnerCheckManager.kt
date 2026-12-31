@@ -657,8 +657,8 @@ class OwnerCheckManager(
         var known: OwnerCheckView? = null
         val shown = set(
             v,
-            // A `vault.held` that came since the read was sent counted what waits later than its answer did.
-            keep = { now -> if (order.gatedSince(sent)) v.copy(waiting = now?.waiting ?: v.waiting) else v },
+            // A `vault.held` that came since the read was sent is newer in all it says.
+            keep = { now -> if (order.gatedSince(sent) && now != null) v.withNotice(now) else v },
             stale = {
                 verdict = order.answered(sent, v.gated(now()))
                 if (verdict == StatusOrder.Verdict.TAKE) estimate = v.checksLeft
@@ -689,14 +689,17 @@ class OwnerCheckManager(
         val outcome = try {
             val r = vaultGuard { ops().check(pin, password, if (holdOff != null) false else null, until?.toString()) }
             val save = unlessForgotten(sent) { passedHere(r, unlocksOwn) }
-            if (save != null) {
+            if (save == null) {
+                // The vault it passed at is forgotten: no success to tell on whatever screen is shown now.
+                OwnerCheckOutcome.Failed(FailureKind.OTHER, code = null)
+            } else {
                 file.write(save)
                 onPassed()
+                OwnerCheckOutcome.Passed
             }
-            OwnerCheckOutcome.Passed
         } catch (e: VaultFailure) {
             // A failure told after the vault was forgotten spends and reads nothing.
-            if (unlessForgotten(sent) { true } == true) failed(e) else OwnerCheckOutcome.Failed(e.kind, e.code, e.shownCode)
+            failed(e, sent) ?: OwnerCheckOutcome.Failed(e.kind, e.code, e.shownCode)
         }
         return outcome
     }
@@ -736,28 +739,33 @@ class OwnerCheckManager(
     private inline fun <T> unlessForgotten(sent: StatusOrder.Sent, f: () -> T): T? =
         synchronized(setLock) { if (order.forgotten(sent)) null else f() }
 
-    private suspend fun failed(e: VaultFailure): OwnerCheckOutcome = when (e.code) {
-        CODE_BAD_PIN -> checksLeftAfterFailure().let { (n, est) -> OwnerCheckOutcome.BadPin(n, est) }
-        CODE_BAD_PASSWORD -> checksLeftAfterFailure().let { (n, est) -> OwnerCheckOutcome.BadPassword(n, est) }
+    private suspend fun failed(e: VaultFailure, sent: StatusOrder.Sent): OwnerCheckOutcome? = when (e.code) {
+        CODE_BAD_PIN -> checksLeftAfterFailure(sent)?.let { (n, est) -> OwnerCheckOutcome.BadPin(n, est) }
+        CODE_BAD_PASSWORD -> checksLeftAfterFailure(sent)?.let { (n, est) -> OwnerCheckOutcome.BadPassword(n, est) }
         CODE_BACKOFF -> OwnerCheckOutcome.Backoff(retryAfter(e))
-        else -> OwnerCheckOutcome.Failed(e.kind, e.code, e.shownCode).let { f ->
-            // (ANDROID-PLAN 0.1.95) A check sent that got no answer may have counted at the vault.
-            if (f.unanswered) f.copy(estimatedLeft = spendEstimate()) else f
-        }
+        else -> unspecified(e, sent)
+    }
+
+    /** (ANDROID-PLAN 0.1.95) Any other failure: a check sent that got no answer may have counted at the vault. */
+    private fun unspecified(e: VaultFailure, sent: StatusOrder.Sent): OwnerCheckOutcome {
+        val f = OwnerCheckOutcome.Failed(e.kind, e.code, e.shownCode)
+        return if (f.unanswered) f.copy(estimatedLeft = unlessForgotten(sent) { spendEstimate() }) else f
     }
 
     /**
      * A failed check counts (§3.6.4): re-read `failures` (the tenth locks the vault, and then nothing answers). The count and
      * whether it is only the app's estimate ([estimate], ANDROID-PLAN 0.1.95): the read after the failure did not come.
      */
-    private suspend fun checksLeftAfterFailure(): Pair<Int?, Boolean> {
+    private suspend fun checksLeftAfterFailure(sent: StatusOrder.Sent): Pair<Int?, Boolean>? {
+        if (unlessForgotten(sent) { true } == null) return null
         val after = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { runCatching { readFresh() }.getOrNull() }
         // The tenth failure locks the vault (§3.6.4), whether or not `vault.locking` has arrived yet (ANDROID-PLAN 0.1.93):
         // marked only from a fresh `vault.status`, never from the estimate below.
-        if (after != null && after.checksLeft <= 0) markLocked(causeKnown = true)
-        if (after != null) return after.checksLeft to false
-        // Only a count the vault gave is kept in the view and on disk; the estimate lives in [estimate] alone.
-        return spendEstimate() to true
+        return unlessForgotten(sent) {
+            if (after != null && after.checksLeft <= 0) markLocked(causeKnown = true)
+            // Only a count the vault gave is kept in the view and on disk; the estimate lives in [estimate] alone.
+            if (after != null) after.checksLeft to false else spendEstimate() to true
+        }
     }
 
     /** A backoff's wait: the error body's `retry_after` (VAULT-MESSAGING 0.17.0 §3.6.1, §10.1); 0 from older vaults. */

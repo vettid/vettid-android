@@ -695,11 +695,36 @@ class OwnerCheckManagerTest {
         while (synchronized(ops.checks) { ops.checks.isEmpty() } && System.nanoTime() < end) Thread.sleep(SETTLE_MS)
         m.clear()
         gate.complete(Unit)
-        check.await()
+        assertTrue("no success to tell", check.await() is OwnerCheckOutcome.Failed)
         assertEquals(null, m.ownerCheck.value)
         assertEquals("nothing on disk", 0, stored!!.size)
         assertEquals(0, passedCalls)
         assertFalse("no presence notice", m.presenceUnrecorded.value)
+    }
+
+    /** A wrong PIN's read of the count, still out when the phone forgot the vault, spends no try of the next session. */
+    @Test
+    fun aFailedChecksReadEndingAfterAClearSpendsNoTryOfTheNextSession() = runTest {
+        val ops = Ops().apply {
+            status = held11
+            answerAsAsked = true
+            checkError = "bad_pin"
+        }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val check = this.async(Dispatchers.Default) { m.check("975310", "pw", null) }
+        awaitReads(ops, 2)
+        m.clear()
+        ops.statusGate = null
+        m.refreshOwnerCheck() // the next session's: ten tries
+        gate.complete(Unit)
+        check.await()
+        assertFalse(m.lockedByOwnerCheck.value)
+        ops.checkError = null
+        ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
+        assertEquals("10, less this one", 9, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
     }
 
     /** A failed check answered after a clear reads nothing and names no lock. */
@@ -788,11 +813,12 @@ class OwnerCheckManagerTest {
         val before = ops.reads
         val read = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
         awaitReads(ops, before + 1)
-        m.onEvent(event("vault.held", """{"waiting":{"messages":5}}""", ts = now.plusSeconds(1)))
+        m.onEvent(event("vault.held", """{"waiting":{"messages":5},"idle_lock_at":"2026-10-14T11:00:00Z"}""", ts = now.plusSeconds(1)))
         again.complete(Unit)
         read.await()
         assertEquals(before + 1, ops.reads)
         assertEquals("the newer count of what waits", 5, m.ownerCheck.value!!.waiting!!.messages)
+        assertEquals(Instant.parse("2026-10-14T11:00:00Z"), m.ownerCheck.value!!.idleLockAt)
         assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
     }
 

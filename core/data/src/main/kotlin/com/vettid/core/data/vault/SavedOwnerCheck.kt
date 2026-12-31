@@ -103,3 +103,10 @@ internal fun OwnerCheckStatus.toView(before: WaitingCounts?): OwnerCheckView {
         idleLockAt = instant(idleLockAt),
     )
 }
+
+/** This view of a held or due vault, with what [notice] (the view of a later `vault.held`) says newer. */
+internal fun OwnerCheckView.withNotice(notice: OwnerCheckView): OwnerCheckView = copy(
+    waiting = notice.waiting ?: waiting,
+    deadline = notice.deadline ?: deadline,
+    idleLockAt = notice.idleLockAt ?: idleLockAt,
+)
