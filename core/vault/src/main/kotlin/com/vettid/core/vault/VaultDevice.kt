@@ -3067,16 +3067,31 @@ class VaultDevice private constructor(
         }
         // (§3.4.1 "A device or agent and its vault's links") The links are followed at the answer, in the write that stores it.
         follow(v, judged, ts)
-        val a = Awaiting(resp, t.toEpochMilli(), initId, env)
-        awaiting.add(a)
-        unsavedAwaiting.add(a)
-        pruneAwaiting(t)
+        val a = awaitFin(v, resp, t, initId, env)
         // Answered: written with the responder, before hs.resp goes out, so that a redelivery after a restart is known. Kept
         // from the later of this phone's time and the hs.init's ts, so that it outlives the hs.init's own window.
         st.seenInner[initId] = maxOf(t, ts).toEpochMilli()
         prune(st.seenInner, t)
         save()
-        depositResp(v, a, env)
+        if (a != null) depositResp(v, a, env)
+    }
+
+    /**
+     * The answer [resp], to deposit as [env], waits for its `hs.fin`. (§6.3.1 rule J) Null without a valid token of the
+     * vault's: no answer can be deposited then, so it ends here with no attempt, and what its links moved stays; the vault's
+     * rekey runs out and it starts another. The token is judged by the vault's time, which the `hs.init` has just shown
+     * ([pruneTime]), so that a phone whose clock is ahead still answers.
+     */
+    private fun awaitFin(v: VaultRecord, resp: Responder, t: Instant, initId: String, env: ByteArray): Awaiting? {
+        if (v.tokenExpMs <= (pruneTime(t) ?: t).toEpochMilli()) {
+            resp.abort()
+            return null
+        }
+        val a = Awaiting(resp, t.toEpochMilli(), initId, env)
+        awaiting.add(a)
+        unsavedAwaiting.add(a)
+        pruneAwaiting(t)
+        return a
     }
 
     /**

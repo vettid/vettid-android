@@ -179,7 +179,7 @@ class VaultDeviceTest {
 
         fun tokenFor(
             d: VaultDevice,
-        ) = DepositTokens.mintStanding(relayKey, RelayAuth.encodeKey(d.relayAddr.pk()), d.relayAddr.url, Instant.now())
+        ) = DepositTokens.mintStanding(relayKey, RelayAuth.encodeKey(d.relayAddr.pk()), d.relayAddr.url, Instant.now(), tokenLife)
 
         fun msg(payload: ByteArray, from: String = sender) = RelayMessage(Ulid.new(), "", from, null, payload)
 
@@ -346,6 +346,9 @@ class VaultDeviceTest {
     /** How far the phone's wall clock is ahead of real time (milliseconds), for a vault answer stamped minutes later. */
     @Volatile
     private var clockAheadMs = 0L
+
+    /** How long the vault's tokens live: longer in a test that lets more than their 30 days pass with none replaced. */
+    private var tokenLife = DepositTokens.STANDING_TTL
 
     private val phoneClock = object : java.time.Clock() {
         override fun getZone(): java.time.ZoneId = java.time.ZoneOffset.UTC
@@ -8499,6 +8502,43 @@ class VaultDeviceTest {
         }
     }
 
+    /** §6.3.1 rule J: with the vault's token expired the links are followed, and the answer ends with no deposit, now or later. */
+    @Test
+    fun anAnswerThatCantBeDepositedEndsAtOnce() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            ahead(java.time.Duration.ofMillis(savedState(store).vault!!.tokenExpMs - deviceNow().toEpochMilli() + 1_000))
+            val ini = v.rekeyAs(d, k1, listOf(link(k0, k1)))
+            d.handle(v.msg(ini.envelope()))
+            assertNull("no attempt", deposits.poll(300, TimeUnit.MILLISECONDS))
+            assertArrayEquals("the key moved", k1.ik.publicKey, d.vaultIdentityKey())
+            assertTrue("ended", savedState(store).vault!!.awaiting.isEmpty())
+            d.stop()
+            val again = VaultDevice.load(config(store), secrets)!!
+            again.handle(v.msg(ini.envelope())) // delivered again
+            assertNull("nor later", deposits.poll(300, TimeUnit.MILLISECONDS))
+            assertArrayEquals(k1.ik.publicKey, again.vaultIdentityKey())
+        }
+    }
+
+    /** A rekey the vault sent that can't be read can't be answered either: the day after which the member is told starts. */
+    @Test
+    fun aRekeyThatCantBeReadStartsTheDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            d.handle(v.seal("hs.init", """{"purpose":"rekey","rotations":[{}]}"""))
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
+            // One that opens under no session is not the vault's.
+            val (d2, v2) = pairedDevice(this, store)
+            d2.handle(v2.msg(v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList()).envelope()))
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
     /** A link of a refused rekey is kept as seen: another successor of its old key is then a conflict, the first is still followed. */
     @Test
     fun aLinkOfARefusedRekeyIsRemembered() = runBlocking<Unit> {
@@ -10233,6 +10273,7 @@ class VaultDeviceTest {
     @Test
     fun aRekeyUnderAHiddenConfirmedEpochIsAnswered() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             r.d.stop()
             elapsed += java.time.Duration.ofDays(40).toMillis()
@@ -10405,6 +10446,7 @@ class VaultDeviceTest {
     @Test
     fun aRekeyFinShowsTheVaultsTime() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             elapsed += java.time.Duration.ofDays(48).minusMinutes(1).toMillis() // real time: both clocks move
             ahead(java.time.Duration.ofDays(48).minusMinutes(1))
@@ -10429,6 +10471,7 @@ class VaultDeviceTest {
     @Test
     fun aPlainActivationWithTheClockJumpedAheadDestroysNoKeptEpoch() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             elapsed += java.time.Duration.ofDays(40).toMillis()
             ahead(java.time.Duration.ofDays(40))
