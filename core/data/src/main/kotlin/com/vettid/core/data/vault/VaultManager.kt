@@ -1075,10 +1075,7 @@ class VaultManager(
         // Memory only, like the snapshot ([OwnAccount]): dropped when the vault closed while the request was on its way.
         onRequest = { r, since -> ownAccount.request(since, r.toWire(), ::ownProfileOpen) { publishAccount() } },
         open = { ownProfileOpen() },
-        checksLeft = {
-            ownerCheck.refreshOwnerCheck()
-            ownerCheck.ownerCheck.value?.checksLeft
-        },
+        checksLeft = { ownerCheck.freshChecksLeft() },
     )
 
     /**

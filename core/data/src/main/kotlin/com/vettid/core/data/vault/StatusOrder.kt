@@ -77,6 +77,9 @@ internal class StatusOrder {
     /** The phone forgot the vault after [sent]. */
     fun forgotten(sent: Sent): Boolean = clears != sent.clears
 
+    /** The tries spent (and counts begun anew) after [sent]. */
+    fun spentSince(sent: Sent): Int = spends - sent.spends
+
     /** The vault said it is held or due after [sent]. */
-    fun gatedSince(sent: Sent): Boolean = gates != sent.gates
+    private fun gatedSince(sent: Sent): Boolean = gates != sent.gates
 }
