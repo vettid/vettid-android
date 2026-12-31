@@ -8646,7 +8646,7 @@ class VaultDeviceTest {
             val (d, v) = pairedDevice(this, store)
             val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
             val late = v.rekeyAs(d, k0, emptyList())
-            ahead(java.time.Duration.ofSeconds(5))
+            kotlinx.coroutines.delay(20) // the notice's time is the real clock's: later than the rekey's by more than a millisecond
             d.handle(v.rotateNotice(listOf(link(k0, k1))))
             refuses("late", d, v, late, k1.ik.publicKey)
             assertNull(savedState(store).vault!!.refusedSinceMs)

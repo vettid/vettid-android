@@ -540,8 +540,8 @@ private fun BannerDismiss(onDismiss: () -> Unit, tint: Color) {
 
 /**
  * The urgent banner above every top-level screen (the clone alarm, §3.5.9):
- * error colour, one line and an action (none with a null [actionLabel]), and a close button with [onDismiss]. Pads for the
- * status bar itself.
+ * error colour, one line and an action (none with a null [actionLabel]; under the text with [actionBelow], for a text of
+ * several lines), and a close button with [onDismiss]. Pads for the status bar itself.
  */
 @Composable
 fun UrgentBanner(
@@ -553,8 +553,16 @@ fun UrgentBanner(
     onDismiss: (() -> Unit)? = null,
     /** How a screen reader announces it when it appears; a lasting notice that comes back after every unlock uses Polite. */
     liveRegion: LiveRegionMode = LiveRegionMode.Assertive,
+    actionBelow: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val action: @Composable (Modifier) -> Unit = { m ->
+        if (actionLabel != null) {
+            TextButton(onClick = onClick, modifier = m.heightIn(min = Spacing.touchTarget)) {
+                Text(actionLabel, color = colors.onError, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
     Surface(color = colors.error, contentColor = colors.onError, modifier = modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -565,12 +573,11 @@ fun UrgentBanner(
         ) {
             Icon(Icons.Outlined.ErrorOutline, contentDescription = null)
             Spacer(Modifier.width(Spacing.m))
-            Text(text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (actionLabel != null) {
-                TextButton(onClick = onClick, modifier = Modifier.heightIn(min = Spacing.touchTarget)) {
-                    Text(actionLabel, color = colors.onError, fontWeight = FontWeight.Bold)
-                }
+            Column(Modifier.weight(1f)) {
+                Text(text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                if (actionBelow) action(Modifier.align(Alignment.End))
             }
+            if (!actionBelow) action(Modifier)
             if (onDismiss != null) BannerDismiss(onDismiss, colors.onError)
         }
     }

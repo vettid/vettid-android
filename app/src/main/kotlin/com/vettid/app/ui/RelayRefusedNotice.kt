@@ -32,6 +32,7 @@ fun RelayRefusedNotice(first: Boolean, onReplaceKeys: () -> Unit) {
         modifier = Modifier.testTag("relay_refused_notice"),
         statusBarPadding = first,
         liveRegion = LiveRegionMode.Polite,
+        actionBelow = true,
     )
 }
 
@@ -58,6 +59,7 @@ fun VaultKeysNotice(keys: VaultDevice.VaultKeys, relayRefused: Boolean, first: B
         modifier = Modifier.testTag("vault_keys_notice"),
         statusBarPadding = first,
         liveRegion = LiveRegionMode.Polite,
+        actionBelow = true,
     )
 }
 
