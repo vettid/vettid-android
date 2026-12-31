@@ -8612,7 +8612,10 @@ class VaultDeviceTest {
             serveMailbox = true
             assertEquals(0, again.pollOnce())
             assertEquals("a request of the run before may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 400_000
+            elapsed += 385_000 // 365 s and the 25 s that a request waits
+            assertEquals(0, again.pollOnce())
+            assertEquals("still", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            elapsed += 10_000
             // A collect that got no answer may have taken one with it: the wait starts again.
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             dropCollect = true
@@ -8626,7 +8629,10 @@ class VaultDeviceTest {
             dropCollect = false
             assertEquals(0, again.pollOnce())
             assertEquals("a request without an answer may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 400_000
+            elapsed += 385_000
+            assertEquals(0, again.pollOnce())
+            assertEquals("still", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            elapsed += 10_000
             assertEquals(0, again.pollOnce())
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, again.vaultKeys.value)
         }

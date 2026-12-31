@@ -108,6 +108,8 @@ class IdentityRotateVectorsTest {
         // Of a key followed away from.
         val followed = Rotation.judge(b.publicKey, listOf(ab), emptyList(), listOf(link(a, d)))
         assertTrue(followed.conflict && followed.refusal != null && followed.follow.isEmpty() && followed.seen.isEmpty())
+        // What comes after it in the message is not kept as seen.
+        assertTrue(Rotation.judge(b.publicKey, listOf(ab), emptyList(), listOf(link(a, d), bc)).seen.isEmpty())
         // Of a link only seen: the message that brought it was refused for another reason.
         val seen = Rotation.judge(b.publicKey, listOf(ab), emptyList(), listOf(bc), follow = false)
         assertLinks(listOf(bc), seen.seen)
