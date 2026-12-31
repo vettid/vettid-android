@@ -249,7 +249,7 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }.testTag("owner_check_probably_locked"),
                 )
             }
-            state.unlockedWrong?.takeIf { !state.locked }?.let {
+            state.unlockedWrongLeft?.let {
                 Text(
                     pluralStringResource(R.plurals.unlock_check_password_wrong, it, it),
                     style = MaterialTheme.typography.bodyMedium,
@@ -281,11 +281,7 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
                 HoldOffChoices(state.holdOff, actions::setHoldOff)
             }
             val m = state.message
-            val left = when (m) {
-                is OwnerCheckMessage.BadPin -> m.checksLeft
-                is OwnerCheckMessage.BadPassword -> m.checksLeft
-                else -> v?.checksLeftShown
-            }.takeIf { state.unlockedWrong == null && !state.locked && state.watch == LockWatch.NONE }
+            val left = state.checksLeft
             // Locked: the lock text only, no fields (§3.6.5: not a retry).
             val fields = !state.locked && state.watch == LockWatch.NONE
             // The fields come after the waiting card and the lock lines, so on a short screen (a fold's outer one) they can be

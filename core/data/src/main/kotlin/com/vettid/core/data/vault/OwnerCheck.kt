@@ -92,11 +92,12 @@ data class OwnerCheckView(
 
     /**
      * The checks left for a screen that shows no answer's own count: [checksLeft] less the tries spent since it was read, so
-     * never a higher count than the member was told last. Null: none failed, or none may be left, which no screen says from
-     * an estimate.
+     * never a higher count than the member was told last. 0 only when the vault said so (it opens after the tenth failure with
+     * its count kept, and the next one locks it again, §3.6.4). Null: none failed, or an estimate says none may be left, which
+     * no screen says.
      */
     val checksLeftShown: Int?
-        get() = (checksLeft - spentSince).takeIf { it in 1 until MAX_FAILURES }
+        get() = if (checksLeft == 0) 0 else (checksLeft - spentSince).takeIf { it in 1 until MAX_FAILURES }
 
     companion object {
         const val MAX_FAILURES = 10

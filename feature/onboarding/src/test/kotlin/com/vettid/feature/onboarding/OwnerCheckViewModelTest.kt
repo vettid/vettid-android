@@ -174,4 +174,19 @@ class OwnerCheckViewModelTest {
         vm.tickShown()
         assertTrue(vm.uiState.value.passed)
     }
+
+    /** A check failed on another device after this one's wrong password: the lower count is told, in both of its lines. */
+    @Test
+    fun theLowerCountIsToldWhenTheViewKnowsOfALaterFailure() {
+        val view = OwnerCheckView(OwnerCheckState.HELD, null, 86_400, failures = 3, hold = true, holdOffUntil = null)
+        val s = OwnerCheckUiState(view = view, message = OwnerCheckMessage.BadPassword(8))
+        assertEquals(7, s.checksLeft)
+        assertEquals(6, s.copy(message = OwnerCheckMessage.BadPin(6)).checksLeft)
+        assertEquals(7, s.copy(message = null).checksLeft)
+        assertEquals(8, s.copy(view = view.copy(failures = 0)).checksLeft)
+        assertEquals(7, s.copy(unlockedWrong = 8).unlockedWrongLeft)
+        assertEquals(null, s.copy(unlockedWrong = 8).checksLeft)
+        assertEquals(null, s.copy(locked = true, unlockedWrong = 8).unlockedWrongLeft)
+        assertEquals(null, s.copy(watch = LockWatch.CHECKING).checksLeft)
+    }
 }
