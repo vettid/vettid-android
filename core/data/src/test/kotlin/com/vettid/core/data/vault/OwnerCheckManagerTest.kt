@@ -682,7 +682,10 @@ class OwnerCheckManagerTest {
     /** The same for a check answered after it: no view, nothing kept, and no pass told. */
     @Test
     fun aCheckAnsweredAfterAClearShowsAndKeepsNothing() = runTest {
-        val ops = Ops().apply { status = held11 }
+        val ops = Ops().apply {
+            status = held11
+            presentRecorded = false
+        }
         val m = manager(ops)
         m.refreshOwnerCheck()
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -696,6 +699,28 @@ class OwnerCheckManagerTest {
         assertEquals(null, m.ownerCheck.value)
         assertEquals("nothing on disk", 0, stored!!.size)
         assertEquals(0, passedCalls)
+        assertFalse("no presence notice", m.presenceUnrecorded.value)
+    }
+
+    /** A failed check answered after a clear reads nothing and names no lock. */
+    @Test
+    fun aFailedCheckAnsweredAfterAClearReadsNothing() = runTest {
+        val ops = Ops().apply {
+            status = held11
+            checkError = "bad_pin"
+        }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.firstCheckGate = gate
+        val check = this.async(Dispatchers.Default) { m.check("975310", "pw", null) }
+        val end = System.nanoTime() + AWAIT_NS
+        while (synchronized(ops.checks) { ops.checks.isEmpty() } && System.nanoTime() < end) Thread.sleep(SETTLE_MS)
+        m.clear()
+        gate.complete(Unit)
+        assertTrue(check.await() is OwnerCheckOutcome.Failed)
+        assertEquals(1, ops.reads)
+        assertEquals(null, m.ownerCheck.value)
     }
 
     /** A read from before a pass isn't sent again when a read from after the pass was already shown. */
@@ -758,7 +783,7 @@ class OwnerCheckManagerTest {
         ops.statusDown = false
         // A held answer from before a `vault.held` is no contradiction: it is shown, without a further read.
         val again = kotlinx.coroutines.CompletableDeferred<Unit>()
-        ops.status = held11
+        ops.status = held11.copy(waiting = com.vettid.core.vault.HeldCounts(messages = 1))
         ops.statusGate = again
         val before = ops.reads
         val read = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
@@ -767,6 +792,7 @@ class OwnerCheckManagerTest {
         again.complete(Unit)
         read.await()
         assertEquals(before + 1, ops.reads)
+        assertEquals("the newer count of what waits", 5, m.ownerCheck.value!!.waiting!!.messages)
         assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
     }
 
@@ -782,9 +808,12 @@ class OwnerCheckManagerTest {
         awaitReads(ops, 2)
         ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
         assertEquals(9, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
+        ops.status = held11.copy(failures = 1)
         gate.complete(Unit)
         read.await()
         ops.statusGate = null
+        assertEquals("the count is asked for again", 3, ops.reads)
+        assertEquals(1, m.ownerCheck.value!!.failures)
         assertEquals("9, less this one", 8, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
     }
 

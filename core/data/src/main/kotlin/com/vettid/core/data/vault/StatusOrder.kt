@@ -8,6 +8,7 @@ package com.vettid.core.data.vault
  * An answer is dropped when it was asked for before
  * - a check that passed since, here or on another device, whatever it says: it tells the state the pass ended;
  * - the vault said it is held or due, if it says the check is not due;
+ * - a try spent since (or an unlock, which starts a new count): its count may not know of it;
  * - an answer already shown that was asked for later;
  * - the phone forgot the vault.
  */
@@ -28,7 +29,7 @@ internal class StatusOrder {
         /** Show it. */
         TAKE,
 
-        /** Drop it: an answer asked for later is shown already and knew every pass and gate. */
+        /** Drop it: an answer asked for later is shown already and knew every pass, gate and spent try. */
         SUPERSEDED,
 
         /** Drop it and ask again: nothing says the state since. */
@@ -53,7 +54,7 @@ internal class StatusOrder {
         clears++
     }
 
-    /** One of the tries left was spent. */
+    /** One of the tries left was spent, or the count began anew. */
     fun spent() {
         spends++
     }
@@ -63,12 +64,12 @@ internal class StatusOrder {
 
     /** The answer to [sent] came; [gated]: it says the check is due or the vault held. [Verdict.TAKE] records it as shown. */
     fun answered(sent: Sent, gated: Boolean): Verdict {
-        val outdated = passes != sent.passes || (gates != sent.gates && !gated)
+        val outdated = passes != sent.passes || spends != sent.spends || (gatedSince(sent) && !gated)
         val older = sent.number < shown.number
         return when {
             forgotten(sent) -> Verdict.FORGOTTEN
             !outdated && !older -> Verdict.TAKE.also { shown = sent.copy(gates = gates) }
-            older && shown.passes == passes && shown.gates == gates -> Verdict.SUPERSEDED
+            older && shown == shown.copy(passes = passes, gates = gates, spends = spends) -> Verdict.SUPERSEDED
             else -> Verdict.ASK_AGAIN
         }
     }
@@ -76,6 +77,6 @@ internal class StatusOrder {
     /** The phone forgot the vault after [sent]. */
     fun forgotten(sent: Sent): Boolean = clears != sent.clears
 
-    /** Whether a try was spent after [sent]: its answer's count may not know of it. */
-    fun spentSince(sent: Sent): Boolean = spends != sent.spends
+    /** The vault said it is held or due after [sent]. */
+    fun gatedSince(sent: Sent): Boolean = gates != sent.gates
 }
