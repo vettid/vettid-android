@@ -184,6 +184,10 @@ internal data class VaultRecord(
     var conflictsSaid: List<String> = emptyList(),
     /** Since when rekeys are refused for the vault's identity or its links, with none established since (epoch ms). */
     var refusedSinceMs: Long? = null,
+    /** After a day of that, the mailbox was read to its end and nothing settled it: the member is told, across restarts. */
+    var refusedProved: Boolean = false,
+    /** The conflict ([conflictsSaid]) a `credential.rotate` from this phone was asked for, until it is answered or its link followed. */
+    var conflictAsked: String? = null,
     /** The `ts` of the message that last moved [ik] (epoch ms): a rekey from before it is only late. */
     var movedTsMs: Long? = null,
 )

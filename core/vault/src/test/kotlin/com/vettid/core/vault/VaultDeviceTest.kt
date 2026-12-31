@@ -145,6 +145,10 @@ class VaultDeviceTest {
     @Volatile
     private var dropCollect = false
 
+    /** The `wait` of the last collect served from [queued]. */
+    @Volatile
+    private var lastCollectWait: String? = null
+
     /** How many of the next collects (GET) are refused: a 429, then 503s. */
     private val refuseCollects = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -297,6 +301,7 @@ class VaultDeviceTest {
                     path == "/v1/mailbox" && request.method == "GET" && refuseCollect != null ->
                         MockResponse.Builder().code(403).body("""{"code":"$refuseCollect","message":""}""").build()
                     path == "/v1/mailbox" && request.method == "GET" && serveMailbox -> {
+                        lastCollectWait = request.url.queryParameter("wait")
                         val m = queued.poll(200, TimeUnit.MILLISECONDS)
                         // A collect that leased a message and has not delivered it yet ([leaseGate]).
                         if (m != null) leaseGate?.await(10, TimeUnit.SECONDS)
@@ -8495,7 +8500,7 @@ class VaultDeviceTest {
                 // The vault with the first key still renews the session; that alone ends no warning.
                 renews(again, v, v.rekeyAs(again, k1, listOf(link(k0, k1))))
                 assertEquals(VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
-                again.keysReplaced()
+                again.replacingKeys { }
                 assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
                 assertNull(savedState(store).vault!!.conflictMs)
                 // The same one again, late, is refused and brings nothing back; another one is said.
@@ -8507,6 +8512,36 @@ class VaultDeviceTest {
                 third.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
                 assertEquals("another one", VaultDevice.VaultKeys.CONFLICT, third.vaultKeys.value)
             }
+        }
+    }
+
+    /**
+     * A replacement ends the conflict it was asked for, no other: not when the vault refuses it, not one said while it was
+     * out, and with its answer lost once this phone follows the vault's new link, after a restart too.
+     */
+    @Test
+    fun aReplacementEndsTheConflictItWasAskedFor() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val conflict = VaultDevice.VaultKeys.CONFLICT
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            d.handle(v.rotateNotice(listOf(link(k0, k2))))
+            assertTrue(runCatching { d.replacingKeys { throw VaultOpException("credential.rotate", "bad_password", "") } }.isFailure)
+            assertEquals("refused", conflict, d.vaultKeys.value)
+            d.replacingKeys { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
+            assertEquals("another one said meanwhile", conflict, d.vaultKeys.value)
+            assertTrue(runCatching { d.replacingKeys { throw java.io.IOException("no answer") } }.isFailure)
+            assertEquals("no answer", conflict, d.vaultKeys.value)
+            d.stop()
+            val again = VaultDevice.load(config(store), secrets)!!
+            again.handle(v.rotateNotice(listOf(link(k0, k1))))
+            assertEquals("a link followed before says nothing", conflict, again.vaultKeys.value)
+            again.handle(v.rotateNotice(listOf(link(k1, VaultKeys()))))
+            assertEquals("the vault's new keys followed", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            assertNull(savedState(store).vault!!.conflictMs)
         }
     }
 
@@ -8595,7 +8630,10 @@ class VaultDeviceTest {
         }
     }
 
-    /** Before the mailbox was read to its end in this process, nothing is said: the rekey that settles it may wait there. */
+    /**
+     * Before the mailbox was read to its end nothing is said: the rekey that settles it may wait there, or be leased to a
+     * request of the run before or to one without an answer. Read then with `wait=0`; said once, it stays across a restart.
+     */
     @Test
     fun nothingIsSaidBeforeTheMailboxWasRead() = runBlocking<Unit> {
         withTimeout(30_000) {
@@ -8608,14 +8646,15 @@ class VaultDeviceTest {
             ahead(java.time.Duration.ofDays(2))
             val again = VaultDevice.load(config(store), secrets)!!
             refuses("again", again, v, v.rekeyAs(again, k2, listOf(link(k1, k2))), v.ik.publicKey)
-            assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
             serveMailbox = true
-            assertEquals(0, again.pollOnce())
-            assertEquals("a request of the run before may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 385_000 // 365 s and the 25 s that a request waits
-            assertEquals(0, again.pollOnce())
-            assertEquals("still", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 10_000
+            suspend fun reads(what: String, wait: Int, said: VaultDevice.VaultKeys = VaultDevice.VaultKeys.FINE) {
+                assertEquals(what, 0, again.pollOnce())
+                assertEquals(what, "$wait", lastCollectWait)
+                assertEquals(what, said, again.vaultKeys.value)
+            }
+            reads("a request of the run before may hide one", 25)
+            elapsed += 89_000 // 25 s that a request waits, 60 s of its lease, 5 s
+            reads("still", 25)
             // A collect that got no answer may have taken one with it: the wait starts again.
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             dropCollect = true
@@ -8627,14 +8666,15 @@ class VaultDeviceTest {
                 it.join()
             }
             dropCollect = false
-            assertEquals(0, again.pollOnce())
-            assertEquals("a request without an answer may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 385_000
-            assertEquals(0, again.pollOnce())
-            assertEquals("still", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
-            elapsed += 10_000
-            assertEquals(0, again.pollOnce())
-            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, again.vaultKeys.value)
+            elapsed += 89_000
+            reads("a request without an answer may hide one", 25)
+            elapsed += 1_000
+            reads("read to its end", 0, VaultDevice.VaultKeys.UNCONFIRMED)
+            reads("said", 25, VaultDevice.VaultKeys.UNCONFIRMED)
+            again.stop()
+            val third = VaultDevice.load(config(store), secrets)!!
+            third.pollOnce()
+            assertEquals("after a restart", VaultDevice.VaultKeys.UNCONFIRMED, third.vaultKeys.value)
         }
     }
 

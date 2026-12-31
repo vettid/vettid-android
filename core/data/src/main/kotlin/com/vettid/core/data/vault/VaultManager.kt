@@ -3872,9 +3872,7 @@ class VaultManager(
     override suspend fun rotate(password: String) = guard {
         val s = session()
         // vettid.org #358: while a clone alarm is open, the held blob is checked (and refreshed) before the rotation.
-        s.openApi.credentialRotate(password, alarmOpen = alarmFlow.value != null)
-        // The rotation holds, whatever the phone's own store says: a failed save leaves the notice, never a failed rotation.
-        runCatching { s.device.keysReplaced() }.onFailure { if (it is CancellationException) throw it }
+        s.device.replacingKeys { s.openApi.credentialRotate(password, alarmOpen = alarmFlow.value != null) }
         windowFlow.value = null
         refreshAlarm(s)
         // (VAULT-MESSAGING 0.84.0) The new keys end a refused relay key: read `vault.status` again so that the notice goes.
