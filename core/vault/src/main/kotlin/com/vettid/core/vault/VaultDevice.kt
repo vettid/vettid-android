@@ -45,6 +45,7 @@ import com.vettid.core.crypto.json.StrictJson
 import com.vettid.core.crypto.json.asObject
 import com.vettid.core.crypto.session.DeviceFeatures
 import com.vettid.core.crypto.session.Epoch
+import com.vettid.core.crypto.session.HsInit
 import com.vettid.core.crypto.session.HsTypes
 import com.vettid.core.crypto.session.Initiator
 import com.vettid.core.crypto.session.InitiatorConfig
@@ -450,7 +451,7 @@ class VaultDevice private constructor(
     private val pairedState = MutableStateFlow(st.deviceId != null)
     private val sasState = MutableStateFlow<String?>(null)
     private val refusalCount = MutableStateFlow(0)
-    private val keysFlow = MutableStateFlow(if (st.vault?.conflictMs != null) VaultKeys.CONFLICT else VaultKeys.FINE)
+    private val keysFlow = MutableStateFlow(VaultKeys.FINE)
 
     private val openedElapsedMs = cfg.elapsedMs()
 
@@ -460,7 +461,7 @@ class VaultDevice private constructor(
 
         /**
          * A second successor of one of the vault's keys was refused (rule C): two copies of the vault may be in use. The first
-         * stays. Lasting, across restarts, until the member replaces the keys ([replacingKeys]).
+         * stays. Lasting, across restarts, until the member replaces the keys ([replacementDone]).
          */
         CONFLICT,
 
@@ -476,59 +477,85 @@ class VaultDevice private constructor(
 
     /**
      * How long the next collect waits: not at all when only a look at the whole mailbox is missing for saying that the vault's
-     * keys can't be confirmed ([VaultKeys.UNCONFIRMED]). (RELAY-PROTOCOL §6.3 "A short batch") An empty answer to a collect
-     * with `wait=0` rests on a look made then, but leased messages stay hidden: so not before [LEASE_ENDS] after the last
-     * request that was cut or lost, and after this device opened, which knows nothing of the run before.
+     * keys can't be confirmed ([VaultKeys.UNCONFIRMED]), and no longer than until that look can be made. Asked before each
+     * collect, so never held up by what holds [lock] (a slow deposit, an unlock): the usual wait then.
      */
-    private suspend fun collectWait(): Duration = lock.withLock {
-        noteKeysLocked() // a day may have passed
-        val v = st.vault
-        val due = v != null && !v.refusedProved && unconfirmed(v)
-        val cut = synchronized(cutLeases) { cutLeases.maxOfOrNull { it.second + it.third } } ?: 0L
-        val heldUntil = maxOf(openedElapsedMs + cfg.pollWait.toMillis(), cut) // the relay may lease up to a request's wait
-        if (due && cfg.elapsedMs() - heldUntil >= LEASE_ENDS.toMillis()) Duration.ZERO else cfg.pollWait
+    private fun collectWait(): Duration {
+        if (!lock.tryLock()) return cfg.pollWait
+        return try {
+            noteKeysLocked() // a day may have passed
+            if (!proofMissing()) return cfg.pollWait
+            val left = hiddenUntil() - cfg.elapsedMs()
+            if (left <= 0) Duration.ZERO else minOf(cfg.pollWait, Duration.ofSeconds((left + MS_PER_SECOND - 1) / MS_PER_SECOND))
+        } finally {
+            lock.unlock()
+        }
     }
 
-    /** A collect that waited for [wait] brought nothing: after [collectWait]'s look, nothing that settles the keys is there. */
-    private suspend fun mailboxEmpty(wait: Duration) = lock.withLock {
-        val v = st.vault
-        if (forgotten || !wait.isZero || v == null || v.refusedProved || !unconfirmed(v)) return@withLock
-        v.refusedProved = true
-        save()
-        noteKeysLocked()
+    private fun proofMissing(): Boolean = st.vault?.let { !it.refusedProved && unconfirmed(it) } == true
+
+    /**
+     * (RELAY-PROTOCOL §6.3 "A short batch") Until when a message may still be leased to a request of the run before, or to one
+     * that was cut or lost: its wait and [LEASE_ENDS] after it ended, on [DeviceConfig.elapsedMs].
+     */
+    private fun hiddenUntil(): Long =
+        maxOf(openedElapsedMs, lostAtElapsedMs.get()) + cfg.pollWait.toMillis() + LEASE_ENDS.toMillis()
+
+    /**
+     * A collect that waited for [wait] brought nothing. With `wait=0` that rests on a look made then, so once nothing can be
+     * hidden any more (an attempt of this very collect may have been lost), nothing that settles the keys is there.
+     */
+    private suspend fun mailboxEmpty(wait: Duration) {
+        if (!wait.isZero) return
+        lock.withLock {
+            if (forgotten || !proofMissing() || cfg.elapsedMs() < hiddenUntil()) return
+            val v = st.vault ?: return
+            v.refusedProved = true
+            var stored = false
+            try {
+                save()
+                stored = true
+            } finally {
+                if (!stored) v.refusedProved = false // not said before it is stored: the next collect looks again
+            }
+            noteKeysLocked()
+        }
     }
 
     /**
-     * The member replaces the vault's keys from this phone: [send] is the `credential.rotate`. The conflict standing now is the
-     * one it deals with, stored before it goes out: answered `ok` it ends, refused by the vault it stays. With no answer it
-     * ends when this phone follows the vault's link from the key it holds ([follow]), which no copy with an older key can sign.
-     * What this phone stores never makes the replacement fail.
+     * A `credential.rotate` from this phone is about to go out: the conflict standing now is the one it deals with. Stored
+     * first, so that a lost answer still ends it ([follow]). Returns what [replacementRefused] puts back. What this phone
+     * stores here never makes a replacement fail.
      */
-    suspend fun <T> replacingKeys(send: suspend () -> T): T {
-        quietly { setConflictAsked { v -> v.conflictsSaid.lastOrNull().takeIf { v.conflictMs != null } } }
-        val r = try {
-            send()
-        } catch (e: VaultOpException) {
-            quietly { setConflictAsked { null } }
-            throw e
-        }
+    internal suspend fun replacementSending(): ConflictAsked? {
+        val before = st.vault?.conflictAsked
         quietly {
-            lock.withLock {
-                st.vault?.takeIf { it.conflictAsked != null }?.let {
-                    endAskedConflict(it)
-                    save()
-                    noteKeysLocked()
-                }
+            setConflictAsked { v ->
+                v.conflictsSaid.lastOrNull()?.takeIf { v.conflictMs != null }?.let { ConflictAsked(it, vaultNow().toEpochMilli()) }
             }
         }
-        return r
+        return before
+    }
+
+    /** That request was refused, or never sent: the conflict stands, asked for only by an earlier request ([before]). */
+    internal suspend fun replacementRefused(before: ConflictAsked?) = quietly { setConflictAsked { before } }
+
+    /** That request was answered `ok`: the conflict it was asked for is dealt with. */
+    internal suspend fun replacementDone() = quietly {
+        lock.withLock {
+            val v = st.vault ?: return@withLock
+            if (v.conflictAsked == null) return@withLock
+            endAskedConflict(v)
+            save()
+            noteKeysLocked()
+        }
     }
 
     private suspend fun quietly(block: suspend () -> Unit) {
         runCatching { block() }.onFailure { if (it is CancellationException) throw it }
     }
 
-    private suspend fun setConflictAsked(to: (VaultRecord) -> String?) = lock.withLock {
+    private suspend fun setConflictAsked(to: (VaultRecord) -> ConflictAsked?) = lock.withLock {
         val v = st.vault ?: return@withLock
         val asked = to(v)
         if (v.conflictAsked == asked) return@withLock
@@ -538,7 +565,7 @@ class VaultDevice private constructor(
 
     /** Ends the conflict the replacement was asked for; one said since then stays. */
     private fun endAskedConflict(v: VaultRecord) {
-        if (v.conflictAsked != null && v.conflictAsked == v.conflictsSaid.lastOrNull()) v.conflictMs = null
+        if (v.conflictAsked?.conflict == v.conflictsSaid.lastOrNull()) v.conflictMs = null
         v.conflictAsked = null
     }
 
@@ -629,8 +656,12 @@ class VaultDevice private constructor(
     /** The latest cuts: (number, send on [DeviceConfig.elapsedMs], wait); the number is [collectorCuts] after it. */
     private val cutLeases = ArrayDeque<Triple<Long, Long, Long>>()
 
+    /** When the last collect request was cut or found lost, on [DeviceConfig.elapsedMs]; long past before any. */
+    private val lostAtElapsedMs = java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE / 2)
+
     /** A cut of a request written at [sentElapsedMs] with a long-poll wait of [waitMs]. */
     private fun noteCut(sentElapsedMs: Long, waitMs: Long) {
+        lostAtElapsedMs.set(cfg.elapsedMs())
         synchronized(cutLeases) {
             // Described before it is counted: whoever sees the new count finds its description.
             val n = cuts.get() + 1
@@ -1073,7 +1104,10 @@ class VaultDevice private constructor(
     suspend fun pollOnce(): Int {
         if (forgotten) return 0 // (#335, Opus Low-1) a forgotten device acks nothing unread, as [start]
         val started = System.nanoTime()
-        return MailboxCollector(own, wait = cfg.pollWait, clock = clock, waitNow = ::collectWait, onEmpty = ::mailboxEmpty)
+        return MailboxCollector(
+            own, wait = cfg.pollWait, clock = clock, onLost = { noteCut(cfg.elapsedMs(), cfg.pollWait.toMillis()) },
+            waitNow = ::collectWait, onEmpty = ::mailboxEmpty,
+        )
             .pollOnce { handle(it) }.also { noteReached(started) }
     }
 
@@ -2749,7 +2783,7 @@ class VaultDevice private constructor(
         // and confirms nothing: the initiator may abandon an epoch right after its hs.fin).
         if (inner.type != HsTypes.FIN) noteConfirmedLocked(ep, t, inner.ts)
         if (inner.type == TYPE_HS_INIT) {
-            handleRekey(raw, ep, sender, t, inner.id, inner.ts)
+            handleRekey(raw, ep, sender, t, inner)
             return
         }
         // Not a request, so never answered; a device starts no rekey, so one from the vault confirms nothing here (§6.3.1).
@@ -3063,7 +3097,9 @@ class VaultDevice private constructor(
      * persists before it deposits, §8.3): the vault switches to the new epoch on `hs.resp`, so a restart that lost
      * it would leave this device unable to read anything the vault sends from then on.
      */
-    private suspend fun handleRekey(raw: ByteArray, ep: Epoch, sender: ByteArray, t: Instant, initId: String, ts: Instant) {
+    private suspend fun handleRekey(raw: ByteArray, ep: Epoch, sender: ByteArray, t: Instant, init: Inner) {
+        val initId = init.id
+        val ts = init.ts
         // An hs.init answered before: the vault deposited it again (a new msg_id, §6.5; the relay's own
         // redelivery of the same msg_id is dropped by `seen`, saved with the responder). §6.5: acked and dropped, never a
         // second responder. Only while its hs.resp may not have reached the relay is that hs.resp deposited again, the same
@@ -3081,7 +3117,12 @@ class VaultDevice private constructor(
             return
         }
         // §6.3.1: a rekey under the confirmed epoch while it is not current is accepted as if it were current.
-        if (keyring.current() !== ep && !isConfirmedLocked(ep)) return
+        if (keyring.current() !== ep && !isConfirmedLocked(ep)) {
+            // (§3.4.1 rule C) Not answered, but a second successor that arrives under such an epoch is still seen.
+            val links = HsInit.parse(init.body).rotations
+            st.vault?.let { keepJudged(it, judge(it, links, follow = false), t) }
+            return
+        }
         val pi = try {
             PendingInit.openRekey(raw, ep, t)
         } catch (e: CryptoException.Format) {
@@ -3123,10 +3164,11 @@ class VaultDevice private constructor(
      * The answer [resp], to deposit as [env], waits for its `hs.fin`. (§6.3.1 rule J) Null without a valid token of the
      * vault's: no answer can be deposited then, so it ends here with no attempt, and what its links moved stays; the vault's
      * rekey runs out and it starts another. The token is judged by the vault's time, which the `hs.init` has just shown
-     * ([pruneTime]), so that a phone whose clock is ahead still answers.
+     * ([keyClock]), so that a phone whose clock is ahead still answers.
      */
     private fun awaitFin(v: VaultRecord, resp: Responder, t: Instant, initId: String, env: ByteArray): Awaiting? {
-        if (v.tokenExpMs <= (pruneTime(t) ?: t).toEpochMilli()) {
+        val vaultTime = synchronized(vaultClockLock) { keyClock() } ?: t
+        if (v.tokenExpMs <= vaultTime.toEpochMilli()) {
             resp.abort()
             return null
         }
@@ -3349,7 +3391,9 @@ class VaultDevice private constructor(
         v.ik = Base64s.encodeStd(ik)
         v.kem = Base64s.encodeStd(last.newKem.bytes())
         v.links += judged.follow.map { it.marshal() }
-        endAskedConflict(v)
+        // The vault's answer to this phone's `credential.rotate` was lost, but its new link came: no copy with an older key can
+        // sign one from the key this phone holds. A link of before the request says nothing of it.
+        if (v.conflictAsked?.let { ts.toEpochMilli() >= it.atMs - ASKED_MARGIN_MS } == true) endAskedConflict(v)
         noteKeysLocked()
         v.movedTsMs = ts.toEpochMilli()
         val old = awaiting.filterNot { it.resp.pins(ik) }
@@ -3368,17 +3412,19 @@ class VaultDevice private constructor(
         keepJudged(v, if (judged.refusal == null) judge(v, links, follow = false) else judged, t)
         val ik = Base64s.decodeStd(v.ik)
         val from = pi.body.from.ik()
-        val moved = judged.follow.lastOrNull()?.newIk() ?: ik
-        if (judged.refusal == null && Ed25519.equalPublic(moved, from)) return // not refused for its identity
+        val last = judged.follow.lastOrNull()
+        val sameIk = Ed25519.equalPublic(last?.newIk() ?: ik, from)
+        val sameKem = (last?.newKem?.bytes() ?: Base64s.decodeStd(v.kem)).contentEquals(pi.body.from.kem.bytes())
+        if (judged.refusal == null && sameIk && sameKem) return // not refused for its identity
         val left = followedLinks(v).any { Ed25519.equalPublic(it.oldIk(), from) }
-        val before = v.movedTsMs?.let { pi.inner.ts.toEpochMilli() < it } == true
+        val before = v.movedTsMs?.let { pi.inner.ts.toEpochMilli() <= it } == true
         if (judged.refusal == null && judged.follow.isEmpty() && left && before) return
         noteRekeyRefusedLocked(v, t)
     }
 
     /** A rekey was refused for the vault's keys at [t]: the first such time stays, and a clock set back moves it back. */
     private fun noteRekeyRefusedLocked(v: VaultRecord, t: Instant) {
-        v.refusedSinceMs = minOf(v.refusedSinceMs ?: Long.MAX_VALUE, t.toEpochMilli())
+        v.refusedSinceMs = minOf(v.refusedSinceMs ?: Long.MAX_VALUE, (pruneTime(t) ?: t).toEpochMilli())
         noteKeysLocked()
     }
 
@@ -3397,7 +3443,8 @@ class VaultDevice private constructor(
     }
 
     private fun unconfirmed(v: VaultRecord): Boolean {
-        val dayAgoMs = now().minus(KEYS_UNCONFIRMED_AFTER).toEpochMilli()
+        val t = now()
+        val dayAgoMs = (pruneTime(t) ?: t).minus(KEYS_UNCONFIRMED_AFTER).toEpochMilli() // a clock set ahead makes no day pass
         val ik = Base64s.decodeStd(v.ik)
         return (v.refusedSinceMs ?: return false) <= dayAgoMs && awaiting.none { it.resp.pins(ik) && it.createdMs > dayAgoMs }
     }
@@ -4187,6 +4234,10 @@ class VaultDevice private constructor(
         own.deleteMailbox()
     }
 
+    init {
+        noteKeysLocked() // what a run before stored, before anyone else sees this device
+    }
+
     companion object {
         /**
          * [requestOnceRetried]: how long the answer is still waited for after a first deposit that took most of the time,
@@ -4305,7 +4356,12 @@ class VaultDevice private constructor(
         /** How long rekeys may be refused for the vault's keys before the member is told ([VaultKeys.UNCONFIRMED]). */
         val KEYS_UNCONFIRMED_AFTER: Duration = Duration.ofHours(24)
 
-        /** The visibility timeout (60 s at vettid-relay) and 5 s: after its wait, how long a request may hide a message (§6.3). */
+        const val MS_PER_SECOND = 1_000L
+
+        /** How far this phone's estimate of the vault's time may be ahead of the vault's own stamp. */
+        const val ASKED_MARGIN_MS = 60_000L
+
+        /** The visibility timeout (60 s at vettid-relay) and 5 s: with its wait, how long a request that ended may hide a message. */
         val LEASE_ENDS: Duration = Duration.ofSeconds(65)
         private val ISSUE_BEFORE: Duration = Duration.ofDays(10)
         private val REFRESH_BEFORE: Duration = Duration.ofDays(3)

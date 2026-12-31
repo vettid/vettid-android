@@ -468,7 +468,7 @@ internal class CredentialOps(private val d: VaultDevice, private val normalizePa
         // the held blob all the same, and the vault's answer to the rotation is what the member is told.
         if (alarmOpen) refreshQuietly()
         try {
-            sealedWith(TYPE_ROTATE, takeUtk(), true, payload, false, {}).first
+            sendRotate(payload)
         } catch (e: VaultOpException) {
             val retry = when (e.code) {
                 CODE_STALE -> {
@@ -480,7 +480,23 @@ internal class CredentialOps(private val d: VaultDevice, private val normalizePa
                 else -> false
             }
             if (!retry) throw e
-            sealedWith(TYPE_ROTATE, takeUtk(), true, payload, false, {}).first
+            sendRotate(payload)
+        }
+    }
+
+    /** One `credential.rotate`: it ends the key conflict standing when it goes out ([VaultDevice.replacementSending]). */
+    private suspend fun sendRotate(payload: JsonObjectBuilder.() -> Unit): JsonObject {
+        var before: ConflictAsked? = null
+        return try {
+            sealedWith(
+                TYPE_ROTATE, takeUtk(), true, payload, false, {},
+                onSending = { before = d.replacementSending() },
+                onAnswered = { d.replacementDone() },
+                onRefused = { _, _ -> d.replacementRefused(before) },
+            ).first
+        } catch (e: VaultStateException) {
+            if (e.heldByLockGate) d.replacementRefused(before) // never sent
+            throw e
         }
     }
 

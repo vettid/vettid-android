@@ -132,6 +132,24 @@ class IdentityRotateVectorsTest {
         assertTrue(!none.conflict && none.refusal != null)
     }
 
+    /** Rule C within one message, whatever the links' order and however many are kept as seen. */
+    @Test
+    fun aConflictIsFoundInAnyOrderAndWithAFullList() {
+        val k = List(40) { Ed25519PrivateKey.generate() }
+        val chain = k.zipWithNext { x, y -> link(x, y) }
+        val other = link(k[1], Ed25519PrivateKey.generate())
+        for (links in listOf(chain.take(2) + other, listOf(chain[1], other, chain[0]), listOf(other, chain[1], chain[0]))) {
+            val j = Rotation.judge(k[0].publicKey, emptyList(), emptyList(), links)
+            assertEquals(1, j.conflicts.size)
+            assertTrue(j.follow.isEmpty())
+        }
+        val full = Rotation.judge(k[0].publicKey, emptyList(), emptyList(), chain.take(32), follow = false).seen
+        val last = listOf(chain[32], link(k[32], Ed25519PrivateKey.generate()))
+        val j = Rotation.judge(k[0].publicKey, emptyList(), full, last, follow = false)
+        assertEquals(listOf(last[1].marshal()), j.conflicts.map { it.marshal() })
+        assertLinks(full, j.seen)
+    }
+
     /** Only links that start at one of the vault's keys are kept, at most 32 and one per key, so strangers' can't fill the list. */
     @Test
     fun seenLinksAreTheVaultsOwnAndBounded() {

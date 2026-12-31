@@ -134,6 +134,10 @@ internal data class TransferInRecord(
     val codeClaim: String? = null,
 )
 
+/** The [conflict] a `credential.rotate` was asked for, and when, by the vault's clock (epoch ms). */
+@Serializable
+internal data class ConflictAsked(val conflict: String, val atMs: Long)
+
 /** What the device knows about its vault. Keys are standard base64. */
 @Serializable
 internal data class VaultRecord(
@@ -187,7 +191,7 @@ internal data class VaultRecord(
     /** After a day of that, the mailbox was read to its end and nothing settled it: the member is told, across restarts. */
     var refusedProved: Boolean = false,
     /** The conflict ([conflictsSaid]) a `credential.rotate` from this phone was asked for, until it is answered or its link followed. */
-    var conflictAsked: String? = null,
+    var conflictAsked: ConflictAsked? = null,
     /** The `ts` of the message that last moved [ik] (epoch ms): a rekey from before it is only late. */
     var movedTsMs: Long? = null,
 )

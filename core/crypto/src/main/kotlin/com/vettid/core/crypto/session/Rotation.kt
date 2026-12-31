@@ -157,8 +157,8 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
         }
 
         /**
-         * Rule C over [links]: those that give one of the vault's keys another successor than its first. Adds to [known] the
-         * links now seen, up to the first such one.
+         * Rule C over [links], in whatever order they stand and however many are kept: those that give one of the vault's keys
+         * another successor than its first. Adds to [known] the links now seen, up to the first such one.
          */
         private fun secondSuccessors(
             current: ByteArray,
@@ -167,14 +167,24 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
             links: List<Rotation>,
         ): List<Rotation> {
             val second = mutableListOf<Rotation>()
-            for (l in links) {
-                val first = (followed + known).firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
-                if (first != null) {
-                    if (!Ed25519.equalPublic(first.newIk, l.newIk)) second += l
-                } else if (second.isEmpty() && known.size < MAX_SEEN && own(current, followed + known).holds(l.oldIk)) {
-                    known += l
+            val firsts = (followed + known).toMutableList()
+            var left = links
+            do {
+                // Again while anything was added: a link may stand before the one that makes its old key the vault's.
+                val before = firsts.size
+                left = left.filterNot { l ->
+                    val first = firsts.firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
+                    if (first != null) {
+                        if (!Ed25519.equalPublic(first.newIk, l.newIk)) second += l
+                    } else if (own(current, firsts).holds(l.oldIk)) {
+                        firsts += l
+                        if (second.isEmpty()) known += l
+                    } else {
+                        return@filterNot false
+                    }
+                    true
                 }
-            }
+            } while (firsts.size > before)
             return second
         }
 
