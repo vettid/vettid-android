@@ -104,9 +104,12 @@ internal fun OwnerCheckStatus.toView(before: WaitingCounts?): OwnerCheckView {
     )
 }
 
-/** This view of a held or due vault, with what [notice] (the view of a later `vault.held`) says newer. */
-internal fun OwnerCheckView.withNotice(notice: OwnerCheckView): OwnerCheckView = copy(
-    state = if (notice.state == OwnerCheckState.HELD) OwnerCheckState.HELD else state,
+/**
+ * This view of a held or due vault, with what [notice] (the view of a later `vault.held`) says newer: the counts and the
+ * times. A `vault.held` also comes with the hold off (§3.6.3) and does not say which, so the state is by this view's own hold.
+ */
+internal fun OwnerCheckView.withNotice(notice: OwnerCheckView, now: Instant): OwnerCheckView = copy(
+    state = if (state == OwnerCheckState.DUE && holdOff(now)) OwnerCheckState.DUE else OwnerCheckState.HELD,
     waiting = notice.waiting ?: waiting,
     deadline = notice.deadline ?: deadline,
     idleLockAt = notice.idleLockAt ?: idleLockAt,

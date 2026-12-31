@@ -284,7 +284,7 @@ private fun OwnerCheckBody(state: OwnerCheckUiState, actions: OwnerCheckActions,
             val left = when (m) {
                 is OwnerCheckMessage.BadPin -> m.checksLeft
                 is OwnerCheckMessage.BadPassword -> m.checksLeft
-                else -> v?.takeIf { it.failures > 0 }?.checksLeft
+                else -> v?.checksLeftShown
             }.takeIf { state.unlockedWrong == null && !state.locked && state.watch == LockWatch.NONE }
             // Locked: the lock text only, no fields (§3.6.5: not a retry).
             val fields = !state.locked && state.watch == LockWatch.NONE

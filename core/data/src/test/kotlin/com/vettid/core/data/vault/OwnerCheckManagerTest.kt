@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1017,8 +1018,10 @@ class OwnerCheckManagerTest {
         val end = System.nanoTime() + AWAIT_NS
         while (synchronized(ops.checks) { ops.checks.isEmpty() } && System.nanoTime() < end) Thread.sleep(SETTLE_MS)
         CheckSink.counter!!.answered()
+        ops.statusDown = true
         gate.complete(Unit)
         assertEquals(OwnerCheckOutcome.Passed, check.await())
+        assertEquals("the screen gives it back neither", 9, m.ownerCheck.value!!.checksLeftShown)
         ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
         assertEquals("10, less that try and this one", 8, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
     }
@@ -2899,5 +2902,239 @@ class OwnerCheckManagerTest {
         assertEquals(OwnerCheckOutcome.Passed, next.check("975310", "pw"))
         next.onEvent(event("vault.locking", """{"reason":"idle"}"""))
         assertEquals("the approved time-not-known text", IdleLocked(null), next.idleLocked.value)
+    }
+
+    // --- what the screen shows when answers cross (#38786) ---
+
+    private val due11 = OwnerCheckStatus("due", "2026-10-06T11:00:00Z", 86_400, hold = false)
+    private val heldNotice = """{"deadline":"2026-10-06T11:00:00Z","waiting":{"messages":3}}"""
+
+    /** A read of [asked], still out while [between] runs; then it answers and everything settles. */
+    private suspend fun TestScope.crossing(ops: Ops, m: OwnerCheckManager, asked: OwnerCheckStatus, between: () -> Unit) {
+        ops.status = asked
+        ops.answerAsAsked = true
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val before = ops.reads
+        val read = this.async(Dispatchers.Default) { runCatching { m.refreshOwnerCheck() } }
+        awaitReads(ops, before + 1)
+        between()
+        gate.complete(Unit)
+        read.await()
+        advanceUntilIdle()
+    }
+
+    /** Runs what is ready, without moving the test's clock, until [done] (bounded). */
+    private fun TestScope.pump(done: () -> Boolean) {
+        val end = System.nanoTime() + AWAIT_NS
+        while (!done() && System.nanoTime() < end) {
+            runCurrent()
+            Thread.sleep(SETTLE_MS)
+        }
+        assertTrue("it did not come", done())
+    }
+
+    /** §3.6.3: `vault.held` comes with the hold off too; the vault's own `due` stays due, with the notice's counts. */
+    @Test
+    fun aHeldNoticeThatCrossesADueAnswerDoesNotShowTheVaultHeld() = runTest {
+        val ops = Ops()
+        val m = manager(ops)
+        crossing(ops, m, due11) { m.onEvent(event("vault.held", heldNotice)) }
+        val v = m.ownerCheck.value!!
+        assertEquals(OwnerCheckState.DUE, v.state)
+        assertEquals("the notice's counts are newer", 3, v.waiting!!.messages)
+        assertEquals("kept so", OwnerCheckState.DUE, manager(Ops()).ownerCheck.value!!.state)
+    }
+
+    /** The same with the hold back on by its end date: the answer's `due` is from before it, and the vault is held. */
+    @Test
+    fun aDueAnswerWhoseHoldOffHasEndedIsHeldAfterTheNotice() = runTest {
+        val ops = Ops()
+        val m = manager(ops)
+        crossing(ops, m, due11.copy(holdOffUntil = now.minusSeconds(1).toString())) { m.onEvent(event("vault.held", heldNotice)) }
+        assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
+    }
+
+    /** The count a screen shows without an answer's own: never higher than the member was told last. */
+    @Test
+    fun anUnansweredCheckLowersTheCountShownButNotTheOneKept() = runTest {
+        val ops = Ops().apply { status = held11.copy(failures = 2) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        assertEquals(8, m.ownerCheck.value!!.checksLeftShown)
+        ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
+        assertEquals(7, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
+        assertEquals(7, m.ownerCheck.value!!.checksLeftShown)
+        assertEquals("the vault's own count stays", 8, m.ownerCheck.value!!.checksLeft)
+        m.refreshOwnerCheck()
+        assertEquals("the vault said", 8, m.ownerCheck.value!!.checksLeftShown)
+        assertNull("none failed: nothing to say", due11.toView(null).checksLeftShown)
+        assertNull("none left is never said from an estimate", held11.toView(null).copy(failures = 9, spentSince = 1).checksLeftShown)
+    }
+
+    /** A check that failed while another was out is not given back when that one's pass is answered last. */
+    @Test
+    fun aFailedCheckIsNotGivenBackByAPassAnsweredAfterIt() = runTest {
+        val ops = Ops().apply { status = held11 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.firstCheckGate = gate
+        val first = this.async(Dispatchers.Default) { m.check("975310", "pw", null) }
+        val end = System.nanoTime() + AWAIT_NS
+        while (synchronized(ops.checks) { ops.checks.isEmpty() } && System.nanoTime() < end) Thread.sleep(SETTLE_MS)
+        ops.checkError = "bad_password"
+        ops.status = held11.copy(failures = 1)
+        // On real threads: the follow-up's five seconds are not skipped while its read runs.
+        assertEquals(OwnerCheckOutcome.BadPassword(9), withContext(Dispatchers.Default) { m.check("975310", "no", null) })
+        ops.checkError = null
+        ops.statusDown = true
+        val reads = ops.reads
+        gate.complete(Unit)
+        assertEquals(OwnerCheckOutcome.Passed, first.await())
+        assertEquals("one try, once", 9, m.ownerCheck.value!!.checksLeftShown)
+        settle { ops.reads > reads }
+        assertTrue("the vault is asked for the count", ops.reads > reads)
+    }
+
+    /** The read after a failure is late, and one asked for after it was shown meanwhile: its count is the answer. */
+    @Test
+    fun aFailureWhoseCountCameWithALaterReadIsSpentOnce() = runTest {
+        val ops = Ops().apply { status = held11.copy(failures = 2) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        ops.status = held11.copy(failures = 3)
+        ops.checkError = "bad_password"
+        ops.answerAsAsked = true
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val reads = ops.reads
+        val check = this.async { m.check("975310", "no", null) }
+        pump { ops.reads > reads }
+        ops.statusGate = null
+        val later = this.async { m.refreshOwnerCheck() }
+        pump { m.ownerCheck.value!!.failures == 3 }
+        later.await()
+        advanceUntilIdle() // the follow-up's five seconds
+        assertEquals(OwnerCheckOutcome.BadPassword(7), check.await())
+        assertEquals(7, m.ownerCheck.value!!.checksLeftShown)
+        gate.complete(Unit)
+    }
+
+    /** The count of a run of failures that an unlock ended does not lock the vault on screen again. */
+    @Test
+    fun aCountOfNoneLeftFromBeforeAnUnlockMarksNoLock() = runTest {
+        val ops = Ops().apply { status = held11.copy(failures = 9) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        ops.status = held11.copy(failures = 10)
+        ops.checkError = "bad_password"
+        val shown = this.launch(Dispatchers.Unconfined) { m.ownerCheck.collect { if (it?.failures == 10) m.onOpened() } }
+        withContext(Dispatchers.Default) { m.check("975310", "no", null) }
+        assertFalse(m.lockedByOwnerCheck.value)
+        shown.cancel()
+        advanceUntilIdle()
+    }
+
+    /** A check passes while a longer idle lock is being set: the value it put in force stays in force. */
+    @Test
+    fun aCheckPassedWhileTheIdleLockIsSetPutsTheWaitingValueInForce() = runTest {
+        val ops = Ops().apply {
+            status = open13
+            settings = mapOf(OwnerCheckManager.KEY_IDLE to JsonPrimitive(3_600L))
+        }
+        val m = manager(ops)
+        m.refreshIdleLockSetting()
+        m.setIdleLockAfter(604_800L)
+        assertEquals(IdleLockSetting(604_800L, 3_600L), m.idleLockSetting.value)
+        ops.onSet = { m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T14:00:00Z"}""")) }
+        m.setIdleLockAfter(1_209_600L)
+        assertEquals(IdleLockSetting(1_209_600L, 604_800L), m.idleLockSetting.value)
+        advanceUntilIdle()
+    }
+
+    /** The hold is turned on, and the phone forgets the vault before the answer: the next vault's view is not touched. */
+    @Test
+    fun aHoldTurnedOnBeforeASignOutChangesNothingAfterIt() = runTest {
+        val ops = Ops().apply { status = open13.copy(hold = false) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        ops.onSet = {
+            m.clear()
+            m.onEvent(event("vault.held", heldNotice))
+            m.onEvent(event("sync.event", """{"kind":"owner_check"}""", ts = now.plusSeconds(1)))
+            ops.statusDown = true
+        }
+        val next = arrayListOf<OwnerCheckView?>()
+        val seen = this.launch(Dispatchers.Unconfined) { m.ownerCheck.collect { next += it } }
+        m.turnHoldOn()
+        val afterClear = next.drop(next.lastIndexOf(null) + 1)
+        assertEquals("the notice and the pass only", 2, afterClear.size)
+        seen.cancel()
+        advanceUntilIdle()
+    }
+
+    /** A held answer that crosses a spent try: held is shown at once, with that try off, whatever the next read does. */
+    @Test
+    fun aHeldAnswerThatCrossesASpentTryShowsTheHoldAndNotItsCount() = runTest {
+        val ops = Ops().apply { status = open13 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        crossing(ops, m, held11.copy(failures = 1)) {
+            CheckSink.counter!!.unanswered()
+            ops.statusDown = true
+        }
+        val v = m.ownerCheck.value!!
+        assertEquals(OwnerCheckState.HELD, v.state)
+        assertEquals("9, less the try spent", 8, v.checksLeftShown)
+    }
+
+    /** The same after a check passed on another device: the held answer is of the state that pass ended. */
+    @Test
+    fun aHeldAnswerThatCrossesAPassAndASpentTryShowsNoHold() = runTest {
+        val ops = Ops().apply { status = open13 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        crossing(ops, m, held11) {
+            CheckSink.counter!!.unanswered()
+            m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T14:00:00Z"}"""))
+            ops.statusDown = true
+        }
+        assertEquals(OwnerCheckState.OK, m.ownerCheck.value!!.state)
+    }
+
+    /** Messages come in no order: another device's pass from before the newest `vault.held` does not end that hold. */
+    @Test
+    fun aLatePassFromAnotherDeviceDoesNotEndANewerHold() = runTest {
+        val ops = Ops().apply { status = held11 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        m.onEvent(event("vault.held", heldNotice))
+        ops.statusDown = true
+        val pass = """{"kind":"owner_check","deadline":"2026-10-06T11:00:00Z"}"""
+        m.onEvent(event("sync.event", pass, ts = now.minusSeconds(60)))
+        assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
+        assertEquals(3, m.ownerCheck.value!!.waiting!!.messages)
+        m.onEvent(event("sync.event", pass, ts = now.plusSeconds(60)))
+        assertEquals("a later one does", OwnerCheckState.OK, m.ownerCheck.value!!.state)
+        advanceUntilIdle()
+    }
+
+    /** The phone forgets the vault during an unlock's read: its PIN and password go to no vault known after it. */
+    @Test
+    fun anUnlocksCheckIsNotSentOnceTheVaultIsForgotten() = runTest {
+        val ops = Ops().apply { status = held11 }
+        val m = manager(ops)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val unlock = this.async(Dispatchers.Default) { m.afterUnlock("975310", "pw", m.foregroundGeneration) }
+        awaitReads(ops, 1)
+        m.clear()
+        m.onEvent(event("vault.held", heldNotice)) // the next vault's, held
+        gate.complete(Unit)
+        unlock.await()
+        advanceUntilIdle()
+        assertTrue(ops.checks.isEmpty())
+        assertNull(m.unlockCheckOutcome.value)
     }
 }

@@ -8,7 +8,8 @@ package com.vettid.core.data.vault
  * An answer is dropped when it was asked for before
  * - a check that passed since, here or on another device, whatever it says: it tells the state the pass ended;
  * - the vault said it is held or due, if it says the check is not due;
- * - a try spent since (or an unlock, which starts a new count): its count may not know of it;
+ * - a try spent since (or an unlock, which starts a new count): its count may not know of it (that the vault is held or due
+ *   is still true: [Verdict.STATE_ONLY]);
  * - an answer already shown that was asked for later;
  * - the phone forgot the vault.
  */
@@ -34,6 +35,9 @@ internal class StatusOrder {
 
         /** Drop it and ask again: nothing says the state since. */
         ASK_AGAIN,
+
+        /** It says the vault is held or due, and only its count may be old: show that, and ask again. */
+        STATE_ONLY,
 
         /** Drop it: it is of a vault this phone has forgotten. */
         FORGOTTEN,
@@ -70,9 +74,19 @@ internal class StatusOrder {
             forgotten(sent) -> Verdict.FORGOTTEN
             !outdated && !older -> Verdict.TAKE.also { shown = sent.copy(gates = gates) }
             older && shown == shown.copy(passes = passes, gates = gates, spends = spends) -> Verdict.SUPERSEDED
+            gated && !older && passes == sent.passes -> Verdict.STATE_ONLY
             else -> Verdict.ASK_AGAIN
         }
     }
+
+    /** The answer shown was asked for after [sent]. */
+    fun shownAfter(sent: Sent): Boolean = shown.number > sent.number
+
+    /** Nothing was spent and no check passed since the answer shown was asked for: its count is the vault's own. */
+    fun countKnown(): Boolean = shown.passes == passes && shown.spends == spends
+
+    /** A check passed after [sent]. */
+    fun passedSince(sent: Sent): Boolean = passes != sent.passes
 
     /** The phone forgot the vault after [sent]. */
     fun forgotten(sent: Sent): Boolean = clears != sent.clears
