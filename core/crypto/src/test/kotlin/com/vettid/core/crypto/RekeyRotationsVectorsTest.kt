@@ -4,6 +4,7 @@ import com.vettid.core.crypto.envelope.Envelope
 import com.vettid.core.crypto.envelope.Inner
 import com.vettid.core.crypto.envelope.Timestamps
 import com.vettid.core.crypto.json.JsonObject
+import com.vettid.core.crypto.json.StrictJson
 import com.vettid.core.crypto.json.asObject
 import com.vettid.core.crypto.session.Epoch
 import com.vettid.core.crypto.session.PendingInit
@@ -20,8 +21,8 @@ import java.time.Instant
 
 /**
  * vettid-vault's `rekey_rotations.json` (§6.5, §3.4.1 S8 and "A device or agent and its vault's links"): the vault's rekey of
- * `handshake.json`'s session after its identity key changed, answered as this app does ([Rotation.judge], then
- * [PendingInit.respond]), byte for byte. The refused cases send nothing.
+ * `handshake.json`'s session after its identity key changed, answered with this app's own steps ([Rotation.judge],
+ * then [PendingInit.respond]), byte for byte. The refused cases send nothing.
  */
 class RekeyRotationsVectorsTest {
     private val keys = VectorDoc.load("keys.json")
@@ -90,6 +91,8 @@ class RekeyRotationsVectorsTest {
                 // `followed` and the final key are the vault's; in resp_one_link they are this side's own.
                 assertEquals(name, c.links("followed").map { it.marshal() }, follow.map { it.marshal() })
                 assertTrue(name, responder.pins(d.b64("final_ik_b64")))
+                val from = VectorDoc(StrictJson.parseObject(c.string("hs_init_body").toByteArray())).sub("from")
+                assertEquals("$name: the KEM key it says is the last link's", d.str("final_kem_b64"), from.str("kem"))
             }
             val fin = d.b64("hs_fin_envelope_b64")
             val done = responder.handleFin(fin, vaultRelay, now(c)).epoch
@@ -99,6 +102,7 @@ class RekeyRotationsVectorsTest {
             // The keys as the vault holds them: what it sends under k_i2r opens here, and what this side sends under k_r2i there.
             assertBytes("$name kid_i2r", want.hex("kid_i2r_hex"), done.recvKid.bytes())
             val sent = done.seal(Inner(id = "01JB2Z6V9K3M4N5P6Q7R8S9T13", type = "test.ping", ts = now(c)))
+            assertBytes("$name kid_r2i", want.hex("kid_r2i_hex"), Envelope.parse(sent).recipientKid!!.bytes())
             Envelope.openSession(Envelope.parse(sent), want.hex("k_r2i_hex"))
         }
     }
@@ -106,19 +110,20 @@ class RekeyRotationsVectorsTest {
     @Test
     fun theRefusedCasesGetNoAnswer() {
         val refused = cases.filterNot { it.bool("valid") }
-        val want = mapOf(
-            "init_broken_chain" to "rotation chain",
-            "init_back_to_left_key" to "ik_rollback",
-            "init_from_ik_not_last" to "identity",
-            "init_from_kem_not_last" to "identity",
-            "init_old_ik_without_links" to "identity",
+        assertEquals(
+            listOf(
+                "init_broken_chain", "init_back_to_left_key", "init_from_ik_not_last",
+                "init_from_kem_not_last", "init_old_ik_without_links",
+            ),
+            refused.map { it.string("name") },
         )
-        assertEquals(want.keys.toList(), refused.map { it.string("name") })
+        // The file's `refusal`, as this library's exceptions say it.
+        val said = mapOf("ErrRotation" to "rotation chain", "ErrIdentity" to "identity", "ik_rollback" to "ik_rollback")
         for (c in refused) {
             val name = c.string("name")
             val e = runCatching { answer(c, now(c)) }.exceptionOrNull()
             assertTrue("$name is refused: $e", e is CryptoException)
-            assertTrue("$name for the reason the file gives: $e", e!!.message.orEmpty().contains(want.getValue(name)))
+            assertTrue("$name for the reason the file gives: $e", e!!.message.orEmpty().contains(said.getValue(c.string("refusal"))))
         }
     }
 }

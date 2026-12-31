@@ -8300,9 +8300,10 @@ class VaultDeviceTest {
     @Test
     fun theSharedRekeyCasesAreAnsweredOrRefusedAsTheFileSays() = runBlocking<Unit> {
         withTimeout(60_000) {
-            val dir = java.io.File("../crypto/src/test/resources/vectors")
-            val file = StrictJson.parseObject(java.io.File(dir, "rekey_rotations.json").readBytes())
-            val vault = StrictJson.parseObject(java.io.File(dir, "keys.json").readBytes()).obj("vault")
+            fun vectors(name: String) =
+                StrictJson.parseObject(checkNotNull(javaClass.getResourceAsStream("/vectors/$name")).use { it.readBytes() })
+            val file = vectors("rekey_rotations.json")
+            val vault = vectors("keys.json").obj("vault")
             fun seeded(hex: String) = com.vettid.core.crypto.Bytes.unhex(hex)
             val k0 = VaultKeys(
                 Ed25519PrivateKey.fromSeed(seeded(vault.string("ik_seed_hex"))), KemPrivateKey.fromSeed(seeded(vault.string("kem_seed_hex"))),
