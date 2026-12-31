@@ -101,7 +101,8 @@ class IdentityRotateVectorsTest {
     /** §3.4.1 rule C: the first successor stays, followed or only seen; the second is refused and nothing of it is kept. */
     @Test
     fun aSecondSuccessorIsAConflict() {
-        val (a, b, c, d) = List(4) { Ed25519PrivateKey.generate() }
+        val (a, b, c) = List(3) { Ed25519PrivateKey.generate() }
+        val d = Ed25519PrivateKey.generate()
         val ab = link(a, b)
         val bc = link(b, c)
         // Of a key followed away from.

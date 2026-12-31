@@ -170,6 +170,17 @@ internal data class VaultRecord(
      * was kept: then a chain that begins before [ik] is refused.
      */
     var links: List<String> = emptyList(),
+    /**
+     * The vault's identity links kept as seen, not followed (§3.4.1 rule C; [com.vettid.core.crypto.session.Rotation.judge]):
+     * a later link that gives one of their old keys another successor is a conflict. At most 32.
+     */
+    var seenLinks: List<String> = emptyList(),
+    /** When a second successor of one of the vault's keys was refused (rule C, epoch ms): the lasting warning. Null: none. */
+    var conflictMs: Long? = null,
+    /** Since when rekeys are refused for the vault's identity or its links, with none established since (epoch ms). */
+    var refusedSinceMs: Long? = null,
+    /** The `ts` of the message that last moved [ik] (epoch ms): a rekey from before it is only late. */
+    var movedTsMs: Long? = null,
 )
 
 /**

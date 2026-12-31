@@ -64,6 +64,8 @@ class MailboxCollector(
      * wait for the network and the connect; every attempt, retries included): the send time its lease starts from.
      */
     private val onSent: () -> Unit = {},
+    /** Called when a long-poll round brought nothing: the mailbox held no message this device could be given then. */
+    private val onEmpty: suspend () -> Unit = {},
 ) {
     enum class Mode { LONG_POLL, WEBSOCKET }
 
@@ -142,7 +144,7 @@ class MailboxCollector(
     ): Int {
         // Every attempt that is lost (the transport retries hide it from the round) is a cut too.
         val msgs = client.collect(wait, onLostAttempt = onAttemptLost, onRetrySent = onRetrySent, onSent = onSent)
-        if (msgs.isNotEmpty()) onBatch()
+        if (msgs.isNotEmpty()) onBatch() else onEmpty()
         for (m in msgs) {
             if (handled(m, handle)) client.ack(m.msgId)
         }

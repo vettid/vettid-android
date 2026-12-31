@@ -119,6 +119,10 @@
     <!-- NEW (VAULT-MESSAGING 0.84.0 §3.4; owner decision a, 2026-11-05), approved by the owner 2026-11-06 (GC thread 01M6RZBVG54W7FXPVHKHF2GVGE, with vettid-ios #221): the lasting notice while vault.status has relay "refused". The action opens the existing key replacement (credential.rotate). -->
     <string name="relay_refused_title">Your vault couldn\'t move to its new address</string>
     <string name="relay_refused_body">Your vault may not receive messages until its keys are replaced.</string>
+    <string name="vault_keys_conflict_title">Another copy of your vault may be in use</string>
+    <string name="vault_keys_conflict_body">This phone was given two different new keys for your vault. Replace your vault\'s keys.</string>
+    <string name="vault_keys_unconfirmed_title">This phone can\'t confirm your vault\'s new keys</string>
+    <string name="vault_keys_unconfirmed_body">It may stop working. If it does, start a recovery on the account site.</string>
     <string name="relay_refused_action">Replace your vault\'s keys</string>
     <!-- NEW (#19721 step 4), approved by the owner 2026-11-28 (GC #19767, choice a; the same texts in the iPhone app): a vault the service still counts as running that does not answer. The action opens the unlock screen; the app never unlocks by itself. -->
     <string name="vault_silent_title">Your vault isn\'t answering</string>

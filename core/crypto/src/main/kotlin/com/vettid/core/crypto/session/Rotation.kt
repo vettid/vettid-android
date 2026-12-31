@@ -134,30 +134,44 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
          * [Judged.seen] is the whole list to store instead of [seen], also when the message is refused. With [follow] false
          * the links are only judged by rule C (a message refused for another reason), and none is to be followed.
          */
-        fun judge(current: ByteArray, followed: List<Rotation>, seen: List<Rotation>, links: List<Rotation>, follow: Boolean = true): Judged {
-            val kept = prune(current, followed, seen.filter { it.verifies() })
-            if (links.isEmpty()) return Judged(emptyList(), kept, null, conflict = false)
-            if (links.size > MAX_LINKS) return Judged(emptyList(), kept, CryptoException.Format("rotations"), conflict = false)
-            val known = kept.toMutableList()
-            var conflict = false
-            for (l in links.filter { it.verifies() }) {
-                if (!own(current, followed + known).holds(l.oldIk)) continue
-                val first = (followed + known).firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
-                if (first == null) {
-                    if (known.size < MAX_SEEN) known += l
-                } else if (!Ed25519.equalPublic(first.newIk, l.newIk)) {
-                    conflict = true
-                    break
+        fun judge(
+            current: ByteArray,
+            followed: List<Rotation>,
+            seen: List<Rotation>,
+            links: List<Rotation>,
+            follow: Boolean = true,
+        ): Judged {
+            val known = prune(current, followed, seen.filter { it.verifies() }).toMutableList()
+            if (links.size > MAX_LINKS) return Judged(emptyList(), known, CryptoException.Format("rotations"), conflict = false)
+            val conflict = !oneSuccessorEach(current, followed, known, links.filter { it.verifies() })
+            var refusal: CryptoException? = if (conflict) CryptoException.Signature("rotation conflict") else null
+            var new = emptyList<Rotation>()
+            if (follow && !conflict) {
+                try {
+                    new = toFollow(current, followed, links)
+                } catch (e: CryptoException) {
+                    refusal = e
                 }
             }
-            val refusal = if (conflict) CryptoException.Signature("rotation conflict") else null
-            if (refusal != null || !follow) return Judged(emptyList(), prune(current, followed, known), refusal, conflict)
-            return try {
-                val new = toFollow(current, followed, links)
-                Judged(new, prune(new.lastOrNull()?.newIk ?: current, followed + new, known), null, conflict = false)
-            } catch (e: CryptoException) {
-                Judged(emptyList(), prune(current, followed, known), e, conflict = false)
+            return Judged(new, prune(new.lastOrNull()?.newIk ?: current, followed + new, known), refusal, conflict)
+        }
+
+        /** Rule C over [links]: false at the first conflict. Adds to [known] the links now seen. */
+        private fun oneSuccessorEach(
+            current: ByteArray,
+            followed: List<Rotation>,
+            known: MutableList<Rotation>,
+            links: List<Rotation>,
+        ): Boolean {
+            for (l in links) {
+                val first = (followed + known).firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
+                if (first != null) {
+                    if (!Ed25519.equalPublic(first.newIk, l.newIk)) return false
+                } else if (known.size < MAX_SEEN && own(current, followed + known).holds(l.oldIk)) {
+                    known += l
+                }
             }
+            return true
         }
 
         /** The vault's keys: [current], and both ends of every one of its [links]. */

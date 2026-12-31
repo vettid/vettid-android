@@ -8320,7 +8320,6 @@ class VaultDeviceTest {
             refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(other, k2))), old)
             refuses("another end", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1))), old)
             refuses("another kem", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), kem = other.kem), old)
-            refuses("back again", d, v, v.rekeyAs(d, k0, listOf(link(k0, k1), link(k1, k0))), old)
             val l = link(k0, k1)
             val forged = Rotation.parse(StrictJson.parseObject(l.marshal().replace(Base64s.encodeStd(k1.kem.publicKey.bytes()), Base64s.encodeStd(other.kem.publicKey.bytes())).toByteArray()))
             refuses("a changed link", d, v, v.rekeyAs(d, k1, listOf(forged), kem = other.kem), old)
@@ -8333,13 +8332,18 @@ class VaultDeviceTest {
             refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
             // Also not by a new link, after a restart: the record of the keys left is stored.
             val again = VaultDevice.load(config(store), secrets)!!
-            refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, link(k1, k0))), k1.ik.publicKey)
-            again.handle(v.rotateNotice(listOf(link(k1, k0))))
-            assertArrayEquals("nor by a notice", k1.ik.publicKey, again.vaultIdentityKey())
-            again.handle(v.rotateNotice(listOf(l, link(k1, k2))))
+            val next = link(k1, k2)
+            again.handle(v.rotateNotice(listOf(l, next)))
             assertArrayEquals(k2.ik.publicKey, again.vaultIdentityKey())
+            refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, next, link(k2, k0))), k2.ik.publicKey)
+            again.handle(v.rotateNotice(listOf(link(k2, k0))))
+            assertArrayEquals("nor by a notice", k2.ik.publicKey, again.vaultIdentityKey())
             refuses("links that end at a key left", again, v, v.rekeyAs(again, k2, listOf(l), kem = k1.kem), k2.ik.publicKey)
             assertEquals("the KEM key moves too", Base64s.encodeStd(k2.kem.publicKey.bytes()), savedState(store).vault!!.kem)
+            // There and back in one message. (Its links stay seen, so this device is its own.)
+            val (d2, v2) = pairedDevice(this)
+            val first = VaultKeys(v2.ik, v2.kem)
+            refuses("back again", d2, v2, v2.rekeyAs(d2, first, listOf(link(first, k1), link(k1, first))), v2.ik.publicKey)
         }
     }
 
@@ -8457,6 +8461,120 @@ class VaultDeviceTest {
             r.d.handle(r.v.msg(res.fin))
             assertArrayEquals(res.epoch.id, r.d.currentEpochId)
             assertArrayEquals(k1.ik.publicKey, r.d.vaultIdentityKey())
+        }
+    }
+
+    /**
+     * §3.4.1 rule C: two new keys for one of the vault's keys. The first stays, the second is refused, whatever message brings
+     * it, and the member is told across a restart until they replaced the keys.
+     */
+    @Test
+    fun aSecondSuccessorIsRefusedAndTheMemberTold() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            for (byRekey in listOf(false, true)) {
+                val store = InMemoryDeviceStateStore()
+                val secrets = DeviceSecrets.generate()
+                val (d, v) = pairedDevice(this, store, secrets)
+                val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+                d.handle(v.rotateNotice(listOf(link(k0, k1))))
+                d.handle(v.rotateNotice(listOf(link(k0, k1)))) // a late copy is no conflict
+                assertEquals(VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+                if (byRekey) {
+                    refuses("second", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
+                } else {
+                    d.handle(v.rotateNotice(listOf(link(k0, k2))))
+                }
+                assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+                assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+                d.stop()
+                val again = VaultDevice.load(config(store), secrets)!!
+                assertEquals("after a restart", VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
+                // The vault with the first key still renews the session; that alone ends no warning.
+                renews(again, v, v.rekeyAs(again, k1, listOf(link(k0, k1))))
+                assertEquals(VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
+                again.keysReplaced()
+                assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+                assertNull(savedState(store).vault!!.conflictMs)
+            }
+        }
+    }
+
+    /** A link of a refused rekey is kept as seen: another successor of its old key is then a conflict, the first is still followed. */
+    @Test
+    fun aLinkOfARefusedRekeyIsRemembered() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val first = link(k0, k1)
+            refuses("another KEM key", d, v, v.rekeyAs(d, k1, listOf(first), kem = KemPrivateKey.generate()), v.ik.publicKey)
+            assertEquals(listOf(first.marshal()), savedState(store).vault!!.seenLinks)
+            assertEquals(VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), v.ik.publicKey)
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            assertEquals(listOf(first.marshal()), savedState(store).vault!!.seenLinks)
+            renews(d, v, v.rekeyAs(d, k1, listOf(first)))
+            assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+            assertTrue("followed, so no longer only seen", savedState(store).vault!!.seenLinks.isEmpty())
+        }
+    }
+
+    /** Rekeys refused for a day for the vault's keys: said once the mailbox was read to its end, and over with a renewed session. */
+    @Test
+    fun keysThatCantBeConfirmedForADayAreSaid() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            serveMailbox = true
+            suspend fun told() = d.pollOnce().let { assertEquals("an empty mailbox", 0, it) }.let { d.vaultKeys.value }
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            assertEquals("not yet", VaultDevice.VaultKeys.FINE, told())
+            ahead(java.time.Duration.ofHours(23))
+            refuses("still", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey) // the first refusal counts
+            ahead(java.time.Duration.ofHours(1))
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, told())
+            renews(d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))))
+            assertEquals("renewed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
+    /** Before the mailbox was read to its end in this process, nothing is said: the rekey that settles it may wait there. */
+    @Test
+    fun nothingIsSaidBeforeTheMailboxWasRead() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k1, k2) = listOf(VaultKeys(), VaultKeys())
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            d.stop()
+            ahead(java.time.Duration.ofDays(2))
+            val again = VaultDevice.load(config(store), secrets)!!
+            refuses("again", again, v, v.rekeyAs(again, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            serveMailbox = true
+            assertEquals(0, again.pollOnce())
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, again.vaultKeys.value)
+        }
+    }
+
+    /** A late rekey under the key the vault left starts no such day; one made after the vault moved does. */
+    @Test
+    fun aLateRekeyUnderTheOldKeyIsNotCounted() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val late = v.rekeyAs(d, k0, emptyList())
+            ahead(java.time.Duration.ofSeconds(5))
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            refuses("late", d, v, late, k1.ik.publicKey)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+            ahead(java.time.Duration.ofSeconds(5))
+            refuses("made after", d, v, v.rekeyAs(d, k0, emptyList()), k1.ik.publicKey)
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
         }
     }
 

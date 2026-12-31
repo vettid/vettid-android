@@ -1,5 +1,6 @@
 package com.vettid.core.data.vault
 
+import com.vettid.core.vault.VaultDevice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -311,6 +312,12 @@ interface OwnerCheckRepository {
     val relayRefused: StateFlow<Boolean> get() = NOT_SET
 
     /**
+     * (VAULT-MESSAGING §3.4.1 rule C) What this phone can say of its vault's keys ([VaultDevice.vaultKeys]): two different new
+     * keys were seen, or they can't be confirmed. Lasting; [VaultDevice.VaultKeys.FINE] without a session.
+     */
+    val vaultKeys: StateFlow<VaultDevice.VaultKeys> get() = KEYS_FINE
+
+    /**
      * (Release R, ANDROID-PLAN "Other screens") An unlock that cancelled a recovery sent its owner check and that check
      * did not pass: the owner-check screen is to be shown at once, so that the member's presence is recorded.
      */
@@ -323,6 +330,7 @@ interface OwnerCheckRepository {
 }
 
 private val NOT_SET: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
+private val KEYS_FINE: StateFlow<VaultDevice.VaultKeys> = kotlinx.coroutines.flow.MutableStateFlow(VaultDevice.VaultKeys.FINE)
 private val ALWAYS_IN_FRONT: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(true)
 private val NO_IDLE_LOCK: StateFlow<IdleLocked?> = kotlinx.coroutines.flow.MutableStateFlow(null)
 private val NO_IDLE_SETTING: StateFlow<IdleLockSetting?> = kotlinx.coroutines.flow.MutableStateFlow(null)

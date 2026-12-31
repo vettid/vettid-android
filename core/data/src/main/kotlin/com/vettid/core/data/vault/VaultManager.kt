@@ -1806,6 +1806,7 @@ class VaultManager(
                     if (phaseFlow.value == AppPhase.Unlocked && local.unresolvedChange != null) changes.kick()
                 }
             }).watch(s.device.collectionEnded)
+            launch { ownerCheck.followKeys(s.device.vaultKeys) }
             launch { s.device.vaultRefusals.collectSurviving("refusals") { n -> refusals.onRefusals(n, phaseFlow.value) } }
             // (Show held as held) The outbox once a mailbox's quota backoff ends; this observer's own scope, so it ends with the
             // session. The device's gate decides by type (a pending `call.end` goes while a lock is pending, nothing else does),
@@ -3872,6 +3873,8 @@ class VaultManager(
         val s = session()
         // vettid.org #358: while a clone alarm is open, the held blob is checked (and refreshed) before the rotation.
         s.openApi.credentialRotate(password, alarmOpen = alarmFlow.value != null)
+        // The rotation holds, whatever the phone's own store says: a failed save leaves the notice, never a failed rotation.
+        runCatching { s.device.keysReplaced() }.onFailure { if (it is CancellationException) throw it }
         windowFlow.value = null
         refreshAlarm(s)
         // (VAULT-MESSAGING 0.84.0) The new keys end a refused relay key: read `vault.status` again so that the notice goes.

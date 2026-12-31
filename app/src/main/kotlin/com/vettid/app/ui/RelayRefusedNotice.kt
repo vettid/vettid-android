@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import com.vettid.app.R
 import com.vettid.core.ui.components.UrgentBanner
+import com.vettid.core.vault.VaultDevice
 import com.vettid.feature.credential.CredentialAlarmRoute
 import com.vettid.feature.credential.CredentialNewRoute
 import com.vettid.feature.credential.CredentialPasswordRoute
@@ -29,6 +30,32 @@ fun RelayRefusedNotice(first: Boolean, onReplaceKeys: () -> Unit) {
         actionLabel = stringResource(R.string.relay_refused_action),
         onClick = onReplaceKeys,
         modifier = Modifier.testTag("relay_refused_notice"),
+        statusBarPadding = first,
+        liveRegion = LiveRegionMode.Polite,
+    )
+}
+
+/**
+ * The one lasting notice about the vault's keys, the gravest first: two different new keys (VAULT-MESSAGING §3.4.1 rule C),
+ * keys this phone can't confirm for a day, then the relay's refusal ([RelayRefusedNotice]). One at a time, because all but
+ * the second end by the same action. Shown and hidden as that one ([relayNoticeShown]); keys that can't be confirmed have
+ * no action here, as replacing them needs the session that fails.
+ */
+@Composable
+fun VaultKeysNotice(keys: VaultDevice.VaultKeys, relayRefused: Boolean, first: Boolean, onReplaceKeys: () -> Unit) {
+    val (title, body) = when (keys) {
+        VaultDevice.VaultKeys.CONFLICT -> R.string.vault_keys_conflict_title to R.string.vault_keys_conflict_body
+        VaultDevice.VaultKeys.UNCONFIRMED -> R.string.vault_keys_unconfirmed_title to R.string.vault_keys_unconfirmed_body
+        VaultDevice.VaultKeys.FINE -> {
+            if (relayRefused) RelayRefusedNotice(first, onReplaceKeys)
+            return
+        }
+    }
+    UrgentBanner(
+        text = stringResource(title) + "\n" + stringResource(body),
+        actionLabel = if (keys == VaultDevice.VaultKeys.CONFLICT) stringResource(R.string.relay_refused_action) else null,
+        onClick = onReplaceKeys,
+        modifier = Modifier.testTag("vault_keys_notice"),
         statusBarPadding = first,
         liveRegion = LiveRegionMode.Polite,
     )

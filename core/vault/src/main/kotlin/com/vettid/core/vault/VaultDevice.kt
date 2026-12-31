@@ -450,6 +450,46 @@ class VaultDevice private constructor(
     private val pairedState = MutableStateFlow(st.deviceId != null)
     private val sasState = MutableStateFlow<String?>(null)
     private val refusalCount = MutableStateFlow(0)
+    private val keysFlow = MutableStateFlow(if (st.vault?.conflictMs != null) VaultKeys.CONFLICT else VaultKeys.FINE)
+
+    /** A collect of this process found the mailbox empty ([mailboxRead]). Under [lock]. */
+    private var readToEnd = false
+
+    /** What this device can say of its vault's keys (§3.4.1): [VaultKeys.FINE] unless the member has something to do. */
+    enum class VaultKeys {
+        FINE,
+
+        /**
+         * A second successor of one of the vault's keys was refused (rule C): two copies of the vault may be in use. The first
+         * stays. Lasting, across restarts, until the member replaces the keys ([keysReplaced]).
+         */
+        CONFLICT,
+
+        /**
+         * Rekeys were refused for the vault's identity or its links for a day, with none established since: this device can't
+         * confirm the vault's keys and may stop working. Said only once the mailbox was read to its end in this process: the
+         * rekey that settles it may still be waiting there.
+         */
+        UNCONFIRMED,
+    }
+
+    val vaultKeys: StateFlow<VaultKeys> = keysFlow.asStateFlow()
+
+    /** The mailbox was read to its end: from now on [VaultKeys.UNCONFIRMED] can be judged, again at each such read. */
+    private suspend fun mailboxRead() = lock.withLock {
+        if (forgotten) return@withLock
+        readToEnd = true
+        noteKeysLocked()
+    }
+
+    /** The member replaced the vault's keys from this phone (`credential.rotate` answered `ok`): the conflict is dealt with. */
+    suspend fun keysReplaced() = lock.withLock {
+        val v = st.vault ?: return@withLock
+        if (v.conflictMs == null) return@withLock
+        v.conflictMs = null
+        save()
+        noteKeysLocked()
+    }
 
     /**
      * Deposits to the vault's mailbox under the vault's current token that the relay refused with
@@ -801,6 +841,7 @@ class VaultDevice private constructor(
                         collectLastSendElapsedMs = at
                         noteSend(cfg.pollWait.toMillis(), at)
                     },
+                    onEmpty = ::mailboxRead,
                 ).run { handle(it) }
             } catch (e: RelayException) {
                 // A terminal relay error ends the collection (MailboxCollector); it must never end the process. The
@@ -981,7 +1022,8 @@ class VaultDevice private constructor(
     suspend fun pollOnce(): Int {
         if (forgotten) return 0 // (#335, Opus Low-1) a forgotten device acks nothing unread, as [start]
         val started = System.nanoTime()
-        return MailboxCollector(own, wait = cfg.pollWait, clock = clock).pollOnce { handle(it) }.also { noteReached(started) }
+        return MailboxCollector(own, wait = cfg.pollWait, clock = clock, onEmpty = ::mailboxRead)
+            .pollOnce { handle(it) }.also { noteReached(started) }
     }
 
     /** (A6 audit N3) The latest start ([System.nanoTime]) of a collect request that reached the relay; null before any. */
@@ -1035,6 +1077,7 @@ class VaultDevice private constructor(
         awaiting.forEach { it.resp.abort() }
         awaiting.clear()
         unsavedAwaiting.clear()
+        noteKeysLocked()
     }
 
     // --- alternate channel (AltParty) ---
@@ -2694,7 +2737,7 @@ class VaultDevice private constructor(
             } else {
                 storeVaultToken(VaultJson.parseObject(inner.body))
             }
-            "identity.rotate" -> followRotation(inner.body)
+            "identity.rotate" -> followRotation(inner.body, inner.ts)
         }
         val re = inner.re
         // (0.44.0, §11.14.9) An answer to a credential operation settles it, also one that comes after its wait ended.
@@ -2988,19 +3031,34 @@ class VaultDevice private constructor(
         }
         // §6.3.1: a rekey under the confirmed epoch while it is not current is accepted as if it were current.
         if (keyring.current() !== ep && !isConfirmedLocked(ep)) return
-        val pi = PendingInit.openRekey(raw, ep, t)
+        val pi = try {
+            PendingInit.openRekey(raw, ep, t)
+        } catch (e: CryptoException.Format) {
+            // The vault's own (it opened under the session), but not one this device can read, its links maybe: it can't be
+            // answered, so the day after which the member is told starts.
+            st.vault?.let { noteRekeyRefusedLocked(it, t) }
+            throw e
+        }
         noteKeyTime(pi.inner.ts) // its ts passed checkTime; the keys' clock only
         heard() // a new rekey from the vault, past its dedupe and its time check
         val v = requireVault()
-        val (resp, env) = pi.respond(
-            ResponderConfig(
-                identity = secrets.identity, policy = Policy.VAULT_TO_DEVICE, pinnedSuite = v.suite, collectSender = sender,
-                recordRelayKey = Base64s.decodeStd(v.relayPk), knownInitiatorIk = Base64s.decodeStd(v.ik),
-                followedLinks = followedLinks(v), now = t, features = DeviceFeatures.ALL,
-            ),
-        )
+        val links = pi.body.rotations
+        val judged = judge(v, links)
+        val (resp, env) = try {
+            judged.refusal?.let { throw it }
+            pi.respond(
+                ResponderConfig(
+                    identity = secrets.identity, policy = Policy.VAULT_TO_DEVICE, pinnedSuite = v.suite, collectSender = sender,
+                    recordRelayKey = Base64s.decodeStd(v.relayPk), knownInitiatorIk = Base64s.decodeStd(v.ik),
+                    followedLinks = followedLinks(v), now = t, features = DeviceFeatures.ALL,
+                ),
+            )
+        } catch (e: CryptoException) {
+            rekeyRefused(v, pi, judged, t)
+            throw e
+        }
         // (§3.4.1 "A device or agent and its vault's links") The links are followed at the answer, in the write that stores it.
-        follow(v, pi.body.rotations)
+        follow(v, judged, ts)
         val a = Awaiting(resp, t.toEpochMilli(), initId, env)
         awaiting.add(a)
         unsavedAwaiting.add(a)
@@ -3176,7 +3234,7 @@ class VaultDevice private constructor(
         }
     }
 
-    private fun followRotation(body: ByteArray) {
+    private fun followRotation(body: ByteArray, ts: Instant) {
         val o = StrictJson.parseObject(body)
         val r = Rotation.parse(o.obj("rotation"))
         // (§3.4.1 S8) `rotations`: every link since the signer of the epoch it travels in, `rotation` the last of them, so an
@@ -3185,28 +3243,82 @@ class VaultDevice private constructor(
             ?.map { Rotation.parse(it.asObject()) }?.takeIf { it.isNotEmpty() } ?: listOf(r)
         if (links.last().marshal() != r.marshal()) throw CryptoException.Format("rotations")
         val v = st.vault ?: return
-        follow(v, links)
+        val judged = judge(v, links)
+        judged.refusal?.let {
+            keepJudged(v, judged, now())
+            throw it
+        }
+        follow(v, judged, ts)
     }
 
-    private fun followedLinks(v: VaultRecord): List<Rotation> = v.links.map { Rotation.parse(StrictJson.parseObject(it)) }
+    private fun followedLinks(v: VaultRecord): List<Rotation> = parsed(v.links)
+
+    private fun parsed(links: List<String>): List<Rotation> = links.map { Rotation.parse(StrictJson.parseObject(it)) }
+
+    private fun judge(v: VaultRecord, links: List<Rotation>, follow: Boolean = true): Rotation.Judged =
+        Rotation.judge(Base64s.decodeStd(v.ik), followedLinks(v), parsed(v.seenLinks), links, follow)
+
+    /** Keeps what rule C found (§3.4.1), in memory: the links seen, and a conflict, whose first time stays. */
+    private fun keepJudged(v: VaultRecord, judged: Rotation.Judged, t: Instant) {
+        v.seenLinks = judged.seen.map { it.marshal() }
+        if (judged.conflict && v.conflictMs == null) v.conflictMs = t.toEpochMilli()
+        noteKeysLocked()
+    }
 
     /**
-     * Follows the vault's [links] ([Rotation.toFollow]; throws, and moves nothing, when one is refused), in memory: the
-     * caller's save holds them with what brought them. (§3.4.1 "A device or agent and its vault's links") Every answer
-     * awaiting `hs.fin` that pins another `ik` ends in the same write, its `hs.resp` not yet deposited with it: an old copy of
-     * the vault could otherwise finish one and take this device to its own epoch.
+     * Follows the vault's links [judged] (none refused), in memory: the caller's save holds them with what brought them, a
+     * message with [ts]. (§3.4.1 "A device or agent and its vault's links") Every answer awaiting `hs.fin` that pins another
+     * `ik` ends in the same write, its `hs.resp` not yet deposited with it: an old copy of the vault could otherwise finish
+     * one and take this device to its own epoch.
      */
-    private fun follow(v: VaultRecord, links: List<Rotation>) {
-        val new = Rotation.toFollow(Base64s.decodeStd(v.ik), followedLinks(v), links)
-        val last = new.lastOrNull() ?: return
+    private fun follow(v: VaultRecord, judged: Rotation.Judged, ts: Instant) {
+        keepJudged(v, judged, now())
+        val last = judged.follow.lastOrNull() ?: return
         val ik = last.newIk()
         v.ik = Base64s.encodeStd(ik)
         v.kem = Base64s.encodeStd(last.newKem.bytes())
-        v.links += new.map { it.marshal() }
+        v.links += judged.follow.map { it.marshal() }
+        v.movedTsMs = ts.toEpochMilli()
         val old = awaiting.filterNot { it.resp.pins(ik) }
         old.forEach { it.resp.abort() }
         awaiting.removeAll(old.toSet())
         unsavedAwaiting.removeAll(old.toSet())
+    }
+
+    /**
+     * A rekey that was refused: nothing of it is followed. What rule C found in its links stays recorded, and a refusal for
+     * the vault's identity or its links starts the day after which the member is told ([VaultKeys.UNCONFIRMED]). A late
+     * `hs.init` under a key the vault left, made before the message that moved the keys and leading nowhere new, doesn't.
+     */
+    private fun rekeyRefused(v: VaultRecord, pi: PendingInit, judged: Rotation.Judged, t: Instant) {
+        val links = pi.body.rotations
+        keepJudged(v, if (judged.refusal == null) judge(v, links, follow = false) else judged, t)
+        val ik = Base64s.decodeStd(v.ik)
+        val from = pi.body.from.ik()
+        val moved = judged.follow.lastOrNull()?.newIk() ?: ik
+        if (judged.refusal == null && Ed25519.equalPublic(moved, from)) return // not refused for its identity
+        val left = followedLinks(v).any { Ed25519.equalPublic(it.oldIk(), from) }
+        val before = v.movedTsMs?.let { pi.inner.ts.toEpochMilli() < it } == true
+        if (judged.refusal == null && judged.follow.isEmpty() && left && before) return
+        noteRekeyRefusedLocked(v, t)
+    }
+
+    /** A rekey was refused for the vault's keys at [t]: the first such time stays, and a clock set back moves it back. */
+    private fun noteRekeyRefusedLocked(v: VaultRecord, t: Instant) {
+        v.refusedSinceMs = minOf(v.refusedSinceMs ?: Long.MAX_VALUE, t.toEpochMilli())
+        noteKeysLocked()
+    }
+
+    /** Announces [vaultKeys] from the record: under [lock]. */
+    private fun noteKeysLocked() {
+        val v = st.vault
+        val since = v?.refusedSinceMs
+        keysFlow.value = when {
+            v == null -> VaultKeys.FINE
+            v.conflictMs != null -> VaultKeys.CONFLICT
+            since != null && readToEnd && now().toEpochMilli() - since >= KEYS_UNCONFIRMED_AFTER.toMillis() -> VaultKeys.UNCONFIRMED
+            else -> VaultKeys.FINE
+        }
     }
 
     private fun standing(tok: String) = buildJsonObject {
@@ -3313,6 +3425,9 @@ class VaultDevice private constructor(
         } else {
             keyring.activate(e, keyBase(t), pruneTime(t))
         }
+        // The vault's keys are confirmed again ([VaultKeys.UNCONFIRMED]).
+        v?.refusedSinceMs = null
+        noteKeysLocked()
     }
 
     /**
@@ -4104,6 +4219,9 @@ class VaultDevice private constructor(
         /** How far past the vault's clock a key's destruction may be judged ([pruneTime]): the allowed clock skew. */
         private val PRUNE_SKEW: Duration = Duration.ofMinutes(5)
         internal const val MAX_AWAITING = 8
+
+        /** How long rekeys may be refused for the vault's keys before the member is told ([VaultKeys.UNCONFIRMED]). */
+        val KEYS_UNCONFIRMED_AFTER: Duration = Duration.ofHours(24)
         private val ISSUE_BEFORE: Duration = Duration.ofDays(10)
         private val REFRESH_BEFORE: Duration = Duration.ofDays(3)
         internal val EMPTY = JsonObject(emptyMap())

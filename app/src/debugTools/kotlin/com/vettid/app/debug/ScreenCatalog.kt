@@ -31,6 +31,7 @@ import com.vettid.feature.history.HistoryScreen
 import com.vettid.feature.history.HistoryUiState
 import com.vettid.app.ui.OwnerCheckBanners
 import com.vettid.app.ui.RelayRefusedNotice
+import com.vettid.app.ui.VaultKeysNotice
 import com.vettid.core.data.vault.EarlierRelease
 import com.vettid.core.data.vault.ReleaseLogEntry
 import com.vettid.core.data.vault.ReleaseNotes
@@ -210,6 +211,7 @@ import com.vettid.feature.settings.CredentialKeyUi
 import java.time.Instant
 import com.vettid.feature.approvals.AgentWay
 import com.vettid.core.data.social.RunFlag as RF
+import com.vettid.core.vault.VaultDevice
 
 /** No-op actions for the catalog. */
 private object NoOnboarding : OnboardingActions {
@@ -1081,6 +1083,8 @@ object ScreenCatalog {
         },
         // The lasting notice of a refused relay key (VAULT-MESSAGING 0.84.0 §3.4): not dismissible, "Replace your vault's keys".
         "shell.relay_refused" to { RelayRefusedNotice(first = true, onReplaceKeys = {}) },
+        "shell.keys_conflict" to { VaultKeysNotice(VaultDevice.VaultKeys.CONFLICT, relayRefused = false, first = true, onReplaceKeys = {}) },
+        "shell.keys_unconfirmed" to { VaultKeysNotice(VaultDevice.VaultKeys.UNCONFIRMED, relayRefused = false, first = true, onReplaceKeys = {}) },
         "shell.owner_check_banners" to {
             Column {
                 OwnerCheckBanners(

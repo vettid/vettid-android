@@ -52,6 +52,7 @@ class ReleaseRequiredGateTest {
                 onAccount = onAccount,
                 alarm = alarm,
                 relayRefused = false,
+                vaultKeys = com.vettid.core.vault.VaultDevice.VaultKeys.FINE,
                 deletionBanner = { false },
             )
         }

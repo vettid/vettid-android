@@ -43,6 +43,7 @@ import com.vettid.core.ui.components.NoticeKind
 import com.vettid.core.ui.components.UrgentBanner
 import com.vettid.core.ui.format.failureText
 import com.vettid.core.ui.theme.Spacing
+import com.vettid.core.vault.VaultDevice
 import com.vettid.feature.credential.CredentialAlarmRoute
 import com.vettid.feature.credential.CredentialRotateRoute
 import com.vettid.feature.credential.alarmDestination
@@ -126,6 +127,7 @@ fun ReleaseRequiredGate(
     onAccount: () -> Unit,
     alarm: CredentialAlarm?,
     relayRefused: Boolean,
+    vaultKeys: VaultDevice.VaultKeys,
     deletionBanner: @Composable (first: Boolean) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -146,9 +148,11 @@ fun ReleaseRequiredGate(
             )
         }
         val deletionShown = deletionBanner(!alarmShown)
-        val relayShown = relayNoticeShown(relayRefused) { on(it) }
+        val relayShown = relayNoticeShown(relayRefused || vaultKeys != VaultDevice.VaultKeys.FINE) { on(it) }
         if (relayShown) {
-            RelayRefusedNotice(
+            VaultKeysNotice(
+                vaultKeys,
+                relayRefused,
                 first = !alarmShown && !deletionShown,
                 onReplaceKeys = { nav.navigate(CredentialRotateRoute) { launchSingleTop = true } },
             )

@@ -8,6 +8,7 @@ import com.vettid.core.vault.OwnerCheckPassed
 import com.vettid.core.vault.OwnerCheckStatus
 import com.vettid.core.vault.RecoveryStatus
 import com.vettid.core.vault.Settings
+import com.vettid.core.vault.VaultDevice
 import com.vettid.core.vault.VaultJson
 import com.vettid.core.vault.VaultMessage
 import com.vettid.core.vault.VaultOpException
@@ -273,6 +274,17 @@ class OwnerCheckManager(
     override val notices: StateFlow<List<OwnerCheckNotice>> = noticeFlow.asStateFlow()
     override val presenceUnrecorded: StateFlow<Boolean> = presenceFlow.asStateFlow()
     override val relayRefused: StateFlow<Boolean> = relayFlow.asStateFlow()
+    private val keysFlow = MutableStateFlow(VaultDevice.VaultKeys.FINE)
+    override val vaultKeys: StateFlow<VaultDevice.VaultKeys> = keysFlow.asStateFlow()
+
+    /** Follows the session's device for as long as the caller's scope lives; without a session nothing is said. */
+    suspend fun followKeys(device: StateFlow<VaultDevice.VaultKeys>) {
+        try {
+            device.collect { keysFlow.value = it }
+        } finally {
+            keysFlow.value = VaultDevice.VaultKeys.FINE
+        }
+    }
     override val checkAfterCancel: StateFlow<Boolean> = checkAfterCancelFlow.asStateFlow()
     override val idleLocked: StateFlow<IdleLocked?> = idleFlow.asStateFlow()
     override val idleLockSetting: StateFlow<IdleLockSetting?> = idleSettingFlow.asStateFlow()
