@@ -1,5 +1,6 @@
 package com.vettid.core.crypto
 
+import com.vettid.core.crypto.hpke.KemPrivateKey
 import com.vettid.core.crypto.hpke.KemPublicKey
 import com.vettid.core.crypto.json.JsonObject
 import com.vettid.core.crypto.json.StrictJson
@@ -7,6 +8,7 @@ import com.vettid.core.crypto.json.asObject
 import com.vettid.core.crypto.session.Rotation
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,5 +66,18 @@ class IdentityRotateVectorsTest {
         refused(all) { Rotation.toFollow(held, links.take(5), listOf(links[2], links[5])) }
         val back = cases.single { it.string("name") == "back_to_earlier_key" }.links("rotations")
         refused(all) { Rotation.toFollow(back[0].newIk(), back.take(1), back.drop(1)) }
+    }
+
+    /** The same two identity keys with another KEM key is another link (§3.4): a second successor, refused, not skipped. */
+    @Test
+    fun aRecordedLinkIsKnownByItsKemKeyToo() {
+        val (a, b, c) = List(3) { Ed25519PrivateKey.generate() }
+        fun link(x: Ed25519PrivateKey, y: Ed25519PrivateKey) = Rotation.create(x, y, KemPrivateKey.generate().publicKey)
+        val followed = listOf(link(a, b))
+        val next = link(b, c)
+        assertEquals(1, Rotation.toFollow(b.publicKey, followed, followed + next).size)
+        for (carried in listOf(listOf(link(a, b)), listOf(link(a, b), next))) {
+            assertThrows(CryptoException.Signature::class.java) { Rotation.toFollow(b.publicKey, followed, carried) }
+        }
     }
 }

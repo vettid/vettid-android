@@ -343,7 +343,10 @@ class PendingInit private constructor(
                 val known = cfg.knownInitiatorIk ?: throw CryptoException.Protocol("config")
                 val new = Rotation.toFollow(known, cfg.followedLinks, body.rotations)
                 val finalIk = new.lastOrNull()?.newIk() ?: known
-                val kem = body.rotations.lastOrNull()?.newKem
+                val last = body.rotations.lastOrNull()
+                // Links all followed before must still lead up to the key held (§3.4): not to one that was left.
+                if (last != null && !Ed25519.equalPublic(last.newIk(), finalIk)) throw CryptoException.Protocol("identity")
+                val kem = last?.newKem
                 if (!Ed25519.equalPublic(finalIk, from.ik())) throw CryptoException.Protocol("identity")
                 if (kem != null && kem != from.kem) throw CryptoException.Protocol("identity")
                 from.ik()

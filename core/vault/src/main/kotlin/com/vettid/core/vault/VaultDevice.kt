@@ -420,6 +420,9 @@ class VaultDevice private constructor(
      */
     private val unsavedAwaiting = HashSet<Awaiting>()
 
+    /** How many saves succeeded: whether one held what a handling did, when it ends by a cancellation ([handle]). */
+    private var saves = 0L
+
     /**
      * Outbox entries a handling queued (`hs.confirm`, `device.features`, §6.3.1, §10.2): stored by the save that ends the
      * handling and deposited after it, under the same lock ([deliverQueued]). Memory only; under [lock].
@@ -695,6 +698,7 @@ class VaultDevice private constructor(
         } catch (e: Exception) {
             throw IOException("state save", e)
         }
+        saves++
         unsaved.clear() // every entry in memory is in the file now
         unsavedAwaiting.clear()
     }
@@ -733,7 +737,8 @@ class VaultDevice private constructor(
         // Judged by the vault's time too ([pruneTime]): a clock jumped ahead aborts no responder; none
         // ends by age before the vault's time is known.
         val cutoff = pruneTime(t)?.minus(HANDSHAKE_TTL)?.toEpochMilli() ?: Long.MIN_VALUE
-        val drop = awaiting.filter { it.createdMs < cutoff } + awaiting.sortedByDescending { it.createdMs }.drop(MAX_AWAITING)
+        // The newest are the last answered, not those with the latest time: a clock set back must not end the one just made.
+        val drop = awaiting.filter { it.createdMs < cutoff } + awaiting.dropLast(MAX_AWAITING)
         drop.forEach { it.resp.abort() }
         awaiting.removeAll(drop.toSet())
     }
@@ -2547,8 +2552,14 @@ class VaultDevice private constructor(
         if (st.seen.containsKey(m.msgId)) return@withLock
         st.seen[m.msgId] = t.toEpochMilli()
         prune(st.seen, t)
+        val before = saves
         try {
             handleLocked(m, t, open)
+        } catch (e: CancellationException) {
+            // Cancelled before a save held its effects: as after a failed one, its redelivery is handled again. Cancelled
+            // after it (at a deposit), it stays seen.
+            if (saves == before) st.seen.remove(m.msgId)
+            throw e
         } catch (e: IOException) {
             // The save of this handling's effects failed: the message is not acked (the collector acks only a handler that
             // returned) and is no longer taken for seen, so its redelivery is handled again, until a save of its effects
@@ -4092,7 +4103,7 @@ class VaultDevice private constructor(
 
         /** How far past the vault's clock a key's destruction may be judged ([pruneTime]): the allowed clock skew. */
         private val PRUNE_SKEW: Duration = Duration.ofMinutes(5)
-        private const val MAX_AWAITING = 8
+        internal const val MAX_AWAITING = 8
         private val ISSUE_BEFORE: Duration = Duration.ofDays(10)
         private val REFRESH_BEFORE: Duration = Duration.ofDays(3)
         internal val EMPTY = JsonObject(emptyMap())

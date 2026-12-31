@@ -8326,6 +8326,8 @@ class VaultDeviceTest {
             refuses("a changed link", d, v, v.rekeyAs(d, k1, listOf(forged), kem = other.kem), old)
             // And the honest one still goes.
             renews(d, v, v.rekeyAs(d, k1, listOf(l)))
+            // Every link followed before: the KEM key must still be the one held.
+            refuses("another kem, all followed", d, v, v.rekeyAs(d, k1, listOf(l), kem = other.kem), k1.ik.publicKey)
             // The key it left does not come back, with its links or without.
             refuses("the old key", d, v, v.rekeyAs(d, k0, emptyList()), k1.ik.publicKey)
             refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
@@ -8334,9 +8336,9 @@ class VaultDeviceTest {
             refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, link(k1, k0))), k1.ik.publicKey)
             again.handle(v.rotateNotice(listOf(link(k1, k0))))
             assertArrayEquals("nor by a notice", k1.ik.publicKey, again.vaultIdentityKey())
-            again.handle(v.rotateNotice(List(33) { l }))
             again.handle(v.rotateNotice(listOf(l, link(k1, k2))))
             assertArrayEquals(k2.ik.publicKey, again.vaultIdentityKey())
+            refuses("links that end at a key left", again, v, v.rekeyAs(again, k2, listOf(l), kem = k1.kem), k2.ik.publicKey)
             assertEquals("the KEM key moves too", Base64s.encodeStd(k2.kem.publicKey.bytes()), savedState(store).vault!!.kem)
         }
     }
@@ -8465,12 +8467,59 @@ class VaultDeviceTest {
             val (d, v) = pairedDevice(this)
             val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
             val l = link(k0, k1).marshal()
-            for (bad in listOf("{}", "null", "[null]", "[{}]", "[\"x\",$l]", JsonBuilder.array(List(33) { l }))) {
+            for (bad in listOf("{}", "null", "[null]", "[{}]", "[\"x\",$l]", "\"x\"")) {
                 d.handle(v.seal("identity.rotate", JsonBuilder().raw("rotation", l).raw("rotations", bad).build()))
                 assertArrayEquals(bad.take(20), v.ik.publicKey, d.vaultIdentityKey())
             }
+            val keys = listOf(k0) + List(33) { VaultKeys() }
+            val chain = keys.zipWithNext(::link)
+            d.handle(v.rotateNotice(chain)) // 33 good links
+            assertArrayEquals("33 links", v.ik.publicKey, d.vaultIdentityKey())
             d.handle(v.seal("identity.rotate", JsonBuilder().raw("rotation", l).raw("rotations", "[]").build())) // empty: absent
             assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /** A handling cancelled before its save is not taken for seen: the same message, delivered again, is handled. */
+    @Test
+    fun aHandlingCancelledBeforeItsSaveIsHandledAgain() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            var cancel = false
+            val inner = InMemoryDeviceStateStore()
+            val store = object : DeviceStateStore by inner {
+                override fun save(state: ByteArray) {
+                    if (cancel) throw kotlinx.coroutines.CancellationException("cancelled")
+                    inner.save(state)
+                }
+            }
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val notice = v.rotateNotice(listOf(link(k0, k1)))
+            cancel = true
+            assertTrue(runCatching { d.handle(notice) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            cancel = false
+            d.handle(notice) // the same msg_id: it returns, so it is acked
+            val again = VaultDevice.load(config(store), secrets)!!
+            assertArrayEquals("stored before the ack", k1.ik.publicKey, again.vaultIdentityKey())
+        }
+    }
+
+    /** At the most answers kept, with the clock set back: the one just made stays, and is finished. */
+    @Test
+    fun theNewestAnswerStaysWhenTheClockWasSetBack() = runBlocking<Unit> {
+        withTimeout(60_000) {
+            val (d, v) = pairedDevice(this)
+            repeat(VaultDevice.MAX_AWAITING) {
+                d.handle(v.msg(v.rekeyInit(d).envelope()))
+                nextDeposit()
+            }
+            ahead(java.time.Duration.ofMinutes(-2))
+            val ini = v.rekeyInit(d)
+            d.handle(v.msg(ini.envelope()))
+            val res = ini.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+            d.handle(v.msg(res.fin))
+            assertArrayEquals(res.epoch.id, d.currentEpochId)
         }
     }
 
