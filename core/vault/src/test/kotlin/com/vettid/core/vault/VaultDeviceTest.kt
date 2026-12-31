@@ -8237,18 +8237,19 @@ class VaultDeviceTest {
         links: List<Rotation>,
         kem: KemPrivateKey = keys.kem,
         under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
+        at: Instant = deviceNow(),
     ) = Initiator.create(
         InitiatorConfig(
             purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = principal().relay,
             responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
-            policy = Policy.VAULT_TO_DEVICE, now = deviceNow(), rotations = links,
+            policy = Policy.VAULT_TO_DEVICE, now = at, rotations = links,
         ),
     )
 
-    private fun FakeVault.rotateNotice(links: List<Rotation>, withLinks: Boolean = true): RelayMessage {
+    private fun FakeVault.rotateNotice(links: List<Rotation>, withLinks: Boolean = true, at: Instant = deviceNow()): RelayMessage {
         val body = JsonBuilder().raw("rotation", links.last().marshal())
             .apply { if (withLinks) raw("rotations", JsonBuilder.array(links.map { it.marshal() })) }.build()
-        val inner = Inner(id = Ulid.new(), type = "identity.rotate", ts = deviceNow(), body = body.toByteArray())
+        val inner = Inner(id = Ulid.new(), type = "identity.rotate", ts = at, body = body.toByteArray())
         return msg(keyring.current()!!.seal(inner))
     }
 
@@ -8612,6 +8613,25 @@ class VaultDeviceTest {
         }
     }
 
+    /** A replacement the app lock held was never sent: the conflict isn't stored as answered by it. */
+    @Test
+    fun aReplacementTheLockHeldLeavesNoMark() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store, timeout = java.time.Duration.ofMillis(300))
+            d.keepCredential("U0VWRU4=", 7)
+            val k0 = VaultKeys(v.ik, v.kem)
+            repeat(2) { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
+            d.sendGate = VaultDevice.SendGate { it != "credential.rotate" }
+            val op = async(Dispatchers.IO) { runCatching { VaultApi(d).credentialRotate("password one") } }
+            answerUtkGet(d, v, "00112233445569e1")
+            val e = op.await().exceptionOrNull()
+            assertTrue("$e", e is VaultStateException && e.heldByLockGate)
+            assertNull(savedState(store).vault!!.conflictAsked)
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+        }
+    }
+
     /** What this phone can't store about a conflict never fails a replacement that the vault carried out. */
     @Test
     fun aFailedSaveOfTheWarningFailsNoReplacement() = runBlocking<Unit> {
@@ -8662,6 +8682,33 @@ class VaultDeviceTest {
             again.handle(v.msg(ini.envelope())) // delivered again
             assertNull("nor later", deposits.poll(300, TimeUnit.MILLISECONDS))
             assertArrayEquals(k1.ik.publicKey, again.vaultIdentityKey())
+        }
+    }
+
+    /** §6.3.1 rule J by the vault's time: a clock 4 minutes ahead ends no answer while the vault's token is still valid. */
+    @Test
+    fun aClockAheadEndsNoAnswerBeforeTheTokenRunsOut() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val exp = Instant.ofEpochMilli(savedState(store).vault!!.tokenExpMs)
+            ahead(java.time.Duration.between(deviceNow(), exp.plusSeconds(120)))
+            d.handle(v.msg(v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList(), at = exp.minusSeconds(120)).envelope()))
+            nextDeposit()
+            assertEquals(1, savedState(store).vault!!.awaiting.size)
+        }
+    }
+
+    /** §3.4: with links, the rekey's KEM key must be the last link's: another one is refused, and the day starts. */
+    @Test
+    fun aRekeyWithAnotherKemKeyThanItsLinksStartsTheDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val other = KemPrivateKey.generate()
+            refuses("another KEM key", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), kem = other), v.ik.publicKey)
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
         }
     }
 
@@ -8804,6 +8851,7 @@ class VaultDeviceTest {
             assertEquals("not stored", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
             store.fail = false
             assertEquals(0, d.pollOnce())
+            assertEquals("looked again", "0", lastCollectWait)
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
         }
     }
@@ -8815,10 +8863,10 @@ class VaultDeviceTest {
             val store = InMemoryDeviceStateStore()
             val (d, v) = pairedDevice(this, store)
             val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
-            val late = v.rekeyAs(d, k0, emptyList())
-            kotlinx.coroutines.delay(20) // the notice's time is the real clock's: later than the rekey's by more than a millisecond
-            d.handle(v.rotateNotice(listOf(link(k0, k1))))
-            refuses("late", d, v, late, k1.ik.publicKey)
+            val moved = deviceNow()
+            d.handle(v.rotateNotice(listOf(link(k0, k1)), at = moved))
+            refuses("late", d, v, v.rekeyAs(d, k0, emptyList(), at = moved.minusMillis(20)), k1.ik.publicKey)
+            refuses("the same millisecond", d, v, v.rekeyAs(d, k0, emptyList(), at = moved), k1.ik.publicKey)
             assertNull(savedState(store).vault!!.refusedSinceMs)
             ahead(java.time.Duration.ofSeconds(5))
             refuses("made after", d, v, v.rekeyAs(d, k0, emptyList()), k1.ik.publicKey)

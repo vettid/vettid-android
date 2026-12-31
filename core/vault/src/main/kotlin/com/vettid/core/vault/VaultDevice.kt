@@ -3414,7 +3414,9 @@ class VaultDevice private constructor(
         val from = pi.body.from.ik()
         val last = judged.follow.lastOrNull()
         val sameIk = Ed25519.equalPublic(last?.newIk() ?: ik, from)
-        val sameKem = (last?.newKem?.bytes() ?: Base64s.decodeStd(v.kem)).contentEquals(pi.body.from.kem.bytes())
+        // (§3.4) The KEM key is compared only when there are links.
+        val sameKem = links.isEmpty() ||
+            (last?.newKem?.bytes() ?: Base64s.decodeStd(v.kem)).contentEquals(pi.body.from.kem.bytes())
         if (judged.refusal == null && sameIk && sameKem) return // not refused for its identity
         val left = followedLinks(v).any { Ed25519.equalPublic(it.oldIk(), from) }
         val before = v.movedTsMs?.let { pi.inner.ts.toEpochMilli() <= it } == true
