@@ -622,20 +622,21 @@ class OwnerCheckManager(
      * asked for before a check that passed since is dropped, whatever it says, and so is an open one asked for before the
      * vault said it is held; the status is asked for again at once, unless a later read already said the state since, or
      * the vault was locked, wiped or unlocked meanwhile. (Each further turn takes a further pass or `vault.held`.) A further
-     * read that fails is no failure of the call: the vault did answer.
+     * read that fails is no failure of the call: the vault did answer. Every read is of the session known at [session]: once
+     * the vault was forgotten since, none is sent.
      */
-    private suspend fun readFresh(): OwnerCheckView? {
+    private suspend fun readFresh(session: StatusOrder.Sent = sending()): OwnerCheckView? {
         val epochAtStart = epoch.get()
-        var r = readStatusOnce()
-        while (r.again && epoch.get() == epochAtStart) r = attempt { readStatusOnce() }.getOrNull() ?: return null
+        var r = readStatusOnce(session)
+        while (r.again && epoch.get() == epochAtStart) r = attempt { readStatusOnce(session) }.getOrNull() ?: return null
         return r.view
     }
 
     /** What one read gave: the view shown ([view], null: none), or [again]: dropped, and nothing newer is known. */
     private class StatusRound(val view: OwnerCheckView?, val again: Boolean = false)
 
-    private suspend fun readStatusOnce(): StatusRound {
-        val sent = sending()
+    private suspend fun readStatusOnce(session: StatusOrder.Sent): StatusRound {
+        val sent = unlessForgotten(session) { order.send() } ?: return StatusRound(null)
         val since = mark()
         val epochAtSend = epoch.get()
         val stamp = beginStatusRead()
@@ -757,8 +758,7 @@ class OwnerCheckManager(
      * whether it is only the app's estimate ([estimate], ANDROID-PLAN 0.1.95): the read after the failure did not come.
      */
     private suspend fun checksLeftAfterFailure(sent: StatusOrder.Sent): Pair<Int?, Boolean>? {
-        if (unlessForgotten(sent) { true } == null) return null
-        val after = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { runCatching { readFresh() }.getOrNull() }
+        val after = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { runCatching { readFresh(sent) }.getOrNull() }
         // The tenth failure locks the vault (§3.6.4), whether or not `vault.locking` has arrived yet (ANDROID-PLAN 0.1.93):
         // marked only from a fresh `vault.status`, never from the estimate below.
         return unlessForgotten(sent) {

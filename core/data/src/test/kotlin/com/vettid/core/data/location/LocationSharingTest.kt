@@ -1315,7 +1315,8 @@ class LocationSharingTest {
         r.settle()
         assertEquals(listOf("s7"), r.ops.stops)
         assertEquals("the list waits for the check", 0, r.ops.lists)
-        assertTrue(store.saved.isEmpty())
+        // Written after the stop's answer, on another thread.
+        r.settleUntil("the mark is gone from the store") { store.saved.isEmpty() }
     }
 
     @Test
