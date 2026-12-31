@@ -32,6 +32,7 @@ import com.vettid.core.crypto.session.Purpose
 import com.vettid.core.crypto.session.RelayAddr
 import com.vettid.core.crypto.session.Responder
 import com.vettid.core.crypto.session.ResponderConfig
+import com.vettid.core.crypto.session.Rotation
 import com.vettid.core.relay.DepositTokens
 import com.vettid.core.relay.LeaveUnacked
 import com.vettid.core.relay.RelayAuth
@@ -8205,6 +8206,321 @@ class VaultDeviceTest {
         d.handle(v.msg(res.fin))
         expectConfirm(res.epoch)
         return Rekeyed(d, v, old, res.epoch, store, secrets)
+    }
+
+    // --- the vault's identity rotation (§3.4, §3.4.1 S8 and "A device or agent and its vault's links") ---
+
+    /** One of the vault's identities: its `ik` and KEM key. */
+    private class VaultKeys(val ik: Ed25519PrivateKey = Ed25519PrivateKey.generate(), val kem: KemPrivateKey = KemPrivateKey.generate())
+
+    private fun link(from: VaultKeys, to: VaultKeys) = Rotation.create(from.ik, to.ik, to.kem.publicKey)
+
+    /** The vault's rekey as [keys], with [links] in `rotations`, under its current epoch. */
+    private fun FakeVault.rekeyAs(
+        d: VaultDevice,
+        keys: VaultKeys,
+        links: List<Rotation>,
+        kem: KemPrivateKey = keys.kem,
+        under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
+    ) = Initiator.create(
+        InitiatorConfig(
+            purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = principal().relay,
+            responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
+            policy = Policy.VAULT_TO_DEVICE, now = deviceNow(), rotations = links,
+        ),
+    )
+
+    private fun FakeVault.rotateNotice(links: List<Rotation>, withLinks: Boolean = true) = seal(
+        "identity.rotate",
+        JsonBuilder().raw("rotation", links.last().marshal())
+            .apply { if (withLinks) raw("rotations", JsonBuilder.array(links.map { it.marshal() })) }.build(),
+    )
+
+    /** The device answers [ini] and takes its `hs.fin`: the session is renewed. */
+    private suspend fun renews(d: VaultDevice, v: FakeVault, ini: Initiator) {
+        d.handle(v.msg(ini.envelope()))
+        val res = ini.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+        d.handle(v.msg(res.fin))
+        assertArrayEquals("renewed", res.epoch.id, d.currentEpochId)
+        expectConfirm(res.epoch)
+        v.keyring.activate(res.epoch, deviceNow())
+    }
+
+    private suspend fun refuses(what: String, d: VaultDevice, v: FakeVault, ini: Initiator, ik: ByteArray) {
+        val epoch = d.currentEpochId
+        d.handle(v.msg(ini.envelope()))
+        assertNull(what, deposits.poll(300, TimeUnit.MILLISECONDS))
+        assertArrayEquals(what, ik, d.vaultIdentityKey())
+        assertArrayEquals(what, epoch, d.currentEpochId)
+    }
+
+    /** The `identity.rotate` was lost: the rekey's links bring the new keys, and the session is renewed, twice. */
+    @Test
+    fun aRekeyWithTheVaultsLinksIsAnsweredAndFollowed() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            renews(d, v, v.rekeyAs(d, k1, listOf(link(k0, k1))))
+            assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+            // Two rotations later in one: the first link was followed before.
+            renews(d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))))
+            assertArrayEquals(k2.ik.publicKey, d.vaultIdentityKey())
+            // Every link followed before, and none at all.
+            renews(d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))))
+            renews(d, v, v.rekeyAs(d, k2, emptyList()))
+            assertArrayEquals(k2.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /** The ordinary order: `identity.rotate` first (as release 28 sent it, and with `rotations`), then the rekey with the same links. */
+    @Test
+    fun aRekeyAfterTheRotationsNoticeIsAnswered() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            for (withLinks in listOf(false, true)) {
+                val (d, v) = pairedDevice(this)
+                val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+                d.handle(v.rotateNotice(listOf(link(k0, k1)), withLinks))
+                assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+                d.handle(v.rotateNotice(listOf(link(k0, k1)), withLinks)) // again: nothing changes
+                renews(d, v, v.rekeyAs(d, k1, listOf(link(k0, k1))))
+                assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+            }
+        }
+    }
+
+    /** An `identity.rotate` lost before another: the second carries both links. */
+    @Test
+    fun aNoticeCarriesTheLinksOfALostOne() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            d.handle(v.rotateNotice(listOf(link(k1, k2)))) // a gap: refused
+            assertArrayEquals(v.ik.publicKey, d.vaultIdentityKey())
+            val body = JsonBuilder().raw("rotation", link(k0, k1).marshal())
+                .raw("rotations", JsonBuilder.array(listOf(link(k0, k1), link(k1, k2)).map { it.marshal() })).build()
+            d.handle(v.seal("identity.rotate", body)) // `rotation` is not the last of them
+            assertArrayEquals(v.ik.publicKey, d.vaultIdentityKey())
+            d.handle(v.rotateNotice(listOf(link(k0, k1), link(k1, k2))))
+            assertArrayEquals(k2.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /** Links that do not lead from the followed key to the rekey's: refused, not answered, and no key moves. */
+    @Test
+    fun aRekeyWhoseLinksDoNotVerifyMovesNoKey() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val other = VaultKeys()
+            val old = k0.ik.publicKey
+            refuses("no links", d, v, v.rekeyAs(d, k1, emptyList()), old)
+            refuses("another start", d, v, v.rekeyAs(d, k1, listOf(link(other, k1))), old)
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(other, k2))), old)
+            refuses("another end", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1))), old)
+            refuses("another kem", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), kem = other.kem), old)
+            refuses("back again", d, v, v.rekeyAs(d, k0, listOf(link(k0, k1), link(k1, k0))), old)
+            val l = link(k0, k1)
+            val forged = Rotation.parse(StrictJson.parseObject(l.marshal().replace(Base64s.encodeStd(k1.kem.publicKey.bytes()), Base64s.encodeStd(other.kem.publicKey.bytes())).toByteArray()))
+            refuses("a changed link", d, v, v.rekeyAs(d, k1, listOf(forged), kem = other.kem), old)
+            // And the honest one still goes.
+            renews(d, v, v.rekeyAs(d, k1, listOf(l)))
+            // Every link followed before: the KEM key must still be the one held.
+            refuses("another kem, all followed", d, v, v.rekeyAs(d, k1, listOf(l), kem = other.kem), k1.ik.publicKey)
+            // The key it left does not come back, with its links or without.
+            refuses("the old key", d, v, v.rekeyAs(d, k0, emptyList()), k1.ik.publicKey)
+            refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
+            // Also not by a new link, after a restart: the record of the keys left is stored.
+            val again = VaultDevice.load(config(store), secrets)!!
+            refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, link(k1, k0))), k1.ik.publicKey)
+            again.handle(v.rotateNotice(listOf(link(k1, k0))))
+            assertArrayEquals("nor by a notice", k1.ik.publicKey, again.vaultIdentityKey())
+            again.handle(v.rotateNotice(listOf(l, link(k1, k2))))
+            assertArrayEquals(k2.ik.publicKey, again.vaultIdentityKey())
+            refuses("links that end at a key left", again, v, v.rekeyAs(again, k2, listOf(l), kem = k1.kem), k2.ik.publicKey)
+            assertEquals("the KEM key moves too", Base64s.encodeStd(k2.kem.publicKey.bytes()), savedState(store).vault!!.kem)
+        }
+    }
+
+    /**
+     * An answer given under the old `ik` ends when the vault's `ik` moves, by a notice or by a rekey's links, also when the
+     * device restarts in between: an old copy of the vault cannot finish it.
+     */
+    @Test
+    fun anAnswerUnderTheOldKeyEndsWhenTheVaultsKeyMoves() = runBlocking<Unit> {
+        withTimeout(60_000) {
+            for (byRekey in listOf(false, true)) for (restart in listOf(false, true)) {
+                val what = "byRekey=$byRekey restart=$restart"
+                val store = InMemoryDeviceStateStore()
+                val secrets = DeviceSecrets.generate()
+                var (d, v) = pairedDevice(this, store, secrets)
+                val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+                val copy = v.rekeyAs(d, k0, emptyList())
+                d.handle(v.msg(copy.envelope()))
+                val res = copy.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+                val epoch = d.currentEpochId
+                val honest = v.rekeyAs(d, k1, listOf(link(k0, k1)))
+                d.handle(if (byRekey) v.msg(honest.envelope()) else v.rotateNotice(listOf(link(k0, k1))))
+                assertArrayEquals(what, k1.ik.publicKey, d.vaultIdentityKey())
+                if (restart) d = VaultDevice.load(config(store), secrets)!!
+                assertArrayEquals(what, k1.ik.publicKey, d.vaultIdentityKey())
+                d.handle(v.msg(res.fin))
+                assertArrayEquals("$what: the copy's hs.fin", epoch, d.currentEpochId)
+                if (byRekey) {
+                    // The answer whose hs.init made the change stays, and is finished.
+                    val own = honest.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+                    d.handle(v.msg(own.fin))
+                    assertArrayEquals(what, own.epoch.id, d.currentEpochId)
+                    expectConfirm(own.epoch)
+                }
+            }
+        }
+    }
+
+    /** A state an earlier version wrote: the vault's `ik` had moved, and an answer pinned to the one before it was kept. */
+    @Test
+    fun anAnswerKeptUnderAnOldKeyByAnEarlierVersionEndsAtLoad() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val copy = v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList())
+            d.handle(v.msg(copy.envelope()))
+            val res = copy.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+            val saved = savedState(store)
+            assertEquals(1, saved.vault!!.awaiting.size)
+            saved.vault!!.ik = Base64s.encodeStd(VaultKeys().ik.publicKey)
+            store.save(stateJson.encodeToString(DeviceState.serializer(), saved).toByteArray())
+            val again = VaultDevice.load(config(store), secrets)!!
+            val epoch = again.currentEpochId
+            again.handle(v.msg(res.fin))
+            assertArrayEquals(epoch, again.currentEpochId)
+        }
+    }
+
+    /** An answer under the old `ik` that never reached the relay is not sent once the vault's key moved, nor after a restart. */
+    @Test
+    fun anUnsentAnswerUnderTheOldKeyIsNeverSent() = runBlocking<Unit> {
+        withTimeout(60_000) {
+            for (restart in listOf(false, true)) {
+                val store = InMemoryDeviceStateStore()
+                val secrets = DeviceSecrets.generate()
+                var (d, v) = pairedDevice(this, store, secrets)
+                val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+                val old = v.rekeyAs(d, k0, emptyList()).envelope()
+                refuseDeposits = "unavailable"
+                refuseStatus = 503
+                runCatching { d.handle(v.msg(old)) }
+                refuseDeposits = null
+                refuseStatus = 403
+                assertEquals(1, savedState(store).vault!!.awaiting.size)
+                d.handle(v.rotateNotice(listOf(link(k0, k1))))
+                assertEquals("ended in the same write", 0, savedState(store).vault!!.awaiting.size)
+                if (restart) d = VaultDevice.load(config(store), secrets)!!
+                d.tickConfirm()
+                d.handle(v.msg(old)) // deposited again by the vault
+                noHandshakeAnswer(v.keyring.current()!!)
+                renews(d, v, v.rekeyAs(d, k1, listOf(link(k0, k1))))
+            }
+        }
+    }
+
+    /** A save that fails at the answer: nothing goes out, and the `hs.init`, delivered again, is answered with the new keys. */
+    @Test
+    fun aRekeyWithLinksWhoseSaveFailedIsAnsweredAtItsRedelivery() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = RecordingFlakyStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val ini = v.rekeyAs(d, k1, listOf(link(k0, k1)))
+            store.fail = true
+            assertTrue(runCatching { d.handle(v.msg(ini.envelope())) }.isFailure)
+            assertNull(deposits.poll(300, TimeUnit.MILLISECONDS))
+            store.fail = false
+            renews(d, v, ini)
+            assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /** The vault fell back to the confirmed epoch and rotated: its rekey under that epoch carries the links and is answered. */
+    @Test
+    fun aRekeyWithLinksUnderTheConfirmedEpochIsAnswered() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val r = rekeyed(this)
+            val (k0, k1) = listOf(VaultKeys(r.v.ik, r.v.kem), VaultKeys())
+            val ini = r.v.rekeyAs(r.d, k1, listOf(link(k0, k1)), under = r.old)
+            r.d.handle(r.v.msg(ini.envelope()))
+            val resp = nextDeposit().second
+            take(r.new, "hs.confirm")
+            val res = ini.handleResp(resp, r.d.relayAddr.pk(), deviceNow())
+            r.d.handle(r.v.msg(res.fin))
+            assertArrayEquals(res.epoch.id, r.d.currentEpochId)
+            assertArrayEquals(k1.ik.publicKey, r.d.vaultIdentityKey())
+        }
+    }
+
+    /** `rotations` of an `identity.rotate` read strictly: a list, at most 32, each a statement. */
+    @Test
+    fun aNoticeWithMalformedLinksMovesNoKey() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val l = link(k0, k1).marshal()
+            for (bad in listOf("{}", "null", "[null]", "[{}]", "[\"x\",$l]", "\"x\"")) {
+                d.handle(v.seal("identity.rotate", JsonBuilder().raw("rotation", l).raw("rotations", bad).build()))
+                assertArrayEquals(bad.take(20), v.ik.publicKey, d.vaultIdentityKey())
+            }
+            val keys = listOf(k0) + List(33) { VaultKeys() }
+            val chain = keys.zipWithNext(::link)
+            d.handle(v.rotateNotice(chain)) // 33 good links
+            assertArrayEquals("33 links", v.ik.publicKey, d.vaultIdentityKey())
+            d.handle(v.seal("identity.rotate", JsonBuilder().raw("rotation", l).raw("rotations", "[]").build())) // empty: absent
+            assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /** A handling cancelled before its save is not taken for seen: the same message, delivered again, is handled. */
+    @Test
+    fun aHandlingCancelledBeforeItsSaveIsHandledAgain() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            var cancel = false
+            val inner = InMemoryDeviceStateStore()
+            val store = object : DeviceStateStore by inner {
+                override fun save(state: ByteArray) {
+                    if (cancel) throw kotlinx.coroutines.CancellationException("cancelled")
+                    inner.save(state)
+                }
+            }
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val notice = v.rotateNotice(listOf(link(k0, k1)))
+            cancel = true
+            assertTrue(runCatching { d.handle(notice) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            cancel = false
+            d.handle(notice) // the same msg_id: it returns, so it is acked
+            val again = VaultDevice.load(config(store), secrets)!!
+            assertArrayEquals("stored before the ack", k1.ik.publicKey, again.vaultIdentityKey())
+        }
+    }
+
+    /** At the most answers kept, with the clock set back: the one just made stays, and is finished. */
+    @Test
+    fun theNewestAnswerStaysWhenTheClockWasSetBack() = runBlocking<Unit> {
+        withTimeout(60_000) {
+            val (d, v) = pairedDevice(this)
+            repeat(VaultDevice.MAX_AWAITING) {
+                d.handle(v.msg(v.rekeyInit(d).envelope()))
+                nextDeposit()
+            }
+            ahead(java.time.Duration.ofMinutes(-2))
+            val ini = v.rekeyInit(d)
+            d.handle(v.msg(ini.envelope()))
+            val res = ini.handleResp(nextDeposit().second, d.relayAddr.pk(), deviceNow())
+            d.handle(v.msg(res.fin))
+            assertArrayEquals(res.epoch.id, d.currentEpochId)
+        }
     }
 
     private fun confirmsQueued(d: VaultDevice) = d.outboxEntries.count { it.type == "hs.confirm" }

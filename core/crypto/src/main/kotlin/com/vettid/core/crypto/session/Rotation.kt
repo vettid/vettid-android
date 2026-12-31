@@ -54,6 +54,9 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
         .build()
 
     companion object {
+        /** The most links a chain may carry (§3.4). */
+        const val MAX_LINKS: Int = HsLimits.MAX_ROTATIONS
+
         /** Signs a rotation from [old] to [new], announcing [newKem]. */
         fun create(old: Ed25519PrivateKey, new: Ed25519PrivateKey, newKem: KemPublicKey): Rotation {
             if (Ed25519.equalPublic(old.publicKey, new.publicKey)) throw CryptoException.Signature("rotation")
@@ -94,5 +97,30 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
             }
             return cur.copyOf() to kem
         }
+
+        /**
+         * Judges the links of the member's own vault (§3.4.1 "A device or agent and its vault's links", S8, Table B), which
+         * run from the signer of the epoch they travel in. [current] is the vault's `ik` here and [followed] every link
+         * followed since pairing, in order. Leading links recorded there change nothing; the rest must continue from
+         * [current] and lead to no key that was left. Every link verifies and joins the one before, at most 32. Returns the
+         * links to follow now (empty: all were followed before, or there are none); throws when one is refused, and then
+         * none is followed. A second successor of a key left is refused like any link that does not continue.
+         */
+        fun toFollow(current: ByteArray, followed: List<Rotation>, links: List<Rotation>): List<Rotation> {
+            if (links.isEmpty()) return emptyList()
+            resolveChain(links.first().oldIk, links)
+            val new = links.dropWhile { l -> followed.any { it.sameLink(l) } }
+            resolveChain(current, new)
+            val left = followed.mapTo(mutableListOf()) { it.oldIk }
+            for (l in new) {
+                left += l.oldIk
+                if (left.any { Ed25519.equalPublic(it, l.newIk) }) throw CryptoException.Signature("ik_rollback")
+            }
+            return new
+        }
     }
+
+    /** The same link (§3.4): the same old and new identity key and KEM key. */
+    private fun sameLink(o: Rotation): Boolean =
+        Ed25519.equalPublic(oldIk, o.oldIk) && Ed25519.equalPublic(newIk, o.newIk) && newKem == o.newKem
 }

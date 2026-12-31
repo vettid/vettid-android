@@ -194,6 +194,9 @@ private fun optToken(o: JsonObject, name: String): String? {
     return t
 }
 
+/** `rotations` comes in a reconnect (§6.6) and, since 0.85.0, in a rekey (§3.4.1 S8). */
+internal val Purpose.takesRotations: Boolean get() = this == Purpose.RECONNECT || this == Purpose.REKEY
+
 private fun parseRotations(o: JsonObject): List<Rotation>? {
     val arr = o.optArray("rotations") ?: return null
     if (arr.size > HsLimits.MAX_ROTATIONS) throw CryptoException.Format("rotations")
@@ -250,7 +253,7 @@ class HsInit(
         checkTokenRule(rr, reconnectToken)
         Suite.validateOffer(suites)
         if (profile != null && !(purpose.isPairing || purpose == Purpose.CONNECTION)) throw CryptoException.Format("profile")
-        if (rotations.isNotEmpty() && purpose != Purpose.RECONNECT) throw CryptoException.Format("rotations")
+        if (rotations.isNotEmpty() && !purpose.takesRotations) throw CryptoException.Format("rotations")
         if (rotations.size > HsLimits.MAX_ROTATIONS) throw CryptoException.Format("rotations")
         if (deviceAttest != null && purpose != Purpose.APP) throw CryptoException.Format("device_attest")
         if (apiKey != null && (purpose != Purpose.APP || apiKey.isEmpty() || apiKey.size > MAX_API_KEY)) {
@@ -301,7 +304,7 @@ class HsInit(
                 StrictJson.compactObject(raw)
             }
             val rotations = parseRotations(o)
-            if (rotations != null && purpose != Purpose.RECONNECT) throw CryptoException.Format("rotations")
+            if (rotations != null && !purpose.takesRotations) throw CryptoException.Format("rotations")
             val init = HsInit(
                 purpose = purpose,
                 ctx = o.string("ctx"),
@@ -345,7 +348,7 @@ class HsResp(
         checkTokenRule(tr, token)
         checkTokenRule(rr, reconnectToken)
         if (suite !in 0..255 || sig.size != Suite.ED25519_SIGNATURE_SIZE) throw CryptoException.Format("hs.resp")
-        if (rotations.isNotEmpty() && p != Purpose.RECONNECT) throw CryptoException.Format("rotations")
+        if (rotations.isNotEmpty() && !p.takesRotations) throw CryptoException.Format("rotations")
         if (rotations.size > HsLimits.MAX_ROTATIONS) throw CryptoException.Format("rotations")
         checkSasField(p, sasNonce, "sas_nonce")
     }
@@ -366,7 +369,7 @@ class HsResp(
         fun parse(body: ByteArray, p: Purpose): HsResp {
             val o = StrictJson.parseObject(body)
             val rotations = parseRotations(o)
-            if (rotations != null && p != Purpose.RECONNECT) throw CryptoException.Format("rotations")
+            if (rotations != null && !p.takesRotations) throw CryptoException.Format("rotations")
             val r = HsResp(
                 token = optToken(o, "token"),
                 reconnectToken = optToken(o, "reconnect_token"),
