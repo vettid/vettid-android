@@ -384,9 +384,15 @@ class OwnerCheckManager(
 
     /** One try less in the estimate (never below 0); the new estimate. */
     private fun spendEstimate(): Int {
-        estimate = (estimate - 1).coerceAtLeast(0)
-        return estimate
+        synchronized(setLock) {
+            order.spent()
+            estimate = (estimate - 1).coerceAtLeast(0)
+            return estimate
+        }
     }
+
+    /** No count is known: none was read since. */
+    private fun forgetEstimate() = synchronized(setLock) { estimate = 0 }
 
     /** The relay connection came back (called by the vault manager). */
     fun onRelayReconnected() {
@@ -464,7 +470,14 @@ class OwnerCheckManager(
                 idleLockAt = instant(n.idleLockAt) ?: base.idleLockAt,
             ),
             // Its ts is kept only when it is taken (in the step that publishes it, before it is saved).
-            stale = { before(m.ts).also { over -> if (!over) heldTs = m.ts } },
+            stale = {
+                before(m.ts).also { over ->
+                    if (!over) {
+                        heldTs = m.ts
+                        order.gated()
+                    }
+                }
+            },
         )
     }
 
@@ -478,7 +491,7 @@ class OwnerCheckManager(
             val base = v ?: unknownHeld()
             set(
                 base.copy(state = if (base.holdOff(now())) OwnerCheckState.DUE else OwnerCheckState.HELD),
-                stale = { answeredAt != null && before(answeredAt) },
+                stale = { (answeredAt != null && before(answeredAt)).also { over -> if (!over) order.gated() } },
             )
         }
         scope.launch { runCatching { refreshOwnerCheck() } }
@@ -492,7 +505,7 @@ class OwnerCheckManager(
         if (afterUnlock) {
             // An unlock or a start: a count is read next; until then none is known. A return to the foreground keeps the estimate,
             // and so does the unlock whose own count [afterUnlock] just read (ANDROID-PLAN 0.1.96, VAULT-MESSAGING 0.73.2).
-            if (!keepCount) estimate = 0
+            if (!keepCount) forgetEstimate()
             keepCount = false
             lockedOther = false // a lock before this open names no cause for one after it
             epoch.incrementAndGet()
@@ -519,7 +532,7 @@ class OwnerCheckManager(
     suspend fun afterUnlock(pin: String, password: String, generation: Int) {
         unlockPin = null
         markOpen()
-        estimate = 0
+        forgetEstimate()
         keepCount = false
         epoch.incrementAndGet()
         endIdleLocked()
@@ -580,7 +593,7 @@ class OwnerCheckManager(
     suspend fun afterCancelledRecovery(pin: String, password: String) {
         markOpen()
         // No count was read in this session: the check does not go out with the previous session's estimate (ANDROID-PLAN 0.1.96).
-        estimate = 0
+        forgetEstimate()
         keepCount = false
         val r = checkWith(pin, password, null, unlocksOwn = true)
         if (r != OwnerCheckOutcome.Passed) {
@@ -595,24 +608,28 @@ class OwnerCheckManager(
         readStatus()
     }
 
-    /**
-     * `vault.status`, read and shown. An answer asked for before a check that passed since is dropped, whatever it says,
-     * and asked for again at once: only one asked for after the pass says the state after it. (Each further turn takes a
-     * further pass.)
-     */
-    private suspend fun readStatus(): OwnerCheckView? {
-        while (true) {
-            val passesAtSend = checkPasses.get()
-            val v = readStatusOnce(passesAtSend, statusReads.incrementAndGet())
-            if (v != null || checkPasses.get() == passesAtSend) return v ?: view.value
-        }
-    }
+    /** [readFresh], or the view as it is when no answer could be shown; a first read that fails throws. */
+    private suspend fun readStatus(): OwnerCheckView? = readFresh() ?: view.value
 
     /**
-     * One read, the [number]th sent, [passesAtSend] passes known then: the view it gave, or null when it gave none (no
-     * owner check in the answer) or was dropped: a check passed since, or a read sent later was already taken.
+     * `vault.status`, read and shown: the view of an answer asked for since the call, or null when there is none. An answer
+     * asked for before a check that passed since is dropped, whatever it says, and so is an open one asked for before the
+     * vault said it is held; the status is asked for again at once, unless a later read already said the state since, or
+     * the vault was locked, wiped or unlocked meanwhile. (Each further turn takes a further pass or `vault.held`.) A further
+     * read that fails is no failure of the call: the vault did answer.
      */
-    private suspend fun readStatusOnce(passesAtSend: Int, number: Long): OwnerCheckView? {
+    private suspend fun readFresh(): OwnerCheckView? {
+        val epochAtStart = epoch.get()
+        var r = readStatusOnce()
+        while (r.again && epoch.get() == epochAtStart) r = attempt { readStatusOnce() }.getOrNull() ?: return null
+        return r.view
+    }
+
+    /** What one read gave: the view shown ([view], null: none), or [again]: dropped, and nothing newer is known. */
+    private class StatusRound(val view: OwnerCheckView?, val again: Boolean = false)
+
+    private suspend fun readStatusOnce(): StatusRound {
+        val sent = synchronized(setLock) { order.send() }
         val since = mark()
         val epochAtSend = epoch.get()
         val stamp = beginStatusRead()
@@ -625,14 +642,17 @@ class OwnerCheckManager(
         noteRelay(stamp, read.relayRefused) // (0.84.0) after the time scale, which the one re-read divides by
         presenceFromStatus(recovery)
         runCatching { onRecoveryStatus(recovery, since) }
-        val st = st0 ?: return null
-        val prev = view.value
+        return if (st0 == null) StatusRound(null) else publish(viewOf(st0), sent)
+    }
+
+    /** The view an owner check's status says. */
+    private fun viewOf(st: OwnerCheckStatus): OwnerCheckView {
         val state = when (st.state) {
             "held" -> OwnerCheckState.HELD
             "due" -> OwnerCheckState.DUE
             else -> OwnerCheckState.OK
         }
-        val v = OwnerCheckView(
+        return OwnerCheckView(
             state = state,
             deadline = instant(st.deadline),
             intervalSeconds = st.intervalSeconds ?: OwnerCheckView.MAX_INTERVAL_S,
@@ -640,23 +660,25 @@ class OwnerCheckManager(
             hold = st.hold,
             holdOffUntil = instant(st.holdOffUntil),
             // 0.19.0: the status says what is waiting; from an older vault only `vault.held` does.
-            waiting = if (state == OwnerCheckState.OK) null else st.waiting?.toCounts() ?: prev?.waiting,
+            waiting = if (state == OwnerCheckState.OK) null else st.waiting?.toCounts() ?: view.value?.waiting,
             // (Release L) As the vault computes it now; absent before L.
             idleLockAt = instant(st.idleLockAt),
         )
-        // Compared, counted and published in one step: neither a pass nor another read can come between.
-        val taken = set(
-            v,
-            stale = {
-                val over = checkPasses.get() != passesAtSend || number < statusTaken
-                if (!over) {
-                    statusTaken = number
-                    estimate = (OwnerCheckView.MAX_FAILURES - st.failures).coerceAtLeast(0)
-                }
-                over
-            },
-        )
-        return if (taken) v else null
+    }
+
+    /** Shows [v], the answer to the read [sent], if [order] takes it: decided, counted and published in one step. */
+    private fun publish(v: OwnerCheckView, sent: StatusOrder.Sent): StatusRound = synchronized(setLock) {
+        when (order.answered(sent, v.gated(now()))) {
+            StatusOrder.Verdict.TAKE -> {
+                // A check that failed since the read was sent may not be in its count: the lower one, never one too many.
+                estimate = if (order.spentSince(sent)) minOf(estimate, v.checksLeft) else v.checksLeft
+                set(v)
+                StatusRound(v)
+            }
+            StatusOrder.Verdict.SUPERSEDED -> StatusRound(view.value)
+            StatusOrder.Verdict.ASK_AGAIN -> StatusRound(null, again = true)
+            StatusOrder.Verdict.FORGOTTEN -> StatusRound(null)
+        }
     }
 
     override suspend fun check(pin: String, password: String, holdOff: HoldOff?): OwnerCheckOutcome =
@@ -671,6 +693,7 @@ class OwnerCheckManager(
         // (#17934) A PIN not of the vault's form is not sent: nothing counts toward the checks that lock the vault.
         if (!PinPolicy.wellFormed(pin)) return OwnerCheckOutcome.Failed(FailureKind.OTHER, PinPolicy.CODE_NOT_WELL_FORMED)
         val until = holdOff?.until?.let { clampHoldOff(it) }
+        val sent = synchronized(setLock) { order.send() }
         val outcome = try {
             val r = vaultGuard { ops().check(pin, password, if (holdOff != null) false else null, until?.toString()) }
             markOpen()
@@ -680,7 +703,7 @@ class OwnerCheckManager(
             lockedHere = false
             checkPassedForIdleLock()
             val deadline = instant(r.deadline)
-            set(
+            val shown = set(
                 OwnerCheckView(
                     state = OwnerCheckState.OK,
                     deadline = deadline,
@@ -696,8 +719,9 @@ class OwnerCheckManager(
                     counts = !unlocksOwn,
                     at = r.intervalSeconds?.let { deadline?.minusSeconds(TimeScales.divide(it, lastTimeScale)) },
                 ),
+                stale = { order.forgotten(sent) }, // of a vault this phone has forgotten since
             )
-            onPassed()
+            if (shown) onPassed()
             OwnerCheckOutcome.Passed
         } catch (e: VaultFailure) {
             failed(e)
@@ -720,16 +744,13 @@ class OwnerCheckManager(
      * whether it is only the app's estimate ([estimate], ANDROID-PLAN 0.1.95): the read after the failure did not come.
      */
     private suspend fun checksLeftAfterFailure(): Pair<Int?, Boolean> {
-        val before = view.value
-        val after = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { runCatching { readStatus() }.getOrNull() }
-        val fresh = after != null && after !== before
+        val after = withTimeoutOrNull(STATUS_AFTER_FAILURE_MS) { runCatching { readFresh() }.getOrNull() }
         // The tenth failure locks the vault (§3.6.4), whether or not `vault.locking` has arrived yet (ANDROID-PLAN 0.1.93):
         // marked only from a fresh `vault.status`, never from the estimate below.
-        if (fresh && after != null && after.checksLeft <= 0) markLocked(causeKnown = true)
-        if (fresh) return after?.checksLeft to false
+        if (after != null && after.checksLeft <= 0) markLocked(causeKnown = true)
+        if (after != null) return after.checksLeft to false
         // Only a count the vault gave is kept in the view and on disk; the estimate lives in [estimate] alone.
-        spendEstimate()
-        return estimate to true
+        return spendEstimate() to true
     }
 
     /** A backoff's wait: the error body's `retry_after` (VAULT-MESSAGING 0.17.0 §3.6.1, §10.1); 0 from older vaults. */
@@ -878,7 +899,8 @@ class OwnerCheckManager(
     }
 
     /** Forgets everything (a wipe, a deleted vault). */
-    fun clear() {
+    fun clear() = synchronized(setLock) {
+        order.cleared()
         unlockPin = null
         newEpoch()
         passedAt = null
@@ -899,6 +921,7 @@ class OwnerCheckManager(
         lockedHere = false
         idleSettingFlow.value = null
         runCatching { persist(ByteArray(0)) }
+        Unit
     }
 
     // --- state ---
@@ -923,17 +946,8 @@ class OwnerCheckManager(
      */
     private class Pass(val counts: Boolean, val at: Instant?, val here: Boolean = false)
 
-    /**
-     * Every check passed, here or on another device (an unlock's own included): a `vault.status` read sent before the
-     * latest pass says nothing of the state after it ([readStatus]).
-     */
-    private val checkPasses = java.util.concurrent.atomic.AtomicInteger()
-
-    /** The `vault.status` reads sent, numbered in their order. */
-    private val statusReads = java.util.concurrent.atomic.AtomicLong()
-
-    /** The number of the newest read shown: the answer to an earlier one never replaces it. Under [setLock]. */
-    private var statusTaken = 0L
+    /** Which `vault.status` answer is shown. Under [setLock]. */
+    private val order = StatusOrder()
 
     /**
      * When the latest pass known was, on the vault's clock (null: none known): a `vault.held` or an `owner_check_required`
@@ -960,17 +974,20 @@ class OwnerCheckManager(
             if (view.value?.gated(t) == true && !v.gated(t)) runCatching { onLift(liftTime(v, pass)) }
             val passes = if (pass?.counts == true) passCount.incrementAndGet() else passCount.get()
             view.value = v.copy(passes = passes)
+            // Kept in the same step, so that a [clear] is never followed by the write of what it forgot.
+            // Before the deadline the idle lock's time is the deadline plus the value in force (§3.6.8).
+            val d = v.deadline
+            if (v.state == OwnerCheckState.OK && d != null && now().isBefore(d)) {
+                v.idleAfterSeconds?.let { idleAfterKnown = it }
+            }
+            val idle = idleFlow.value
+            val saved = Saved.of(v, heldTs).copy(
+                presenceUnrecorded = presenceFlow.value, presenceCheckAt = presenceCheckAt?.toString(),
+                idleLocked = idle != null, idleAfter = idle?.afterSeconds, idleInForce = idleInForce,
+                idleAfterKnown = idleAfterKnown, lockedHere = lockedHere,
+            )
+            runCatching { persist(json.encodeToString(Saved.serializer(), saved).toByteArray()) }
         }
-        // Before the deadline the idle lock's time is the deadline plus the value in force (§3.6.8).
-        val d = v.deadline
-        if (v.state == OwnerCheckState.OK && d != null && now().isBefore(d)) v.idleAfterSeconds?.let { idleAfterKnown = it }
-        val idle = idleFlow.value
-        val saved = Saved.of(v, heldTs).copy(
-            presenceUnrecorded = presenceFlow.value, presenceCheckAt = presenceCheckAt?.toString(),
-            idleLocked = idle != null, idleAfter = idle?.afterSeconds, idleInForce = idleInForce,
-            idleAfterKnown = idleAfterKnown, lockedHere = lockedHere,
-        )
-        runCatching { persist(json.encodeToString(Saved.serializer(), saved).toByteArray()) }
         return true
     }
 
@@ -991,7 +1008,7 @@ class OwnerCheckManager(
 
     /** Under [setLock]: [pass] happened; [passedAt] only ever moves forward. */
     private fun notePass(pass: Pass) {
-        checkPasses.incrementAndGet()
+        order.passed()
         estimate = OwnerCheckView.MAX_FAILURES // a passed check ends the run of failures
         pass.at?.let { at -> if (passedAt?.isAfter(at) != true) passedAt = at }
     }

@@ -657,6 +657,137 @@ class OwnerCheckManagerTest {
         assertEquals("7 from the newer, less this one", 6, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
     }
 
+    private val open13 = OwnerCheckStatus("ok", "2026-10-06T13:00:00Z", 86_400, hold = true)
+    private val held11 = OwnerCheckStatus("held", "2026-10-06T11:00:00Z", 86_400, hold = true)
+
+    /** A read answered after the phone forgot the vault (a sign-out, a wipe) shows and keeps nothing, and isn't sent again. */
+    @Test
+    fun aReadAnsweredAfterAClearShowsAndKeepsNothing() = runTest {
+        val ops = Ops().apply { status = open13; answerAsAsked = true }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val stale = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
+        awaitReads(ops, 2)
+        m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-07T12:00:00Z"}"""))
+        m.clear()
+        gate.complete(Unit)
+        stale.await()
+        assertEquals(null, m.ownerCheck.value)
+        assertEquals("not asked again", 2, ops.reads)
+        assertEquals("nothing on disk", 0, stored!!.size)
+    }
+
+    /** The same for a check answered after it: no view, nothing kept, and no pass told. */
+    @Test
+    fun aCheckAnsweredAfterAClearShowsAndKeepsNothing() = runTest {
+        val ops = Ops().apply { status = held11 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.firstCheckGate = gate
+        val check = this.async(Dispatchers.Default) { m.check("975310", "pw", null) }
+        val end = System.nanoTime() + AWAIT_NS
+        while (synchronized(ops.checks) { ops.checks.isEmpty() } && System.nanoTime() < end) Thread.sleep(SETTLE_MS)
+        m.clear()
+        gate.complete(Unit)
+        check.await()
+        assertEquals(null, m.ownerCheck.value)
+        assertEquals("nothing on disk", 0, stored!!.size)
+        assertEquals(0, passedCalls)
+    }
+
+    /** A read from before a pass isn't sent again when a read from after the pass was already shown. */
+    @Test
+    fun aDroppedReadIsNotResentWhenANewerOneSaidTheStateSinceThePass() = runTest {
+        val ops = Ops().apply { status = held11; answerAsAsked = true }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val stale = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
+        awaitReads(ops, 2)
+        ops.statusGate = null
+        assertEquals(OwnerCheckOutcome.Passed, m.check("975310", "pw", null))
+        ops.status = OwnerCheckStatus("ok", "2026-10-07T12:00:30Z", 86_400, hold = true)
+        m.refreshOwnerCheck()
+        gate.complete(Unit)
+        stale.await()
+        assertEquals(3, ops.reads)
+        assertEquals(Instant.parse("2026-10-07T12:00:30Z"), m.ownerCheck.value!!.deadline)
+    }
+
+    /** The vault answered the probe: it is open, though the answer was dropped for a pass and the next read failed. */
+    @Test
+    fun aProbeWhoseAnswerIsDroppedAndNextReadFailsFoundTheVaultOpen() = runTest {
+        val ops = Ops().apply { status = held11; answerAsAsked = true }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val probe = this.async(Dispatchers.Default) { m.probeVault(lockCauseKnown = false) }
+        awaitReads(ops, 2)
+        m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-07T12:00:00Z"}"""))
+        ops.statusDown = true
+        gate.complete(Unit)
+        assertEquals(VaultProbe.OPEN, probe.await())
+        assertEquals("the pass stands", OwnerCheckState.OK, m.ownerCheck.value!!.state)
+    }
+
+    /** An open answer asked for before a `vault.held` doesn't end the hold it said; the status is read again. */
+    @Test
+    fun anOpenStatusSentBeforeAVaultHeldIsDroppedAndReadAgain() = runTest {
+        val ops = Ops().apply {
+            status = OwnerCheckStatus("ok", "2026-10-06T12:00:01Z", 86_400, hold = true)
+            answerAsAsked = true
+        }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val stale = this.async(Dispatchers.Default) { runCatching { m.refreshOwnerCheck() } }
+        awaitReads(ops, 2)
+        m.onEvent(event("vault.held", """{"waiting":{"messages":4}}"""))
+        val held = m.ownerCheck.value!!
+        ops.statusDown = true // the read after it finds no vault
+        gate.complete(Unit)
+        stale.await()
+        assertEquals("the hold and its counts stand", held, m.ownerCheck.value)
+        assertEquals(4, held.waiting!!.messages)
+        ops.statusDown = false
+        // A held answer from before a `vault.held` is no contradiction: it is shown, without a further read.
+        val again = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.status = held11
+        ops.statusGate = again
+        val before = ops.reads
+        val read = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
+        awaitReads(ops, before + 1)
+        m.onEvent(event("vault.held", """{"waiting":{"messages":5}}""", ts = now.plusSeconds(1)))
+        again.complete(Unit)
+        read.await()
+        assertEquals(before + 1, ops.reads)
+        assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
+    }
+
+    /** A read sent before a check that went unanswered never gives its try back: the lower count stands. */
+    @Test
+    fun aReadSentBeforeAnUnansweredCheckLeavesItsTrySpent() = runTest {
+        val ops = Ops().apply { status = held11; answerAsAsked = true }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val read = this.async(Dispatchers.Default) { m.refreshOwnerCheck() }
+        awaitReads(ops, 2)
+        ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
+        assertEquals(9, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
+        gate.complete(Unit)
+        read.await()
+        ops.statusGate = null
+        assertEquals("9, less this one", 8, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
+    }
+
     /**
      * An `owner_check_required` answer and a `vault.held` from before the latest pass (the vault's clock: the answer's `ts`,
      * the pass's deadline less its interval, or another device's event `ts`) change no state; later ones do.
@@ -1060,7 +1191,8 @@ class OwnerCheckManagerTest {
         assertEquals(OwnerCheckOutcome.Passed, m.check("975310", "pw", null))
         ops.statusDown = true // the read after the pass finds no vault
         gate.complete(Unit)
-        assertTrue("the read after the pass was sent, and failed", stale.await().isFailure)
+        assertTrue("the vault did answer", stale.await().isSuccess)
+        assertEquals("asked again after the pass", 2, ops.reads)
         ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
         assertEquals("10 from the pass, less this one", 9, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
     }
