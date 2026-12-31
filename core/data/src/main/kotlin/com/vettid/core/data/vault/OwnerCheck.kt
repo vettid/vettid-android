@@ -54,6 +54,11 @@ data class OwnerCheckView(
      * value is a check that ended the held or due state: the asks still waiting are notified once. Memory only.
      */
     val passes: Int = 0,
+    /**
+     * Tries spent since the vault said [failures] (a failed check, or one that got no answer and may have counted), which
+     * the screens take off ([checksLeftShown]). Memory only: the phone's file keeps the vault's count alone.
+     */
+    val spentSince: Int = 0,
 ) {
     /**
      * How long past the deadline the vault locks itself, as it last said ([idleLockAt] − [deadline], on the vault's
@@ -84,6 +89,18 @@ data class OwnerCheckView(
 
     /** Failed checks left before the vault locks (10 − `failures`, §3.6.5). */
     val checksLeft: Int get() = (MAX_FAILURES - failures).coerceAtLeast(0)
+
+    /**
+     * The checks left for a screen that shows no answer's own count: [checksLeft] less the tries spent since it was read, so
+     * never a higher count than the member was told last. 0 only when the vault said so (it opens after the tenth failure with
+     * its count kept, and the next one locks it again, §3.6.4). Null: none failed, or an estimate says none may be left, which
+     * no screen says.
+     */
+    val checksLeftShown: Int?
+        get() = if (checksLeft == 0) 0 else (checksLeft - spentSince).takeIf { it in 1 until MAX_FAILURES }
+
+    /** By the estimate only, none may be left: no count at all is shown then, an earlier answer's neither. */
+    val maybeNoneLeft: Boolean get() = checksLeft in 1..spentSince
 
     companion object {
         const val MAX_FAILURES = 10

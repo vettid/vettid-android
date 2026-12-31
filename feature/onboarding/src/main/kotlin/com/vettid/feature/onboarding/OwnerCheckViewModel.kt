@@ -138,6 +138,27 @@ data class OwnerCheckUiState(
             password.isNotEmpty() && !passedTick && !awaitingDropped
 
     /**
+     * The checks left under the entries: the last answer's own count, or the view's; the lower one when a check that failed
+     * elsewhere has changed the view since that answer. Null: none is shown.
+     */
+    val checksLeft: Int?
+        get() {
+            val answers = when (val m = message) {
+                is OwnerCheckMessage.BadPin -> m.checksLeft
+                is OwnerCheckMessage.BadPassword -> m.checksLeft
+                else -> null
+            }
+            return lowest(answers).takeIf { unlockedWrong == null && !locked && watch == LockWatch.NONE }
+        }
+
+    /** [unlockedWrong] as it is told: the lower of it and the view's count, as for [checksLeft]. */
+    val unlockedWrongLeft: Int?
+        get() = unlockedWrong?.takeIf { !locked }?.let { lowest(it) }
+
+    private fun lowest(answers: Int?): Int? =
+        listOfNotNull(answers, view?.checksLeftShown).minOrNull()?.takeIf { view?.maybeNoneLeft != true }
+
+    /**
      * (ANDROID-PLAN 0.1.124) A check is with the vault: "Checking with your vault…" in place of the entries, and the back gesture
      * is ignored (the request cannot be taken back).
      */
