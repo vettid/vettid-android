@@ -3407,6 +3407,50 @@ class OwnerCheckManagerTest {
         advanceUntilIdle()
     }
 
+    /** Nor is a status read. */
+    @Test
+    fun aStatusIsNotReadOnceTheVaultIsForgotten() = runTest {
+        val ops = Ops().apply { status = held11 }
+        val m = manager(ops)
+        onOps = {
+            onOps = null
+            m.clear()
+        }
+        assertTrue(runCatching { m.refreshOwnerCheck() }.isFailure)
+        assertEquals(0, ops.reads)
+    }
+
+    /** This phone's own pass ends every refusal before it: a later hold ends with another device's pass, whatever that refusal said. */
+    @Test
+    fun aRefusalFromBeforeThisPhonesPassHoldsNoLaterPassBack() = runTest {
+        val ops = Ops().apply { status = open13 }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        m.onRequired(now.plusSeconds(60))
+        assertEquals(OwnerCheckOutcome.Passed, m.check("975310", "pw", null))
+        advanceUntilIdle()
+        ops.status = held11
+        m.refreshOwnerCheck()
+        ops.statusDown = true
+        m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T14:00:00Z"}"""))
+        assertEquals(OwnerCheckState.OK, m.ownerCheck.value!!.state)
+        advanceUntilIdle()
+    }
+
+    /** A status that ends the presence notice is kept, also when it says nothing of the check itself. */
+    @Test
+    fun aPresenceNoticeEndedByAStatusStaysEndedAfterARestart() = runTest {
+        val ops = Ops().apply { presentRecorded = false }
+        val m = manager(ops)
+        m.check("975310", "pw", null)
+        assertTrue(manager(Ops()).presenceUnrecorded.value)
+        ops.presentRecordedAt = "2027-01-01T00:00:00Z"
+        m.refreshOwnerCheck()
+        assertFalse(m.presenceUnrecorded.value)
+        assertFalse(manager(Ops()).presenceUnrecorded.value)
+        advanceUntilIdle()
+    }
+
     /** A wait the vault asked for is of the vault the check was sent to. */
     @Test
     fun aBackoffAfterASignOutIsNotTold() = runTest {

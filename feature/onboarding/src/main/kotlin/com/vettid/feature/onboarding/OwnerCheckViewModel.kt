@@ -155,7 +155,8 @@ data class OwnerCheckUiState(
     val unlockedWrongLeft: Int?
         get() = unlockedWrong?.takeIf { !locked }?.let { lowest(it) }
 
-    private fun lowest(answers: Int?): Int? = listOfNotNull(answers, view?.checksLeftShown).minOrNull()
+    private fun lowest(answers: Int?): Int? =
+        listOfNotNull(answers, view?.checksLeftShown).minOrNull()?.takeIf { view?.maybeNoneLeft != true }
 
     /**
      * (ANDROID-PLAN 0.1.124) A check is with the vault: "Checking with your vault…" in place of the entries, and the back gesture

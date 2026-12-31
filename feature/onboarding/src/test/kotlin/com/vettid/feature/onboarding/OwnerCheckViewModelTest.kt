@@ -188,5 +188,10 @@ class OwnerCheckViewModelTest {
         assertEquals(null, s.copy(unlockedWrong = 8).checksLeft)
         assertEquals(null, s.copy(locked = true, unlockedWrong = 8).unlockedWrongLeft)
         assertEquals(null, s.copy(watch = LockWatch.CHECKING).checksLeft)
+        // By the estimate none may be left: the earlier answer's count is not told any more.
+        val last = OwnerCheckUiState(view = view.copy(failures = 9), message = OwnerCheckMessage.BadPassword(1))
+        assertEquals(1, last.checksLeft)
+        assertEquals(null, last.copy(view = view.copy(failures = 9, spentSince = 1)).checksLeft)
+        assertEquals("the vault's own", 0, last.copy(view = view.copy(failures = 10, spentSince = 1)).checksLeft)
     }
 }

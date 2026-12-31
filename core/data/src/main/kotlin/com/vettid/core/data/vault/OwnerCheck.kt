@@ -99,6 +99,9 @@ data class OwnerCheckView(
     val checksLeftShown: Int?
         get() = if (checksLeft == 0) 0 else (checksLeft - spentSince).takeIf { it in 1 until MAX_FAILURES }
 
+    /** By the estimate only, none may be left: no count at all is shown then, an earlier answer's neither. */
+    val maybeNoneLeft: Boolean get() = checksLeft in 1..spentSince
+
     companion object {
         const val MAX_FAILURES = 10
 
