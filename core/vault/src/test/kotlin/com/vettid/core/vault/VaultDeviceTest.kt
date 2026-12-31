@@ -8924,6 +8924,31 @@ class VaultDeviceTest {
         }
     }
 
+    /** A single look cut with a message handed to it: the next look proves nothing until that lease ended. */
+    @Test
+    fun aSingleLookThatWasCutHidesTheMailbox() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k1, k2) = listOf(VaultKeys(), VaultKeys())
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            val gate = java.util.concurrent.CountDownLatch(1).also { leaseGate = it }
+            queued.add(v.seal("test.event", "{}"))
+            val look = launch(Dispatchers.IO) { d.collectOnce() }
+            while (queued.isNotEmpty()) kotlinx.coroutines.delay(10)
+            look.cancel()
+            look.join()
+            gate.countDown()
+            leaseGate = null
+            assertEquals(0, d.pollOnce())
+            assertEquals("cut", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            elapsed += 90_000
+            assertEquals(0, d.pollOnce())
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
+        }
+    }
+
     /** A late rekey under the key the vault left starts no such day; one made after the vault moved does. */
     @Test
     fun aLateRekeyUnderTheOldKeyIsNotCounted() = runBlocking<Unit> {
