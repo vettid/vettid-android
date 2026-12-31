@@ -95,6 +95,7 @@ class RekeyRotationsVectorsTest {
                 assertEquals("$name: the KEM key it says is the last link's", d.str("final_kem_b64"), from.str("kem"))
             }
             val fin = d.b64("hs_fin_envelope_b64")
+            finIsRefusedUnderTheKeyLeft(name, c, responder, fin)
             val done = responder.handleFin(fin, vaultRelay, now(c)).epoch
             val want = d.sub("new_epoch")
             assertBytes("$name epoch_id", want.hex("epoch_id_hex"), done.id)
@@ -105,6 +106,17 @@ class RekeyRotationsVectorsTest {
             assertBytes("$name kid_r2i", want.hex("kid_r2i_hex"), Envelope.parse(sent).recipientKid!!.bytes())
             Envelope.openSession(Envelope.parse(sent), want.hex("k_r2i_hex"))
         }
+    }
+
+    /** Where the vault's key moved: its `hs.fin` is not accepted under the key this side held before the links. */
+    private fun finIsRefusedUnderTheKeyLeft(name: String, c: JsonObject, responder: Responder, fin: ByteArray) {
+        val (left, final) = c.string("responder_stored_vault_ik_b64") to c.string("final_ik_b64")
+        if (name == "resp_one_link" || left == final) return
+        val state = String(responder.export())
+        assertTrue("$name: the state holds the final key", state.contains("\"verify_ik\":\"$final\""))
+        val under = Responder.import(state.replace("\"verify_ik\":\"$final\"", "\"verify_ik\":\"$left\"").toByteArray())
+        val e = runCatching { under.handleFin(fin, vaultRelay, now(c)) }.exceptionOrNull()
+        assertTrue("$name under the key left: $e", e is CryptoException.Signature)
     }
 
     @Test
