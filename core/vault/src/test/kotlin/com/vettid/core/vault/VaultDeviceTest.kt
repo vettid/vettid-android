@@ -8531,6 +8531,7 @@ class VaultDeviceTest {
             d.handle(v.rotateNotice(listOf(link(k0, k2))))
             assertTrue(runCatching { d.replacingKeys { throw VaultOpException("credential.rotate", "bad_password", "") } }.isFailure)
             assertEquals("refused", conflict, d.vaultKeys.value)
+            assertNull("a link followed later is not its doing", savedState(store).vault!!.conflictAsked)
             d.replacingKeys { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
             assertEquals("another one said meanwhile", conflict, d.vaultKeys.value)
             assertTrue(runCatching { d.replacingKeys { throw java.io.IOException("no answer") } }.isFailure)
@@ -8619,14 +8620,17 @@ class VaultDeviceTest {
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, told())
             // Its repair is under way: answered, but not renewed before the hs.fin; a day without one says it again.
             val links = listOf(link(k0, k1), link(k1, k2))
-            d.handle(v.msg(v.rekeyAs(d, k2, links).envelope()))
-            nextDeposit()
+            val ini = v.rekeyAs(d, k2, links)
+            d.handle(v.msg(ini.envelope()))
+            val answer = nextDeposit().second
             assertEquals("answered", VaultDevice.VaultKeys.FINE, told())
+            assertFalse("its hs.fin may come: the mailbox is read again before", savedState(store).vault!!.refusedProved)
             ahead(java.time.Duration.ofHours(25))
             assertEquals("a day without its hs.fin", VaultDevice.VaultKeys.UNCONFIRMED, told())
-            renews(d, v, v.rekeyAs(d, k2, links))
+            d.handle(v.msg(ini.handleResp(answer, d.relayAddr.pk(), deviceNow()).fin)) // more than a day late
             assertEquals("renewed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
             assertNull(savedState(store).vault!!.refusedSinceMs)
+            assertFalse("the next time is judged anew", savedState(store).vault!!.refusedProved)
         }
     }
 

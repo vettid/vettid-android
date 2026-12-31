@@ -509,7 +509,7 @@ class VaultDevice private constructor(
         val r = try {
             send()
         } catch (e: VaultOpException) {
-            if (!e.resent) quietly { setConflictAsked { null } } // sent twice, it may speak of the second alone
+            quietly { setConflictAsked { null } }
             throw e
         }
         quietly {
