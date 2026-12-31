@@ -42,6 +42,7 @@ class GetTheUpdatePlacesTest {
                 onAccount = {},
                 alarm = null,
                 relayRefused = false,
+                vaultKeys = com.vettid.core.vault.VaultDevice.VaultKeys.FINE,
                 deletionBanner = { false },
             )
         }

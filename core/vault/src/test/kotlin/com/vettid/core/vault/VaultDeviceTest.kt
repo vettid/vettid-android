@@ -44,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -145,6 +146,10 @@ class VaultDeviceTest {
     @Volatile
     private var dropCollect = false
 
+    /** The `wait` of the last collect served from [queued]. */
+    @Volatile
+    private var lastCollectWait: String? = null
+
     /** How many of the next collects (GET) are refused: a 429, then 503s. */
     private val refuseCollects = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -179,7 +184,7 @@ class VaultDeviceTest {
 
         fun tokenFor(
             d: VaultDevice,
-        ) = DepositTokens.mintStanding(relayKey, RelayAuth.encodeKey(d.relayAddr.pk()), d.relayAddr.url, Instant.now())
+        ) = DepositTokens.mintStanding(relayKey, RelayAuth.encodeKey(d.relayAddr.pk()), d.relayAddr.url, Instant.now(), tokenLife)
 
         fun msg(payload: ByteArray, from: String = sender) = RelayMessage(Ulid.new(), "", from, null, payload)
 
@@ -297,6 +302,7 @@ class VaultDeviceTest {
                     path == "/v1/mailbox" && request.method == "GET" && refuseCollect != null ->
                         MockResponse.Builder().code(403).body("""{"code":"$refuseCollect","message":""}""").build()
                     path == "/v1/mailbox" && request.method == "GET" && serveMailbox -> {
+                        lastCollectWait = request.url.queryParameter("wait")
                         val m = queued.poll(200, TimeUnit.MILLISECONDS)
                         // A collect that leased a message and has not delivered it yet ([leaseGate]).
                         if (m != null) leaseGate?.await(10, TimeUnit.SECONDS)
@@ -346,6 +352,9 @@ class VaultDeviceTest {
     /** How far the phone's wall clock is ahead of real time (milliseconds), for a vault answer stamped minutes later. */
     @Volatile
     private var clockAheadMs = 0L
+
+    /** How long the vault's tokens live: longer in a test that lets more than their 30 days pass with none replaced. */
+    private var tokenLife = DepositTokens.STANDING_TTL
 
     private val phoneClock = object : java.time.Clock() {
         override fun getZone(): java.time.ZoneId = java.time.ZoneOffset.UTC
@@ -8153,6 +8162,12 @@ class VaultDeviceTest {
         clockAheadMs += d.toMillis()
     }
 
+    /** [d] passes, on the phone's wall clock and its monotonic one. */
+    private fun passes(d: java.time.Duration) {
+        ahead(d)
+        elapsed += d.toMillis()
+    }
+
     private fun message(text: String = "hi", at: Instant = deviceNow()) = Inner(
         id = Ulid.new(), type = "message.new", ts = at,
         body = """{"connection_id":"c1","message_id":"m1","direction":"in","text":"$text","sent_at":"x"}""".toByteArray(),
@@ -8163,9 +8178,10 @@ class VaultDeviceTest {
         d: VaultDevice,
         under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
         at: Instant = deviceNow(),
+        relay: com.vettid.core.crypto.session.RelayAddr = principal().relay,
     ) = Initiator.create(
         InitiatorConfig(
-            purpose = Purpose.REKEY, ctx = "", identity = ik, staticKem = kem.publicKey, relay = principal().relay,
+            purpose = Purpose.REKEY, ctx = "", identity = ik, staticKem = kem.publicKey, relay = relay,
             responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
             policy = Policy.VAULT_TO_DEVICE, now = at,
         ),
@@ -8222,19 +8238,22 @@ class VaultDeviceTest {
         links: List<Rotation>,
         kem: KemPrivateKey = keys.kem,
         under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
+        at: Instant = deviceNow(),
+        relay: com.vettid.core.crypto.session.RelayAddr = principal().relay,
     ) = Initiator.create(
         InitiatorConfig(
-            purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = principal().relay,
+            purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = relay,
             responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
-            policy = Policy.VAULT_TO_DEVICE, now = deviceNow(), rotations = links,
+            policy = Policy.VAULT_TO_DEVICE, now = at, rotations = links,
         ),
     )
 
-    private fun FakeVault.rotateNotice(links: List<Rotation>, withLinks: Boolean = true) = seal(
-        "identity.rotate",
-        JsonBuilder().raw("rotation", links.last().marshal())
-            .apply { if (withLinks) raw("rotations", JsonBuilder.array(links.map { it.marshal() })) }.build(),
-    )
+    private fun FakeVault.rotateNotice(links: List<Rotation>, withLinks: Boolean = true, at: Instant = deviceNow()): RelayMessage {
+        val body = JsonBuilder().raw("rotation", links.last().marshal())
+            .apply { if (withLinks) raw("rotations", JsonBuilder.array(links.map { it.marshal() })) }.build()
+        val inner = Inner(id = Ulid.new(), type = "identity.rotate", ts = at, body = body.toByteArray())
+        return msg(keyring.current()!!.seal(inner))
+    }
 
     /** The device answers [ini] and takes its `hs.fin`: the session is renewed. */
     private suspend fun renews(d: VaultDevice, v: FakeVault, ini: Initiator) {
@@ -8320,7 +8339,6 @@ class VaultDeviceTest {
             refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(other, k2))), old)
             refuses("another end", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1))), old)
             refuses("another kem", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), kem = other.kem), old)
-            refuses("back again", d, v, v.rekeyAs(d, k0, listOf(link(k0, k1), link(k1, k0))), old)
             val l = link(k0, k1)
             val forged = Rotation.parse(StrictJson.parseObject(l.marshal().replace(Base64s.encodeStd(k1.kem.publicKey.bytes()), Base64s.encodeStd(other.kem.publicKey.bytes())).toByteArray()))
             refuses("a changed link", d, v, v.rekeyAs(d, k1, listOf(forged), kem = other.kem), old)
@@ -8333,13 +8351,18 @@ class VaultDeviceTest {
             refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
             // Also not by a new link, after a restart: the record of the keys left is stored.
             val again = VaultDevice.load(config(store), secrets)!!
-            refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, link(k1, k0))), k1.ik.publicKey)
-            again.handle(v.rotateNotice(listOf(link(k1, k0))))
-            assertArrayEquals("nor by a notice", k1.ik.publicKey, again.vaultIdentityKey())
-            again.handle(v.rotateNotice(listOf(l, link(k1, k2))))
+            val next = link(k1, k2)
+            again.handle(v.rotateNotice(listOf(l, next)))
             assertArrayEquals(k2.ik.publicKey, again.vaultIdentityKey())
+            refuses("back by a new link", again, v, v.rekeyAs(again, k0, listOf(l, next, link(k2, k0))), k2.ik.publicKey)
+            again.handle(v.rotateNotice(listOf(link(k2, k0))))
+            assertArrayEquals("nor by a notice", k2.ik.publicKey, again.vaultIdentityKey())
             refuses("links that end at a key left", again, v, v.rekeyAs(again, k2, listOf(l), kem = k1.kem), k2.ik.publicKey)
             assertEquals("the KEM key moves too", Base64s.encodeStd(k2.kem.publicKey.bytes()), savedState(store).vault!!.kem)
+            // There and back in one message. (Its links stay seen, so this device is its own.)
+            val (d2, v2) = pairedDevice(this)
+            val first = VaultKeys(v2.ik, v2.kem)
+            refuses("back again", d2, v2, v2.rekeyAs(d2, first, listOf(link(first, k1), link(k1, first))), v2.ik.publicKey)
         }
     }
 
@@ -8457,6 +8480,521 @@ class VaultDeviceTest {
             r.d.handle(r.v.msg(res.fin))
             assertArrayEquals(res.epoch.id, r.d.currentEpochId)
             assertArrayEquals(k1.ik.publicKey, r.d.vaultIdentityKey())
+        }
+    }
+
+    /**
+     * §3.4.1 rule C: two new keys for one of the vault's keys. The first stays, the second is refused, whatever message brings
+     * it, and the member is told across a restart until they replaced the keys.
+     */
+    @Test
+    fun aSecondSuccessorIsRefusedAndTheMemberTold() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            for (byRekey in listOf(false, true)) {
+                val store = InMemoryDeviceStateStore()
+                val secrets = DeviceSecrets.generate()
+                val (d, v) = pairedDevice(this, store, secrets)
+                val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+                d.handle(v.rotateNotice(listOf(link(k0, k1))))
+                d.handle(v.rotateNotice(listOf(link(k0, k1)))) // a late copy is no conflict
+                assertEquals(VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+                if (byRekey) {
+                    refuses("second", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), k1.ik.publicKey)
+                } else {
+                    d.handle(v.rotateNotice(listOf(link(k0, k2))))
+                }
+                assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+                assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+                d.stop()
+                val again = VaultDevice.load(config(store), secrets)!!
+                assertEquals("after a restart", VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
+                // The vault with the first key still renews the session; that alone ends no warning.
+                renews(again, v, v.rekeyAs(again, k1, listOf(link(k0, k1))))
+                assertEquals(VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
+                again.replacementSending()
+                val k3 = VaultKeys()
+                again.handle(v.rotateNotice(listOf(link(k1, k3))))
+                assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+                assertNull(savedState(store).vault!!.conflictMs)
+                // The same one again, late, is refused and brings nothing back; another one is said.
+                again.stop()
+                val third = VaultDevice.load(config(store), secrets)!!
+                third.handle(v.rotateNotice(listOf(link(k0, k2))))
+                assertArrayEquals(k3.ik.publicKey, third.vaultIdentityKey())
+                assertEquals("said before", VaultDevice.VaultKeys.FINE, third.vaultKeys.value)
+                third.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
+                assertEquals("another one", VaultDevice.VaultKeys.CONFLICT, third.vaultKeys.value)
+            }
+        }
+    }
+
+    /** `credential.rotate` with the UTK [utk]: the vault's request as it arrived, and the call. */
+    private suspend fun CoroutineScope.rotates(d: VaultDevice, v: FakeVault, utk: String): Pair<Inner, Deferred<Result<Unit>>> {
+        val call = async(Dispatchers.IO) { runCatching { VaultApi(d).credentialRotate("password one") } }
+        answer(d, v, "credential.utk.get", """{"utks":[${utkJson(utk, KemPrivateKey.generate())}]}""")
+        val r = v.open(nextDeposit().second)
+        assertEquals("credential.rotate", r.type)
+        return r to call
+    }
+
+    /**
+     * A replacement ends the conflict it was asked for, no other: not one that was never sent or that the vault refused, and
+     * not a conflict said while it was out. It ends once this phone follows the replacement's link, not at the `ok`.
+     */
+    @Test
+    fun aReplacementEndsTheConflictItWasAskedFor() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val conflict = VaultDevice.VaultKeys.CONFLICT
+            d.keepCredential("U0VWRU4=", 7)
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            d.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
+            fun stands(what: String) {
+                assertEquals(what, conflict, d.vaultKeys.value)
+                assertNull(what, savedState(store).vault!!.conflictAsked)
+            }
+            val unsent = async(Dispatchers.IO) { runCatching { VaultApi(d).credentialRotate("password one") } }
+            v.open(nextDeposit().second).let { d.handle(v.error(it.id, it.type, "internal")) } // no UTK, so nothing sent
+            assertTrue(unsent.await().isFailure)
+            stands("never sent")
+            rotates(d, v, "00112233445569d1").let { (r, call) ->
+                d.handle(v.error(r.id, r.type, "bad_password"))
+                assertTrue(call.await().isFailure)
+            }
+            stands("refused")
+            val done = """{"credential":"VFdP","version":8,"key":"a2V5LXRocmVl","utks":[]}"""
+            rotates(d, v, "00112233445569d2").let { (r, call) ->
+                assertNotNull("stored before it goes out", savedState(store).vault!!.conflictAsked)
+                d.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
+                d.handle(v.seal(r.type, done, re = r.id, status = Inner.STATUS_OK))
+                answer(d, v, "credential.ack", "{}")
+                assertTrue(call.await().isSuccess)
+            }
+            val k2 = VaultKeys()
+            d.handle(v.rotateNotice(listOf(link(k1, k2))))
+            stands("another one said meanwhile")
+            rotates(d, v, "00112233445569d3").let { (r, call) ->
+                d.handle(v.seal(r.type, done.replace("8", "9"), re = r.id, status = Inner.STATUS_OK))
+                v.open(nextDeposit().second).let { d.handle(v.error(it.id, it.type, "internal")) } // its ack
+                call.await()
+            }
+            assertEquals("ok, not followed yet", conflict, d.vaultKeys.value)
+            d.handle(v.rotateNotice(listOf(link(k2, VaultKeys()))))
+            assertEquals("ok, its ack refused, then followed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            assertNull(savedState(store).vault!!.conflictMs)
+        }
+    }
+
+    /**
+     * With the replacement's answer lost, the conflict ends once this phone follows the vault's next link, after a restart too:
+     * not at a link made before the request, and a later refusal takes nothing from the first request.
+     */
+    @Test
+    fun aReplacementWithoutAnAnswerEndsTheConflictAtTheNextLink() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets, timeout = java.time.Duration.ofMillis(300))
+            val keys = listOf(VaultKeys(v.ik, v.kem)) + List(3) { VaultKeys() }
+            d.keepCredential("U0VWRU4=", 7)
+            d.handle(v.rotateNotice(listOf(link(keys[0], keys[1]))))
+            val early = v.rotateNotice(listOf(link(keys[1], keys[2])))
+            passes(java.time.Duration.ofMinutes(5))
+            d.handle(v.rotateNotice(listOf(link(keys[0], VaultKeys()))))
+            assertTrue(rotates(d, v, "00112233445569e1").second.await().isFailure)
+            val asked = savedState(store).vault!!.conflictAsked
+            assertNotNull("no answer", asked)
+            passes(java.time.Duration.ofMinutes(5))
+            d.replacementRefused(d.replacementSending())
+            assertEquals("another request, refused", asked, savedState(store).vault!!.conflictAsked)
+            d.replacementSending() // and one more that got no answer
+            assertEquals("the first one's time stays", asked, savedState(store).vault!!.conflictAsked)
+            d.stop()
+            val again = VaultDevice.load(config(store), secrets)!!
+            again.handle(early)
+            assertArrayEquals(keys[2].ik.publicKey, again.vaultIdentityKey())
+            assertEquals("a link of before", VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
+            again.handle(v.rotateNotice(listOf(link(keys[2], keys[3]))))
+            assertEquals("the vault's new keys followed", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            assertNull(savedState(store).vault!!.conflictMs)
+        }
+    }
+
+    /**
+     * This phone had followed the copy's key when the vault's own came: the replacement the vault carries out can't be followed,
+     * so its `ok` ends no warning, and a day later the member is told that this phone can't confirm the keys.
+     */
+    @Test
+    fun aReplacementThisPhoneCantFollowKeepsTheWarning() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1, copy) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val k2 = VaultKeys()
+            d.keepCredential("U0VWRU4=", 7)
+            d.handle(v.rotateNotice(listOf(link(k0, copy))))
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            refuses("a rekey of before", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1))), copy.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            assertEquals(0, d.pollOnce())
+            serveMailbox = false
+            assertTrue("only asked", d.replacementSending())
+            assertEquals("nothing replaced yet", VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            d.replacementRefused(true)
+            rotates(d, v, "00112233445569f1").let { (r, call) ->
+                d.handle(v.seal(r.type, """{"credential":"VFdP","version":8,"key":"a2V5LXRocmVl","utks":[]}""", re = r.id, status = Inner.STATUS_OK))
+                answer(d, v, "credential.ack", "{}")
+                assertTrue(call.await().isSuccess)
+            }
+            d.handle(v.rotateNotice(listOf(link(k0, k1), link(k1, k2))))
+            assertArrayEquals(copy.ik.publicKey, d.vaultIdentityKey())
+            assertEquals("the day begins anew", VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            refuses("the vault's rekey", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))), copy.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            assertEquals(0, d.pollOnce())
+            assertEquals("replacing again can't help", VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
+        }
+    }
+
+    /** A phone 4 minutes ahead that has heard nothing of the vault since its start: the replacement's link still ends the conflict. */
+    @Test
+    fun aReplacementFromAPhoneWithItsClockAheadEndsTheConflict() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            d.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
+            d.stop()
+            val vaultTime = deviceNow()
+            ahead(java.time.Duration.ofMinutes(4))
+            val again = VaultDevice.load(config(store), secrets)!!
+            again.replacementSending()
+            again.handle(v.rotateNotice(listOf(link(k1, VaultKeys())), at = vaultTime))
+            assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+        }
+    }
+
+    /** A link this phone had seen before the request ends nothing when it is followed after it. */
+    @Test
+    fun aReplacementIsNotTheLinkSeenBeforeIt() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, copy) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            refuses("the copy's, only seen", d, v, v.rekeyAs(d, VaultKeys(), listOf(link(k0, copy))), k0.ik.publicKey)
+            assertEquals(1, savedState(store).vault!!.seenLinks.size)
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            d.replacementSending()
+            d.handle(v.rotateNotice(listOf(link(k0, copy))))
+            assertArrayEquals("followed", copy.ik.publicKey, d.vaultIdentityKey())
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+        }
+    }
+
+    /** A rekey under the vault's own keys that is refused for something else starts no day. */
+    @Test
+    fun aRekeyRefusedForAnotherReasonStartsNoDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val elsewhere = Ed25519PrivateKey.generate().publicKey
+            val relay = com.vettid.core.crypto.session.RelayAddr(v.principal().relay.url, RelayAuth.mailboxId(elsewhere), elsewhere)
+            val ini = v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList(), relay = relay)
+            refuses("another relay key", d, v, ini, v.ik.publicKey)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
+    /** A replacement the app lock held was never sent: the conflict isn't stored as answered by it. */
+    @Test
+    fun aReplacementTheLockHeldLeavesNoMark() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store, timeout = java.time.Duration.ofMillis(300))
+            d.keepCredential("U0VWRU4=", 7)
+            val k0 = VaultKeys(v.ik, v.kem)
+            repeat(2) { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
+            d.sendGate = VaultDevice.SendGate { it != "credential.rotate" }
+            val op = async(Dispatchers.IO) { runCatching { VaultApi(d).credentialRotate("password one") } }
+            answerUtkGet(d, v, "00112233445569e1")
+            val e = op.await().exceptionOrNull()
+            assertTrue("$e", e is VaultStateException && e.heldByLockGate)
+            assertNull(savedState(store).vault!!.conflictAsked)
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+        }
+    }
+
+    /** What this phone can't store about a conflict never fails a replacement that the vault carried out. */
+    @Test
+    fun aFailedSaveOfTheWarningFailsNoReplacement() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = RecordingFlakyStore()
+            val (d, v) = pairedDevice(this, store)
+            val k0 = VaultKeys(v.ik, v.kem)
+            repeat(2) { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            store.fail = true
+            d.replacementSending()
+            d.replacementDone()
+            d.replacementRefused(true)
+        }
+    }
+
+    /** §3.4.1 rule C: a rekey under an epoch the vault left is not answered, but a second successor in it is still seen. */
+    @Test
+    fun aSecondSuccessorUnderAnOlderEpochIsSeen() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val old = com.vettid.core.crypto.session.Epoch.import(v.keyring.current()!!.export())
+            renews(d, v, v.rekeyAs(d, k1, listOf(link(k0, k1))))
+            d.handle(v.seal("test.event", "{}")) // the vault uses the new epoch
+            refuses("late", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), under = old), k1.ik.publicKey)
+            assertEquals(VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            refuses("a second successor", d, v, v.rekeyAs(d, VaultKeys(), listOf(link(k0, VaultKeys())), under = old), k1.ik.publicKey)
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+        }
+    }
+
+    /** §6.3.1 rule J: with the vault's token expired the links are followed, and the answer ends with no deposit, now or later. */
+    @Test
+    fun anAnswerThatCantBeDepositedEndsAtOnce() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            ahead(java.time.Duration.ofMillis(savedState(store).vault!!.tokenExpMs - deviceNow().toEpochMilli() + 1_000))
+            val ini = v.rekeyAs(d, k1, listOf(link(k0, k1)))
+            d.handle(v.msg(ini.envelope()))
+            assertNull("no attempt", deposits.poll(300, TimeUnit.MILLISECONDS))
+            assertArrayEquals("the key moved", k1.ik.publicKey, d.vaultIdentityKey())
+            assertTrue("ended", savedState(store).vault!!.awaiting.isEmpty())
+            d.stop()
+            val again = VaultDevice.load(config(store), secrets)!!
+            again.handle(v.msg(ini.envelope())) // delivered again
+            assertNull("nor later", deposits.poll(300, TimeUnit.MILLISECONDS))
+            assertArrayEquals(k1.ik.publicKey, again.vaultIdentityKey())
+        }
+    }
+
+    /** §6.3.1 rule J by the vault's time: a clock 4 minutes ahead ends no answer while the vault's token is still valid. */
+    @Test
+    fun aClockAheadEndsNoAnswerBeforeTheTokenRunsOut() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val exp = Instant.ofEpochMilli(savedState(store).vault!!.tokenExpMs)
+            ahead(java.time.Duration.between(deviceNow(), exp.plusSeconds(120)))
+            d.handle(v.msg(v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList(), at = exp.minusSeconds(120)).envelope()))
+            nextDeposit()
+            assertEquals(1, savedState(store).vault!!.awaiting.size)
+        }
+    }
+
+    /** §3.4: with links, the rekey's KEM key must be the last link's: another one is refused, and the day starts. */
+    @Test
+    fun aRekeyWithAnotherKemKeyThanItsLinksStartsTheDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val other = KemPrivateKey.generate()
+            refuses("another KEM key", d, v, v.rekeyAs(d, k1, listOf(link(k0, k1)), kem = other), v.ik.publicKey)
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
+    /** A rekey the vault sent that can't be read can't be answered either: the day after which the member is told starts. */
+    @Test
+    fun aRekeyThatCantBeReadStartsTheDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            d.handle(v.seal("hs.init", """{"purpose":"rekey","rotations":[{}]}"""))
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
+            // One that opens under no session is not the vault's.
+            val (d2, v2) = pairedDevice(this, store)
+            d2.handle(v2.msg(v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList()).envelope()))
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
+    /** A link of a refused rekey is kept as seen: another successor of its old key is then a conflict, the first is still followed. */
+    @Test
+    fun aLinkOfARefusedRekeyIsRemembered() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val first = link(k0, k1)
+            refuses("another KEM key", d, v, v.rekeyAs(d, k1, listOf(first), kem = KemPrivateKey.generate()), v.ik.publicKey)
+            assertEquals(listOf(first.marshal()), savedState(store).vault!!.seenLinks)
+            assertEquals(VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            refuses("a second successor", d, v, v.rekeyAs(d, k2, listOf(link(k0, k2))), v.ik.publicKey)
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            assertEquals(listOf(first.marshal()), savedState(store).vault!!.seenLinks)
+            renews(d, v, v.rekeyAs(d, k1, listOf(first)))
+            assertArrayEquals(k1.ik.publicKey, d.vaultIdentityKey())
+            assertTrue("followed, so no longer only seen", savedState(store).vault!!.seenLinks.isEmpty())
+        }
+    }
+
+    /** Rekeys refused for a day for the vault's keys: said once the mailbox was read to its end, and over with a renewed session. */
+    @Test
+    fun keysThatCantBeConfirmedForADayAreSaid() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            serveMailbox = true
+            suspend fun told() = d.also { elapsed += 400_000 }.pollOnce().let { assertEquals("an empty mailbox", 0, it) }.let { d.vaultKeys.value }
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            assertEquals("not yet", VaultDevice.VaultKeys.FINE, told())
+            passes(java.time.Duration.ofHours(23))
+            refuses("still", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey) // the first refusal counts
+            ahead(java.time.Duration.ofHours(1))
+            assertEquals("only this phone's clock says so", VaultDevice.VaultKeys.FINE, told())
+            elapsed += 3_600_000
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, told())
+            // Its repair is under way: answered, but not renewed before the hs.fin; a day without one says it again.
+            val links = listOf(link(k0, k1), link(k1, k2))
+            val ini = v.rekeyAs(d, k2, links)
+            d.handle(v.msg(ini.envelope()))
+            val answer = nextDeposit().second
+            assertEquals("answered", VaultDevice.VaultKeys.FINE, told())
+            assertFalse("its hs.fin may come: the mailbox is read again before", savedState(store).vault!!.refusedProved)
+            passes(java.time.Duration.ofHours(25))
+            assertEquals("a day without its hs.fin", VaultDevice.VaultKeys.UNCONFIRMED, told())
+            d.handle(v.msg(ini.handleResp(answer, d.relayAddr.pk(), deviceNow()).fin)) // more than a day late
+            assertEquals("renewed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+            assertFalse("the next time is judged anew", savedState(store).vault!!.refusedProved)
+        }
+    }
+
+    /**
+     * Before the mailbox was read to its end nothing is said: the rekey that settles it may wait there, or be leased to a
+     * request of the run before or to one without an answer. Read then with `wait=0`; said once, it stays across a restart.
+     */
+    @Test
+    fun nothingIsSaidBeforeTheMailboxWasRead() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k1, k2) = listOf(VaultKeys(), VaultKeys())
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            d.stop()
+            ahead(java.time.Duration.ofDays(2))
+            val again = VaultDevice.load(config(store), secrets)!!
+            refuses("again", again, v, v.rekeyAs(again, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            serveMailbox = true
+            suspend fun reads(what: String, wait: Int, said: VaultDevice.VaultKeys = VaultDevice.VaultKeys.FINE) {
+                assertEquals(what, 0, again.pollOnce())
+                assertEquals(what, "$wait", lastCollectWait)
+                assertEquals(what, said, again.vaultKeys.value)
+            }
+            reads("a request of the run before may hide one", 25)
+            elapsed += 89_000 // 25 s that a request waits, 60 s of its lease, 5 s
+            reads("still", 1) // no longer than until it can look
+            // A collect that got no answer may have taken one with it: the wait starts again.
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            dropCollect = true
+            again.start(scope)
+            while (again.collectorCuts == 0L) kotlinx.coroutines.delay(10)
+            again.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.let {
+                it.cancel()
+                it.join()
+            }
+            dropCollect = false
+            elapsed += 89_000
+            reads("a request without an answer may hide one", 1)
+            elapsed += 1_000
+            reads("read to its end", 0, VaultDevice.VaultKeys.UNCONFIRMED)
+            reads("said", 25, VaultDevice.VaultKeys.UNCONFIRMED)
+            again.stop()
+            val third = VaultDevice.load(config(store), secrets)!!
+            assertEquals("after a restart, at once", VaultDevice.VaultKeys.UNCONFIRMED, third.vaultKeys.value)
+        }
+    }
+
+    /**
+     * The attempt that looked at the mailbox may itself have been lost, and taken a message with it: an empty answer to its
+     * retry proves nothing. Nor is anything said that could not be stored.
+     */
+    @Test
+    fun aLookWhoseFirstAttemptWasLostProvesNothing() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = RecordingFlakyStore()
+            val secrets = DeviceSecrets.generate()
+            val (d, v) = pairedDevice(this, store, secrets)
+            val (k1, k2) = listOf(VaultKeys(), VaultKeys())
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            dropNextCollect.set(true)
+            assertEquals(0, d.pollOnce())
+            assertEquals("0", lastCollectWait)
+            assertEquals("its first attempt was lost", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            elapsed += 90_000
+            store.fail = true
+            assertTrue(runCatching { d.pollOnce() }.isFailure)
+            assertEquals("not stored", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            store.fail = false
+            assertEquals(0, d.pollOnce())
+            assertEquals("looked again", "0", lastCollectWait)
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
+        }
+    }
+
+    /** A single look cut with a message handed to it: the next look proves nothing until that lease ended. */
+    @Test
+    fun aSingleLookThatWasCutHidesTheMailbox() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k1, k2) = listOf(VaultKeys(), VaultKeys())
+            refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            val gate = java.util.concurrent.CountDownLatch(1).also { leaseGate = it }
+            queued.add(v.seal("test.event", "{}"))
+            val look = launch(Dispatchers.IO) { d.collectOnce() }
+            while (queued.isNotEmpty()) kotlinx.coroutines.delay(10)
+            look.cancel()
+            look.join()
+            gate.countDown()
+            leaseGate = null
+            assertEquals(0, d.pollOnce())
+            assertEquals("cut", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            elapsed += 90_000
+            assertEquals(0, d.pollOnce())
+            assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
+        }
+    }
+
+    /** A late rekey under the key the vault left starts no such day; one made after the vault moved does. */
+    @Test
+    fun aLateRekeyUnderTheOldKeyIsNotCounted() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1) = listOf(VaultKeys(v.ik, v.kem), VaultKeys())
+            val moved = deviceNow()
+            d.handle(v.rotateNotice(listOf(link(k0, k1)), at = moved))
+            refuses("late", d, v, v.rekeyAs(d, k0, emptyList(), at = moved.minusMillis(20)), k1.ik.publicKey)
+            refuses("the same millisecond", d, v, v.rekeyAs(d, k0, emptyList(), at = moved), k1.ik.publicKey)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+            ahead(java.time.Duration.ofSeconds(5))
+            refuses("made after", d, v, v.rekeyAs(d, k0, emptyList()), k1.ik.publicKey)
+            assertNotNull(savedState(store).vault!!.refusedSinceMs)
         }
     }
 
@@ -10105,6 +10643,7 @@ class VaultDeviceTest {
     @Test
     fun aRekeyUnderAHiddenConfirmedEpochIsAnswered() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             r.d.stop()
             elapsed += java.time.Duration.ofDays(40).toMillis()
@@ -10277,6 +10816,7 @@ class VaultDeviceTest {
     @Test
     fun aRekeyFinShowsTheVaultsTime() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             elapsed += java.time.Duration.ofDays(48).minusMinutes(1).toMillis() // real time: both clocks move
             ahead(java.time.Duration.ofDays(48).minusMinutes(1))
@@ -10301,6 +10841,7 @@ class VaultDeviceTest {
     @Test
     fun aPlainActivationWithTheClockJumpedAheadDestroysNoKeptEpoch() = runBlocking<Unit> {
         withTimeout(30_000) {
+            tokenLife = java.time.Duration.ofDays(60)
             val r = rekeyed(this)
             elapsed += java.time.Duration.ofDays(40).toMillis()
             ahead(java.time.Duration.ofDays(40))

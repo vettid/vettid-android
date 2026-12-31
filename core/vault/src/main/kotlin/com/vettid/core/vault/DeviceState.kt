@@ -134,6 +134,13 @@ internal data class TransferInRecord(
     val codeClaim: String? = null,
 )
 
+/**
+ * The [conflict] a `credential.rotate` was asked for, when, by the vault's clock (epoch ms), and the links [seen] by then: only
+ * a link made for that request ends the conflict. [done]: the vault answered `ok`.
+ */
+@Serializable
+internal data class ConflictAsked(val conflict: String, val atMs: Long, val seen: List<String> = emptyList(), val done: Boolean = false)
+
 /** What the device knows about its vault. Keys are standard base64. */
 @Serializable
 internal data class VaultRecord(
@@ -170,6 +177,26 @@ internal data class VaultRecord(
      * was kept: then a chain that begins before [ik] is refused.
      */
     var links: List<String> = emptyList(),
+    /**
+     * The vault's identity links kept as seen, not followed (§3.4.1 rule C; [com.vettid.core.crypto.session.Rotation.judge]):
+     * a later link that gives one of their old keys another successor is a conflict. At most 32.
+     */
+    var seenLinks: List<String> = emptyList(),
+    /** When a second successor of one of the vault's keys was refused (rule C, epoch ms): the lasting warning. Null: none. */
+    var conflictMs: Long? = null,
+    /**
+     * The second successors the member was told of (old and new key, base64, `|` between; the newest 32): each is said once, so
+     * that a late or repeated message brings back no warning that the member ended by replacing the keys.
+     */
+    var conflictsSaid: List<String> = emptyList(),
+    /** Since when rekeys are refused for the vault's identity or its links, with none established since (epoch ms). */
+    var refusedSinceMs: Long? = null,
+    /** After a day of that, the mailbox was read to its end and nothing settled it: the member is told, across restarts. */
+    var refusedProved: Boolean = false,
+    /** The conflict ([conflictsSaid]) a `credential.rotate` from this phone was asked for, until it is answered or its link followed. */
+    var conflictAsked: ConflictAsked? = null,
+    /** The `ts` of the message that last moved [ik] (epoch ms): a rekey from before it is only late. */
+    var movedTsMs: Long? = null,
 )
 
 /**

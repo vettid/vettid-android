@@ -156,6 +156,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import com.vettid.core.vault.VaultDevice
 
 /**
  * App shell: navigation drawer (the only top-level navigation, no bottom tabs),
@@ -212,6 +213,7 @@ fun AppShell(
     val gateVm: OwnerCheckGateViewModel = hiltViewModel()
     val gate by gateVm.gate.collectAsStateWithLifecycle()
     val relayRefused by gateVm.relayRefused.collectAsStateWithLifecycle()
+    val vaultKeys by gateVm.vaultKeys.collectAsStateWithLifecycle()
     // (#19721 step 4) "Your vault isn't answering", never during a call.
     val silentVm: VaultSilentViewModel = hiltViewModel()
     val silentShown by silentVm.shown.collectAsStateWithLifecycle()
@@ -349,6 +351,7 @@ fun AppShell(
                 onAccount = { showAccount = true },
                 alarm = alarm,
                 relayRefused = relayRefused,
+                vaultKeys = vaultKeys,
                 deletionBanner = { first ->
                     deletion?.let { d ->
                         PendingDeletionBanner(
@@ -394,7 +397,9 @@ fun AppShell(
                 // A start-over requested on the portal (VAULT-MESSAGING 0.16.0 §11.11.9): until it runs or is cancelled.
                 val deletionShown = deletion != null
                 // Not on the screens where the member replaces the keys (or changes the credential): the notice would sit over them.
-                val relayShown = relayNoticeShown(relayRefused) { route -> current?.hierarchy?.any { it.hasRoute(route) } == true }
+                val relayShown = relayNoticeShown(relayRefused || vaultKeys != VaultDevice.VaultKeys.FINE) { route ->
+                    current?.hierarchy?.any { it.hasRoute(route) } == true
+                }
                 deletion?.let { d ->
                     PendingDeletionBanner(
                         d,
@@ -404,9 +409,12 @@ fun AppShell(
                         failure = deletionFailure,
                     )
                 }
-                // The relay refused the vault's new key (0.84.0 §3.4): lasts while `vault.status` has `relay: "refused"`.
+                // Two copies of the vault may be in use, its keys can't be confirmed (§3.4.1), or the relay refused its new key
+                // (0.84.0 §3.4): lasting, one at a time.
                 if (relayShown) {
-                    RelayRefusedNotice(
+                    VaultKeysNotice(
+                        vaultKeys,
+                        relayRefused,
                         first = !alarmShown && !deletionShown,
                         onReplaceKeys = { navController.navigate(CredentialRotateRoute) { launchSingleTop = true } },
                     )

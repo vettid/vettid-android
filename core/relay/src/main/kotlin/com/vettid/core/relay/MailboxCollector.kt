@@ -64,6 +64,10 @@ class MailboxCollector(
      * wait for the network and the connect; every attempt, retries included): the send time its lease starts from.
      */
     private val onSent: () -> Unit = {},
+    /** The wait of the next long-poll round, asked before each: at most [wait], which every bound on a request counts with. */
+    private val waitNow: () -> Duration = { wait },
+    /** Called when a long-poll round with this wait brought nothing. */
+    private val onEmpty: suspend (Duration) -> Unit = {},
 ) {
     enum class Mode { LONG_POLL, WEBSOCKET }
 
@@ -101,12 +105,13 @@ class MailboxCollector(
     private suspend fun round(useSocket: Boolean, handle: suspend (RelayMessage) -> Unit) {
         val started = System.nanoTime()
         var got = false
+        val waits = nextWait()
         onRequest(true)
         try {
             if (useSocket) {
                 stream(handle, { got = true }) { onReached(started) }
             } else {
-                pollRound(handle, onLost, onRetrySent) { got = true }
+                pollRound(waits, handle, onLost, onRetrySent) { got = true }
                 onReached(started)
             }
         } catch (e: CancellationException) {
@@ -132,17 +137,20 @@ class MailboxCollector(
     }
 
     /** One long-poll round: collects, handles and acks each message. Returns how many arrived. */
-    suspend fun pollOnce(handle: suspend (RelayMessage) -> Unit): Int = pollRound(handle, onLost, onRetrySent) {}
+    suspend fun pollOnce(handle: suspend (RelayMessage) -> Unit): Int = pollRound(nextWait(), handle, onLost, onRetrySent) {}
+
+    private fun nextWait(): Duration = minOf(waitNow(), wait)
 
     private suspend fun pollRound(
+        waits: Duration,
         handle: suspend (RelayMessage) -> Unit,
         onAttemptLost: () -> Unit,
         onRetrySent: () -> Unit,
         onBatch: () -> Unit,
     ): Int {
         // Every attempt that is lost (the transport retries hide it from the round) is a cut too.
-        val msgs = client.collect(wait, onLostAttempt = onAttemptLost, onRetrySent = onRetrySent, onSent = onSent)
-        if (msgs.isNotEmpty()) onBatch()
+        val msgs = client.collect(waits, onLostAttempt = onAttemptLost, onRetrySent = onRetrySent, onSent = onSent)
+        if (msgs.isNotEmpty()) onBatch() else onEmpty(waits)
         for (m in msgs) {
             if (handled(m, handle)) client.ack(m.msgId)
         }

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.vettid.core.vault.VaultDevice
 import com.vettid.feature.credential.CredentialAlarmRoute
 import com.vettid.feature.credential.CredentialNewRoute
 import com.vettid.feature.credential.CredentialPasswordRoute
@@ -80,5 +81,35 @@ class RelayRefusedNoticeTest {
         assertTrue("another screen", relayNoticeShown(refused = true) { it == CredentialRoute::class })
         assertTrue("the shell's start", relayNoticeShown(refused = true) { false })
         assertFalse("not refused", relayNoticeShown(refused = false) { false })
+    }
+
+    private fun keysNotice(keys: VaultDevice.VaultKeys, refused: Boolean, onReplaceKeys: () -> Unit = {}) =
+        rule.setContent { VaultKeysNotice(keys, refused, first = true, onReplaceKeys = onReplaceKeys) }
+
+    /** Two different new keys of the vault: said before the relay's refusal, whose action is the same, and not dismissible. */
+    @Test
+    fun aConflictOfTheVaultsKeysIsSaidFirst() {
+        var opened = 0
+        keysNotice(VaultDevice.VaultKeys.CONFLICT, refused = true) { opened++ }
+        rule.onNodeWithText("Another copy of your vault may be in use", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("relay_refused_notice").assertDoesNotExist()
+        rule.onNodeWithTag("banner_dismiss").assertDoesNotExist()
+        rule.onNodeWithText("Replace your vault's keys").performClick()
+        assertEquals(1, opened)
+    }
+
+    /** Keys that can't be confirmed: what to do, and no action that needs the session that fails. */
+    @Test
+    fun keysThatCantBeConfirmedHaveNoAction() {
+        keysNotice(VaultDevice.VaultKeys.UNCONFIRMED, refused = false)
+        rule.onNodeWithText("This phone can't confirm your vault's new keys", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Replace your vault's keys").assertDoesNotExist()
+    }
+
+    @Test
+    fun withoutEitherOnlyTheRelaysRefusalIsSaid() {
+        keysNotice(VaultDevice.VaultKeys.FINE, refused = true)
+        rule.onNodeWithTag("relay_refused_notice").assertIsDisplayed()
+        rule.onNodeWithTag("vault_keys_notice").assertDoesNotExist()
     }
 }

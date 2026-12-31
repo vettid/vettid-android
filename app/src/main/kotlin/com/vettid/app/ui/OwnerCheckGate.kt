@@ -32,6 +32,7 @@ import com.vettid.core.ui.format.LocalTimeScale
 import com.vettid.core.ui.format.Times
 import com.vettid.core.ui.format.durationText
 import com.vettid.core.ui.format.stagingNoteSuffix
+import com.vettid.core.vault.VaultDevice
 import com.vettid.feature.onboarding.OwnerCheckMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -142,6 +143,9 @@ class OwnerCheckGateViewModel @Inject constructor(
 
     /** (VAULT-MESSAGING 0.84.0) The latest `vault.status` has `relay: "refused"`: the shell's lasting notice. */
     val relayRefused: StateFlow<Boolean> = repo.relayRefused
+
+    /** (VAULT-MESSAGING §3.4.1) Two different new keys of the vault, or keys that can't be confirmed: the shell's lasting notice. */
+    val vaultKeys: StateFlow<VaultDevice.VaultKeys> = repo.vaultKeys
 
     /** The app came to the foreground: the vault may have passed its deadline meanwhile. */
     fun onForeground() {

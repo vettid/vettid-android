@@ -118,6 +118,118 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
             }
             return new
         }
+
+        /** The most seen links kept ([Judged.seen]; §3.4.1 rule C). */
+        const val MAX_SEEN: Int = 32
+
+        /**
+         * Judges [links] of the member's own vault by rule C first (§3.4.1 "One successor per key"), then as [toFollow] does.
+         * [seen] are the links kept as seen so far: valid, not followed, at most one per old key.
+         *
+         * Rule C looks at every link that verifies, in order, whatever else is wrong with the message. A link from one of the
+         * vault's keys (paired with, followed, or the new key of a seen link) that has another followed or seen successor
+         * already is a **conflict**: the first stays and the message is refused. One with no successor yet is kept as seen,
+         * while there is a place. A link from any other key is neither, so it can't take the place of one that matters.
+         *
+         * [Judged.seen] is the whole list to store instead of [seen], also when the message is refused. With [follow] false
+         * the links are only judged by rule C (a message refused for another reason), and none is to be followed.
+         */
+        fun judge(
+            current: ByteArray,
+            followed: List<Rotation>,
+            seen: List<Rotation>,
+            links: List<Rotation>,
+            follow: Boolean = true,
+        ): Judged {
+            val known = prune(current, followed, seen.filter { it.verifies() }).toMutableList()
+            if (links.size > MAX_LINKS) return Judged(emptyList(), known, CryptoException.Format("rotations"))
+            val conflicts = secondSuccessors(current, followed, known, links.filter { it.verifies() })
+            var refusal: CryptoException? = if (conflicts.isNotEmpty()) CryptoException.Signature("rotation conflict") else null
+            var new = emptyList<Rotation>()
+            if (follow && conflicts.isEmpty()) {
+                try {
+                    new = toFollow(current, followed, links)
+                } catch (e: CryptoException) {
+                    refusal = e
+                }
+            }
+            return Judged(new, prune(new.lastOrNull()?.newIk ?: current, followed + new, known), refusal, conflicts)
+        }
+
+        /**
+         * Rule C over [links], in whatever order they stand and however many are kept: those that give one of the vault's keys
+         * another successor than its first. Adds to [known] the links now seen, up to the first such one.
+         */
+        private fun secondSuccessors(
+            current: ByteArray,
+            followed: List<Rotation>,
+            known: MutableList<Rotation>,
+            links: List<Rotation>,
+        ): List<Rotation> {
+            val second = mutableListOf<Rotation>()
+            val firsts = (followed + known).toMutableList()
+            var left = links
+            do {
+                // Again while anything was added: a link may stand before the one that makes its old key the vault's.
+                val before = firsts.size
+                left = left.filterNot { l ->
+                    val first = firsts.firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
+                    if (first != null) {
+                        if (!Ed25519.equalPublic(first.newIk, l.newIk)) second += l
+                    } else if (own(current, firsts).holds(l.oldIk)) {
+                        firsts += l
+                        if (second.isEmpty()) known += l
+                    } else {
+                        return@filterNot false
+                    }
+                    true
+                }
+            } while (firsts.size > before)
+            return second
+        }
+
+        /** The vault's keys: [current], and both ends of every one of its [links]. */
+        private fun own(current: ByteArray, links: List<Rotation>): List<ByteArray> = links.flatMap { listOf(it.oldIk, it.newIk) } + current
+
+        private fun List<ByteArray>.holds(ik: ByteArray): Boolean = any { Ed25519.equalPublic(it, ik) }
+
+        /**
+         * The seen links to keep of [links]: not followed, one per old key, none from a key with a followed successor, each
+         * from one of the vault's keys or the new key of a link kept before it, at most [MAX_SEEN].
+         */
+        private fun prune(current: ByteArray, followed: List<Rotation>, links: List<Rotation>): List<Rotation> {
+            val kept = mutableListOf<Rotation>()
+            do {
+                // Again while anything was added: a link can be reached only through one kept after it.
+                val before = kept.size
+                for (l in links) {
+                    if (kept.size >= MAX_SEEN) return kept
+                    val taken = (followed + kept).any { Ed25519.equalPublic(it.oldIk, l.oldIk) }
+                    if (!taken && own(current, followed + kept).holds(l.oldIk)) kept += l
+                }
+            } while (kept.size > before)
+            return kept
+        }
+    }
+
+    /**
+     * What [judge] found: the links to follow now, the seen links to store in place of the old list, and why the links are
+     * refused, if they are ([conflicts]: the links to a second successor of one of the vault's keys).
+     */
+    class Judged(
+        val follow: List<Rotation>,
+        val seen: List<Rotation>,
+        val refusal: CryptoException?,
+        val conflicts: List<Rotation> = emptyList(),
+    ) {
+        val conflict: Boolean get() = conflicts.isNotEmpty()
+    }
+
+    private fun verifies(): Boolean = try {
+        verify()
+        true
+    } catch (_: CryptoException) {
+        false
     }
 
     /** The same link (§3.4): the same old and new identity key and KEM key. */
