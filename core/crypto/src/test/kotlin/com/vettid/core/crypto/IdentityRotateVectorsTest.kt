@@ -112,8 +112,9 @@ class IdentityRotateVectorsTest {
         val seen = Rotation.judge(b.publicKey, listOf(ab), emptyList(), listOf(bc), follow = false)
         assertLinks(listOf(bc), seen.seen)
         assertTrue(seen.follow.isEmpty() && seen.refusal == null)
-        val second = Rotation.judge(b.publicKey, listOf(ab), seen.seen, listOf(link(b, d)))
-        assertTrue(second.conflict)
+        val bd = link(b, d)
+        val second = Rotation.judge(b.publicKey, listOf(ab), seen.seen, listOf(bd))
+        assertLinks(listOf(bd), second.conflicts)
         assertLinks(listOf(bc), second.seen)
         // The first one is still followed, and leaves the seen list then.
         val first = Rotation.judge(b.publicKey, listOf(ab), second.seen, listOf(ab, bc))

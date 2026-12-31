@@ -485,8 +485,8 @@ class VaultDevice private constructor(
     private suspend fun mailboxRead() = lock.withLock {
         if (forgotten) return@withLock
         val cut = synchronized(cutLeases) { cutLeases.maxOfOrNull { it.second + it.third } }
-        val unsure = maxOf(openedElapsedMs, cut ?: openedElapsedMs)
-        if (cfg.elapsedMs() - unsure >= DRAIN_AFTER.plus(cfg.pollWait).toMillis()) readToEnd = true
+        val heldUntil = maxOf(openedElapsedMs + cfg.pollWait.toMillis(), cut ?: 0L) // the relay may lease up to a request's wait
+        if (cfg.elapsedMs() - heldUntil >= DRAIN_AFTER.toMillis()) readToEnd = true
         noteKeysLocked()
     }
 
@@ -3281,10 +3281,14 @@ class VaultDevice private constructor(
     private fun judge(v: VaultRecord, links: List<Rotation>, follow: Boolean = true): Rotation.Judged =
         Rotation.judge(Base64s.decodeStd(v.ik), followedLinks(v), parsed(v.seenLinks), links, follow)
 
-    /** Keeps what rule C found (§3.4.1), in memory: the links seen, and a conflict, whose first time stays. */
+    /** Keeps what rule C found (§3.4.1), in memory: the links seen, and a conflict not said before, whose first time stays. */
     private fun keepJudged(v: VaultRecord, judged: Rotation.Judged, t: Instant) {
         v.seenLinks = judged.seen.map { it.marshal() }
-        if (judged.conflict && v.conflictMs == null) v.conflictMs = t.toEpochMilli()
+        val new = judged.conflicts.map { Base64s.encodeStd(it.oldIk()) + "|" + Base64s.encodeStd(it.newIk()) } - v.conflictsSaid.toSet()
+        if (new.isNotEmpty()) {
+            v.conflictsSaid = (v.conflictsSaid + new.distinct()).takeLast(Rotation.MAX_SEEN)
+            if (v.conflictMs == null) v.conflictMs = t.toEpochMilli()
+        }
         noteKeysLocked()
     }
 

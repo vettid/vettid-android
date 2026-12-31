@@ -142,36 +142,40 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
             follow: Boolean = true,
         ): Judged {
             val known = prune(current, followed, seen.filter { it.verifies() }).toMutableList()
-            if (links.size > MAX_LINKS) return Judged(emptyList(), known, CryptoException.Format("rotations"), conflict = false)
-            val conflict = !oneSuccessorEach(current, followed, known, links.filter { it.verifies() })
-            var refusal: CryptoException? = if (conflict) CryptoException.Signature("rotation conflict") else null
+            if (links.size > MAX_LINKS) return Judged(emptyList(), known, CryptoException.Format("rotations"))
+            val conflicts = secondSuccessors(current, followed, known, links.filter { it.verifies() })
+            var refusal: CryptoException? = if (conflicts.isNotEmpty()) CryptoException.Signature("rotation conflict") else null
             var new = emptyList<Rotation>()
-            if (follow && !conflict) {
+            if (follow && conflicts.isEmpty()) {
                 try {
                     new = toFollow(current, followed, links)
                 } catch (e: CryptoException) {
                     refusal = e
                 }
             }
-            return Judged(new, prune(new.lastOrNull()?.newIk ?: current, followed + new, known), refusal, conflict)
+            return Judged(new, prune(new.lastOrNull()?.newIk ?: current, followed + new, known), refusal, conflicts)
         }
 
-        /** Rule C over [links]: false at the first conflict. Adds to [known] the links now seen. */
-        private fun oneSuccessorEach(
+        /**
+         * Rule C over [links]: those that give one of the vault's keys another successor than its first. Adds to [known] the
+         * links now seen, up to the first such one.
+         */
+        private fun secondSuccessors(
             current: ByteArray,
             followed: List<Rotation>,
             known: MutableList<Rotation>,
             links: List<Rotation>,
-        ): Boolean {
+        ): List<Rotation> {
+            val second = mutableListOf<Rotation>()
             for (l in links) {
                 val first = (followed + known).firstOrNull { Ed25519.equalPublic(it.oldIk, l.oldIk) }
                 if (first != null) {
-                    if (!Ed25519.equalPublic(first.newIk, l.newIk)) return false
-                } else if (known.size < MAX_SEEN && own(current, followed + known).holds(l.oldIk)) {
+                    if (!Ed25519.equalPublic(first.newIk, l.newIk)) second += l
+                } else if (second.isEmpty() && known.size < MAX_SEEN && own(current, followed + known).holds(l.oldIk)) {
                     known += l
                 }
             }
-            return true
+            return second
         }
 
         /** The vault's keys: [current], and both ends of every one of its [links]. */
@@ -200,9 +204,16 @@ class Rotation(oldIk: ByteArray, newIk: ByteArray, val newKem: KemPublicKey, sig
 
     /**
      * What [judge] found: the links to follow now, the seen links to store in place of the old list, and why the links are
-     * refused, if they are ([conflict]: a second successor of one of the vault's keys).
+     * refused, if they are ([conflicts]: the links to a second successor of one of the vault's keys).
      */
-    class Judged(val follow: List<Rotation>, val seen: List<Rotation>, val refusal: CryptoException?, val conflict: Boolean)
+    class Judged(
+        val follow: List<Rotation>,
+        val seen: List<Rotation>,
+        val refusal: CryptoException?,
+        val conflicts: List<Rotation> = emptyList(),
+    ) {
+        val conflict: Boolean get() = conflicts.isNotEmpty()
+    }
 
     private fun verifies(): Boolean = try {
         verify()

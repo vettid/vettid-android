@@ -177,6 +177,11 @@ internal data class VaultRecord(
     var seenLinks: List<String> = emptyList(),
     /** When a second successor of one of the vault's keys was refused (rule C, epoch ms): the lasting warning. Null: none. */
     var conflictMs: Long? = null,
+    /**
+     * The second successors the member was told of (old and new key, base64, `|` between; the newest 32): each is said once, so
+     * that a late or repeated message brings back no warning that the member ended by replacing the keys.
+     */
+    var conflictsSaid: List<String> = emptyList(),
     /** Since when rekeys are refused for the vault's identity or its links, with none established since (epoch ms). */
     var refusedSinceMs: Long? = null,
     /** The `ts` of the message that last moved [ik] (epoch ms): a rekey from before it is only late. */

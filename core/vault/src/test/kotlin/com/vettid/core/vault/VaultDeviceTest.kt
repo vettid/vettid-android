@@ -8498,6 +8498,14 @@ class VaultDeviceTest {
                 again.keysReplaced()
                 assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
                 assertNull(savedState(store).vault!!.conflictMs)
+                // The same one again, late, is refused and brings nothing back; another one is said.
+                again.stop()
+                val third = VaultDevice.load(config(store), secrets)!!
+                third.handle(v.rotateNotice(listOf(link(k0, k2))))
+                assertArrayEquals(k1.ik.publicKey, third.vaultIdentityKey())
+                assertEquals("said before", VaultDevice.VaultKeys.FINE, third.vaultKeys.value)
+                third.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
+                assertEquals("another one", VaultDevice.VaultKeys.CONFLICT, third.vaultKeys.value)
             }
         }
     }
@@ -8604,6 +8612,20 @@ class VaultDeviceTest {
             serveMailbox = true
             assertEquals(0, again.pollOnce())
             assertEquals("a request of the run before may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            elapsed += 400_000
+            // A collect that got no answer may have taken one with it: the wait starts again.
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            dropCollect = true
+            again.start(scope)
+            while (again.collectorCuts == 0L) kotlinx.coroutines.delay(10)
+            again.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.let {
+                it.cancel()
+                it.join()
+            }
+            dropCollect = false
+            assertEquals(0, again.pollOnce())
+            assertEquals("a request without an answer may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
             elapsed += 400_000
             assertEquals(0, again.pollOnce())
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, again.vaultKeys.value)
