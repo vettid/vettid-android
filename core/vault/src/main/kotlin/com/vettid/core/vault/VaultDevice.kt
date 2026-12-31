@@ -461,7 +461,8 @@ class VaultDevice private constructor(
 
         /**
          * A second successor of one of the vault's keys was refused (rule C): two copies of the vault may be in use. The first
-         * stays. Lasting, across restarts, until the member replaces the keys ([replacementDone]).
+         * stays. Lasting, across restarts, until this phone follows the link of a replacement the member made
+         * from it ([follow]).
          */
         CONFLICT,
 
@@ -523,15 +524,17 @@ class VaultDevice private constructor(
     }
 
     /**
-     * A `credential.rotate` from this phone is about to go out: the conflict standing now is the one it deals with. Stored
-     * first, so that a lost answer still ends it ([follow]). Returns what [replacementRefused] puts back. What this phone
-     * stores here never makes a replacement fail.
+     * A `credential.rotate` from this phone is about to go out: the conflict standing now is the one it deals with. It ends
+     * once this phone follows the link the vault made for it ([follow]), whether the answer came or was lost. An `ok` alone ends
+     * nothing: a phone that had followed the copy's key can't follow the vault that answered. Returns what
+     * [replacementRefused] puts back. What this phone stores here never makes a replacement fail.
      */
     internal suspend fun replacementSending(): ConflictAsked? {
         val before = st.vault?.conflictAsked
         quietly {
             setConflictAsked { v ->
-                v.conflictsSaid.lastOrNull()?.takeIf { v.conflictMs != null }?.let { ConflictAsked(it, vaultNow().toEpochMilli()) }
+                v.conflictsSaid.lastOrNull()?.takeIf { v.conflictMs != null }
+                    ?.let { ConflictAsked(it, vaultNow().toEpochMilli(), v.seenLinks) }
             }
         }
         return before
@@ -539,17 +542,6 @@ class VaultDevice private constructor(
 
     /** That request was refused, or never sent: the conflict stands, asked for only by an earlier request ([before]). */
     internal suspend fun replacementRefused(before: ConflictAsked?) = quietly { setConflictAsked { before } }
-
-    /** That request was answered `ok`: the conflict it was asked for is dealt with. */
-    internal suspend fun replacementDone() = quietly {
-        lock.withLock {
-            val v = st.vault ?: return@withLock
-            if (v.conflictAsked == null) return@withLock
-            endAskedConflict(v)
-            save()
-            noteKeysLocked()
-        }
-    }
 
     private suspend fun quietly(block: suspend () -> Unit) {
         runCatching { block() }.onFailure { if (it is CancellationException) throw it }
@@ -565,9 +557,11 @@ class VaultDevice private constructor(
 
     /** Ends the conflict the replacement was asked for; one said since then stays. */
     private fun endAskedConflict(v: VaultRecord) {
-        if (v.conflictAsked?.conflict == v.conflictsSaid.lastOrNull()) v.conflictMs = null
+        if (askedOfStanding(v)) v.conflictMs = null
         v.conflictAsked = null
     }
+
+    private fun askedOfStanding(v: VaultRecord): Boolean = v.conflictAsked.let { it != null && it.conflict == v.conflictsSaid.lastOrNull() }
 
     /**
      * Deposits to the vault's mailbox under the vault's current token that the relay refused with
@@ -1895,6 +1889,21 @@ class VaultDevice private constructor(
     ): Int {
         if (forgotten) return 0 // (#335, Opus Low-1) a forgotten device acks nothing unread, as [start]
         val attemptSent = java.util.concurrent.atomic.AtomicLong(cfg.elapsedMs())
+        var ended = false
+        try {
+            return collectAndHandle(wait, max, callTimeout, deadline, attemptSent).also { ended = true }
+        } finally {
+            if (!ended) lostAtElapsedMs.set(cfg.elapsedMs()) // cancelled or failed: what it was handed stays leased
+        }
+    }
+
+    private suspend fun collectAndHandle(
+        wait: Duration,
+        max: Int,
+        callTimeout: Duration?,
+        deadline: Duration?,
+        attemptSent: java.util.concurrent.atomic.AtomicLong,
+    ): Int {
         val msgs = own.collect(
             wait, max,
             onLostAttempt = { noteCut(attemptSent.get(), wait.toMillis()) },
@@ -3391,9 +3400,12 @@ class VaultDevice private constructor(
         v.ik = Base64s.encodeStd(ik)
         v.kem = Base64s.encodeStd(last.newKem.bytes())
         v.links += judged.follow.map { it.marshal() }
-        // The vault's answer to this phone's `credential.rotate` was lost, but its new link came: no copy with an older key can
-        // sign one from the key this phone holds. A link of before the request says nothing of it.
-        if (v.conflictAsked?.let { ts.toEpochMilli() >= it.atMs - ASKED_MARGIN_MS } == true) endAskedConflict(v)
+        // The new link of the replacement asked from this phone: no copy with an older key can sign one from the key this phone
+        // holds. A link made, or seen, before the request says nothing of it.
+        v.conflictAsked?.let { asked ->
+            val new = judged.follow.any { it.marshal() !in asked.seen }
+            if (new && ts.toEpochMilli() >= asked.atMs - ASKED_MARGIN_MS) endAskedConflict(v)
+        }
         noteKeysLocked()
         v.movedTsMs = ts.toEpochMilli()
         val old = awaiting.filterNot { it.resp.pins(ik) }
@@ -3438,7 +3450,8 @@ class VaultDevice private constructor(
         val v = st.vault
         keysFlow.value = when {
             v == null -> VaultKeys.FINE
-            v.conflictMs != null -> VaultKeys.CONFLICT
+            // Replaced, and a day later still not followed: replacing them again can't help, a recovery does.
+            v.conflictMs != null && !(askedOfStanding(v) && v.refusedProved && unconfirmed(v)) -> VaultKeys.CONFLICT
             v.refusedProved && unconfirmed(v) -> VaultKeys.UNCONFIRMED
             else -> VaultKeys.FINE
         }

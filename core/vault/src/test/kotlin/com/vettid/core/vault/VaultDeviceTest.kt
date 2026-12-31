@@ -8178,9 +8178,10 @@ class VaultDeviceTest {
         d: VaultDevice,
         under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
         at: Instant = deviceNow(),
+        relay: com.vettid.core.crypto.session.RelayAddr = principal().relay,
     ) = Initiator.create(
         InitiatorConfig(
-            purpose = Purpose.REKEY, ctx = "", identity = ik, staticKem = kem.publicKey, relay = principal().relay,
+            purpose = Purpose.REKEY, ctx = "", identity = ik, staticKem = kem.publicKey, relay = relay,
             responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
             policy = Policy.VAULT_TO_DEVICE, now = at,
         ),
@@ -8238,9 +8239,10 @@ class VaultDeviceTest {
         kem: KemPrivateKey = keys.kem,
         under: com.vettid.core.crypto.session.Epoch = keyring.current()!!,
         at: Instant = deviceNow(),
+        relay: com.vettid.core.crypto.session.RelayAddr = principal().relay,
     ) = Initiator.create(
         InitiatorConfig(
-            purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = principal().relay,
+            purpose = Purpose.REKEY, ctx = "", identity = keys.ik, staticKem = kem.publicKey, relay = relay,
             responderIk = d.identityKey, responderEk = null, responderRelayKey = d.relayAddr.pk(), current = under,
             policy = Policy.VAULT_TO_DEVICE, now = at, rotations = links,
         ),
@@ -8510,14 +8512,15 @@ class VaultDeviceTest {
                 renews(again, v, v.rekeyAs(again, k1, listOf(link(k0, k1))))
                 assertEquals(VaultDevice.VaultKeys.CONFLICT, again.vaultKeys.value)
                 again.replacementSending()
-                again.replacementDone()
+                val k3 = VaultKeys()
+                again.handle(v.rotateNotice(listOf(link(k1, k3))))
                 assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
                 assertNull(savedState(store).vault!!.conflictMs)
                 // The same one again, late, is refused and brings nothing back; another one is said.
                 again.stop()
                 val third = VaultDevice.load(config(store), secrets)!!
                 third.handle(v.rotateNotice(listOf(link(k0, k2))))
-                assertArrayEquals(k1.ik.publicKey, third.vaultIdentityKey())
+                assertArrayEquals(k3.ik.publicKey, third.vaultIdentityKey())
                 assertEquals("said before", VaultDevice.VaultKeys.FINE, third.vaultKeys.value)
                 third.handle(v.rotateNotice(listOf(link(k0, VaultKeys()))))
                 assertEquals("another one", VaultDevice.VaultKeys.CONFLICT, third.vaultKeys.value)
@@ -8536,7 +8539,7 @@ class VaultDeviceTest {
 
     /**
      * A replacement ends the conflict it was asked for, no other: not one that was never sent or that the vault refused, and
-     * not a conflict said while it was out. Its `ok` counts, whatever follows it.
+     * not a conflict said while it was out. It ends once this phone follows the replacement's link, not at the `ok`.
      */
     @Test
     fun aReplacementEndsTheConflictItWasAskedFor() = runBlocking<Unit> {
@@ -8569,13 +8572,17 @@ class VaultDeviceTest {
                 answer(d, v, "credential.ack", "{}")
                 assertTrue(call.await().isSuccess)
             }
+            val k2 = VaultKeys()
+            d.handle(v.rotateNotice(listOf(link(k1, k2))))
             stands("another one said meanwhile")
             rotates(d, v, "00112233445569d3").let { (r, call) ->
                 d.handle(v.seal(r.type, done.replace("8", "9"), re = r.id, status = Inner.STATUS_OK))
                 v.open(nextDeposit().second).let { d.handle(v.error(it.id, it.type, "internal")) } // its ack
                 call.await()
             }
-            assertEquals("ok, its ack refused", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
+            assertEquals("ok, not followed yet", conflict, d.vaultKeys.value)
+            d.handle(v.rotateNotice(listOf(link(k2, VaultKeys()))))
+            assertEquals("ok, its ack refused, then followed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
             assertNull(savedState(store).vault!!.conflictMs)
         }
     }
@@ -8613,6 +8620,67 @@ class VaultDeviceTest {
         }
     }
 
+    /**
+     * This phone had followed the copy's key when the vault's own came: the replacement the vault carries out can't be followed,
+     * so its `ok` ends no warning, and a day later the member is told that this phone can't confirm the keys.
+     */
+    @Test
+    fun aReplacementThisPhoneCantFollowKeepsTheWarning() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val (d, v) = pairedDevice(this)
+            val (k0, k1, copy) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            val k2 = VaultKeys()
+            d.keepCredential("U0VWRU4=", 7)
+            d.handle(v.rotateNotice(listOf(link(k0, copy))))
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            rotates(d, v, "00112233445569f1").let { (r, call) ->
+                d.handle(v.seal(r.type, """{"credential":"VFdP","version":8,"key":"a2V5LXRocmVl","utks":[]}""", re = r.id, status = Inner.STATUS_OK))
+                answer(d, v, "credential.ack", "{}")
+                assertTrue(call.await().isSuccess)
+            }
+            d.handle(v.rotateNotice(listOf(link(k0, k1), link(k1, k2))))
+            assertArrayEquals(copy.ik.publicKey, d.vaultIdentityKey())
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            refuses("the vault's rekey", d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))), copy.ik.publicKey)
+            passes(java.time.Duration.ofDays(2))
+            serveMailbox = true
+            assertEquals(0, d.pollOnce())
+            assertEquals("replacing again can't help", VaultDevice.VaultKeys.UNCONFIRMED, d.vaultKeys.value)
+        }
+    }
+
+    /** A link this phone had seen before the request ends nothing when it is followed after it. */
+    @Test
+    fun aReplacementIsNotTheLinkSeenBeforeIt() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val (k0, k1, copy) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
+            refuses("the copy's, only seen", d, v, v.rekeyAs(d, VaultKeys(), listOf(link(k0, copy))), k0.ik.publicKey)
+            assertEquals(1, savedState(store).vault!!.seenLinks.size)
+            d.handle(v.rotateNotice(listOf(link(k0, k1))))
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+            d.replacementSending()
+            d.handle(v.rotateNotice(listOf(link(k0, copy))))
+            assertArrayEquals("followed", copy.ik.publicKey, d.vaultIdentityKey())
+            assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
+        }
+    }
+
+    /** A rekey under the vault's own keys that is refused for something else starts no day. */
+    @Test
+    fun aRekeyRefusedForAnotherReasonStartsNoDay() = runBlocking<Unit> {
+        withTimeout(30_000) {
+            val store = InMemoryDeviceStateStore()
+            val (d, v) = pairedDevice(this, store)
+            val elsewhere = Ed25519PrivateKey.generate().publicKey
+            val relay = com.vettid.core.crypto.session.RelayAddr(v.principal().relay.url, RelayAuth.mailboxId(elsewhere), elsewhere)
+            val ini = v.rekeyAs(d, VaultKeys(v.ik, v.kem), emptyList(), relay = relay)
+            refuses("another relay key", d, v, ini, v.ik.publicKey)
+            assertNull(savedState(store).vault!!.refusedSinceMs)
+        }
+    }
+
     /** A replacement the app lock held was never sent: the conflict isn't stored as answered by it. */
     @Test
     fun aReplacementTheLockHeldLeavesNoMark() = runBlocking<Unit> {
@@ -8642,8 +8710,8 @@ class VaultDeviceTest {
             repeat(2) { d.handle(v.rotateNotice(listOf(link(k0, VaultKeys())))) }
             assertEquals(VaultDevice.VaultKeys.CONFLICT, d.vaultKeys.value)
             store.fail = true
-            d.replacementSending()
-            d.replacementDone()
+            assertNull(d.replacementSending())
+            d.replacementRefused(null)
         }
     }
 

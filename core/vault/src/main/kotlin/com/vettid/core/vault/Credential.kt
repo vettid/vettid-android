@@ -484,14 +484,13 @@ internal class CredentialOps(private val d: VaultDevice, private val normalizePa
         }
     }
 
-    /** One `credential.rotate`: it ends the key conflict standing when it goes out ([VaultDevice.replacementSending]). */
+    /** One `credential.rotate`: its new link ends the key conflict standing when it goes out ([VaultDevice.replacementSending]). */
     private suspend fun sendRotate(payload: JsonObjectBuilder.() -> Unit): JsonObject {
         var before: ConflictAsked? = null
         return try {
             sealedWith(
                 TYPE_ROTATE, takeUtk(), true, payload, false, {},
                 onSending = { before = d.replacementSending() },
-                onAnswered = { d.replacementDone() },
                 onRefused = { _, _ -> d.replacementRefused(before) },
             ).first
         } catch (e: VaultStateException) {
