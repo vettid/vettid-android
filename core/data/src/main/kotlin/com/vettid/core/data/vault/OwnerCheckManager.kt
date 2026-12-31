@@ -316,10 +316,10 @@ class OwnerCheckManager(
                     // from the clock would not end (and the replay would not come). The status then says the next one.
                     val deadline = instant(VaultJson.str(m.body, "deadline"))
                     update(Pass(counts = true, at = m.ts)) { v ->
-                        v.copy(state = OwnerCheckState.OK, deadline = deadline, failures = 0, waiting = null, idleLockAt = null)
+                        v.copy(state = OwnerCheckState.OK, deadline = deadline, waiting = null, idleLockAt = null)
                     }
                     // The event may be older than what was read since (messages come in no order): the status says the state
-                    // and the count after it, and the next deadline when the event has none.
+                    // and the count after it (the view keeps the lower one until then), and the next deadline when it has none.
                     readSoon()
                 }
                 "settings.changed" -> readSoon()

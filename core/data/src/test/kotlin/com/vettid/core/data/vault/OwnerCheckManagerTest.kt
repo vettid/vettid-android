@@ -133,9 +133,13 @@ class OwnerCheckManagerTest {
             return Settings(7, JsonObject(settings))
         }
 
+        /** Runs when the vault took a setting, before its answer is back. */
+        var onSet: (() -> Unit)? = null
+
         override suspend fun settingsSet(version: Long, set: Map<String, JsonElement>) {
             sets += set
             settings = settings + set
+            onSet?.invoke()
         }
     }
 
@@ -904,12 +908,25 @@ class OwnerCheckManagerTest {
             m.onRequired(now)
             gate.complete(Unit)
             // Without suspending: the read onRequired asks for has not begun then.
-            while (!read.isCompleted) Thread.sleep(1)
+            val end = System.nanoTime() + AWAIT_NS
+            while (!read.isCompleted && System.nanoTime() < end) Thread.sleep(1)
+            assertTrue("the read ended", read.isCompleted)
             assertEquals(before + reads, ops.reads)
             assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
             if (reads == 1) assertEquals(Instant.parse("2026-10-06T11:30:00Z"), m.ownerCheck.value!!.deadline)
             settle { ops.reads > before + reads }
         }
+    }
+
+    /** A `vault.held` from before a read was sent says nothing newer than its answer. */
+    @Test
+    fun aHeldAnswerAskedForAfterAVaultHeldIsShownAsItIs() = runTest {
+        val ops = Ops().apply { status = held11.copy(deadline = "2026-10-06T11:30:00Z", waiting = HeldCounts(messages = 5)) }
+        val m = manager(ops)
+        m.onEvent(event("vault.held", """{"deadline":"2026-10-06T11:00:00Z","waiting":{"messages":1}}"""))
+        m.refreshOwnerCheck()
+        assertEquals(5, m.ownerCheck.value!!.waiting!!.messages)
+        assertEquals(Instant.parse("2026-10-06T11:30:00Z"), m.ownerCheck.value!!.deadline)
     }
 
     /** A read older than the one shown is asked again when a check passed since that one: it doesn't say the state either. */
@@ -1015,6 +1032,7 @@ class OwnerCheckManagerTest {
         ops.statusDown = true
         m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T13:00:00Z"}""", ts = now.minusSeconds(60)))
         ops.checkThrows = com.vettid.core.vault.VaultStateException("no response")
+        assertEquals("the screen gives none back either", 7, m.ownerCheck.value!!.checksLeft)
         assertEquals("7, less this one", 6, (m.check("975310", "pw") as OwnerCheckOutcome.Failed).estimatedLeft)
         ops.statusDown = false
         m.onEvent(event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T13:00:00Z"}""", ts = now.minusSeconds(60)))
@@ -1073,6 +1091,29 @@ class OwnerCheckManagerTest {
         gate.complete(Unit)
         read.await()
         assertEquals(null, m.idleLockSetting.value)
+    }
+
+    /** Nor is a setting changed here whose answer comes after a sign-out. */
+    @Test
+    fun anIdleLockSettingChangedAcrossAClearIsNotKept() = runTest {
+        val ops = Ops().apply { settings = mapOf("idle_lock.after_seconds" to JsonPrimitive(604_800)) }
+        val m = manager(ops)
+        m.refreshIdleLockSetting()
+        ops.onSet = { m.clear() }
+        m.setIdleLockAfter(3_600)
+        assertEquals(1, ops.sets.size)
+        assertEquals(null, m.idleLockSetting.value)
+    }
+
+    /** The checks left for another screen come from an answer asked for now, never from the view before it. */
+    @Test
+    fun theFreshChecksLeftAreNeverAnOldCount() = runTest {
+        val ops = Ops().apply { status = open13.copy(failures = 3) }
+        val m = manager(ops)
+        assertEquals(7, m.freshChecksLeft())
+        ops.status = null
+        assertEquals(null, runCatching { m.freshChecksLeft() }.getOrNull())
+        assertEquals("the view stays", 7, m.ownerCheck.value!!.checksLeft)
     }
 
     /** The file never goes back to an older state, whatever the order the writes come in. */
