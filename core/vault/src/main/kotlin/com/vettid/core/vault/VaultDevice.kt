@@ -526,22 +526,41 @@ class VaultDevice private constructor(
     /**
      * A `credential.rotate` from this phone is about to go out: the conflict standing now is the one it deals with. It ends
      * once this phone follows the link the vault made for it ([follow]), whether the answer came or was lost. An `ok` alone ends
-     * nothing: a phone that had followed the copy's key can't follow the vault that answered. Returns what
-     * [replacementRefused] puts back. What this phone stores here never makes a replacement fail.
+     * nothing: a phone that had followed the copy's key can't follow the vault that answered. An earlier request's mark for
+     * the same conflict stays: it may have been carried out. True when this one made the mark. What this phone stores here
+     * never makes a replacement fail.
      */
-    internal suspend fun replacementSending(): ConflictAsked? {
-        val before = st.vault?.conflictAsked
+    internal suspend fun replacementSending(): Boolean {
+        var marked = false
         quietly {
             setConflictAsked { v ->
-                v.conflictsSaid.lastOrNull()?.takeIf { v.conflictMs != null }
-                    ?.let { ConflictAsked(it, vaultNow().toEpochMilli(), v.seenLinks) }
+                val standing = v.conflictsSaid.lastOrNull()?.takeIf { v.conflictMs != null }
+                val at = vaultNowIfKnown() ?: now().minus(PRUNE_SKEW) // the vault takes a request from a phone that far ahead
+                when {
+                    standing == null -> null
+                    askedOfStanding(v) -> v.conflictAsked
+                    else -> ConflictAsked(standing, at.toEpochMilli(), v.seenLinks).also { marked = true }
+                }
             }
         }
-        return before
+        return marked
     }
 
-    /** That request was refused, or never sent: the conflict stands, asked for only by an earlier request ([before]). */
-    internal suspend fun replacementRefused(before: ConflictAsked?) = quietly { setConflictAsked { before } }
+    /** That request was refused, or never sent: its mark goes, if it was its own ([marked]). */
+    internal suspend fun replacementRefused(marked: Boolean) = quietly { if (marked) setConflictAsked { null } }
+
+    /**
+     * That request was answered `ok`. The conflict stays until this phone follows the new link, but the day of refused rekeys
+     * begins anew: what was refused before says nothing of the new keys.
+     */
+    internal suspend fun replacementDone() = quietly {
+        setConflictAsked { v ->
+            v.conflictAsked?.takeIf { askedOfStanding(v) && !it.done }?.copy(done = true)?.also {
+                v.refusedSinceMs = null
+                v.refusedProved = false
+            } ?: v.conflictAsked
+        }
+    }
 
     private suspend fun quietly(block: suspend () -> Unit) {
         runCatching { block() }.onFailure { if (it is CancellationException) throw it }
@@ -553,6 +572,7 @@ class VaultDevice private constructor(
         if (v.conflictAsked == asked) return@withLock
         v.conflictAsked = asked
         save()
+        noteKeysLocked()
     }
 
     /** Ends the conflict the replacement was asked for; one said since then stays. */
@@ -560,6 +580,9 @@ class VaultDevice private constructor(
         if (askedOfStanding(v)) v.conflictMs = null
         v.conflictAsked = null
     }
+
+    /** The vault said `ok` to the replacement, and rekeys refused since then were proved to be all it sent. */
+    private fun replacedInVain(v: VaultRecord): Boolean = askedOfStanding(v) && v.conflictAsked?.done == true && v.refusedProved
 
     private fun askedOfStanding(v: VaultRecord): Boolean = v.conflictAsked.let { it != null && it.conflict == v.conflictsSaid.lastOrNull() }
 
@@ -3401,7 +3424,7 @@ class VaultDevice private constructor(
         v.kem = Base64s.encodeStd(last.newKem.bytes())
         v.links += judged.follow.map { it.marshal() }
         // The new link of the replacement asked from this phone: no copy with an older key can sign one from the key this phone
-        // holds. A link made, or seen, before the request says nothing of it.
+        // holds. A link seen, or in a message made, before the request says nothing of it.
         v.conflictAsked?.let { asked ->
             val new = judged.follow.any { it.marshal() !in asked.seen }
             if (new && ts.toEpochMilli() >= asked.atMs - ASKED_MARGIN_MS) endAskedConflict(v)
@@ -3451,7 +3474,7 @@ class VaultDevice private constructor(
         keysFlow.value = when {
             v == null -> VaultKeys.FINE
             // Replaced, and a day later still not followed: replacing them again can't help, a recovery does.
-            v.conflictMs != null && !(askedOfStanding(v) && v.refusedProved && unconfirmed(v)) -> VaultKeys.CONFLICT
+            v.conflictMs != null && !(replacedInVain(v) && unconfirmed(v)) -> VaultKeys.CONFLICT
             v.refusedProved && unconfirmed(v) -> VaultKeys.UNCONFIRMED
             else -> VaultKeys.FINE
         }

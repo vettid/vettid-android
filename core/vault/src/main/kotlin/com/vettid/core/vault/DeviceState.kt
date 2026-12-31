@@ -136,10 +136,10 @@ internal data class TransferInRecord(
 
 /**
  * The [conflict] a `credential.rotate` was asked for, when, by the vault's clock (epoch ms), and the links [seen] by then: only
- * a link made for that request ends the conflict.
+ * a link made for that request ends the conflict. [done]: the vault answered `ok`.
  */
 @Serializable
-internal data class ConflictAsked(val conflict: String, val atMs: Long, val seen: List<String> = emptyList())
+internal data class ConflictAsked(val conflict: String, val atMs: Long, val seen: List<String> = emptyList(), val done: Boolean = false)
 
 /** What the device knows about its vault. Keys are standard base64. */
 @Serializable
