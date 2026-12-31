@@ -697,41 +697,32 @@ class OwnerCheckManager(
         val shown = set(
             v,
             // A `vault.held` that came since the read was sent is newer in all it says.
-            keep = { now -> if (heldTs != notice && now != null) v.withNotice(now, now()) else v },
+            keep = { now ->
+                val told = if (heldTs != notice && now != null) v.withNotice(now, now()) else v
+                if (verdict == StatusOrder.Verdict.STATE_ONLY) told.lessSpent(sent, now) else told
+            },
             stale = {
                 // By what the vault said, not by this phone's clock: a hold begins at the deadline, so an open answer that
                 // crosses a `vault.held` mostly comes after it.
                 verdict = order.answered(sent, v.state != OwnerCheckState.OK)
                 if (verdict == StatusOrder.Verdict.TAKE) estimate = v.checksLeft
                 known = view.value
-                verdict != StatusOrder.Verdict.TAKE
+                verdict != StatusOrder.Verdict.TAKE && verdict != StatusOrder.Verdict.STATE_ONLY
             },
         )
         return when {
-            shown -> StatusRound(v)
+            shown && verdict == StatusOrder.Verdict.TAKE -> StatusRound(v)
             verdict == StatusOrder.Verdict.SUPERSEDED -> StatusRound(known)
-            verdict == StatusOrder.Verdict.STATE_ONLY -> {
-                showGate(v, sent)
-                StatusRound(null, again = true)
-            }
-            else -> StatusRound(null, again = verdict == StatusOrder.Verdict.ASK_AGAIN)
+            else -> StatusRound(null, again = verdict != StatusOrder.Verdict.FORGOTTEN)
         }
     }
 
     /**
-     * [v] says the vault is held or due, but its count may be from before a try spent since [sent]: over an open view it is
-     * shown with those tries taken off, until the read that follows says the count.
+     * This answer to the read [sent] says the vault is held or due, but its count may be from before a try spent since: with
+     * those tries taken off, and never a higher count than the one [shown] until now. The read that follows says the count.
      */
-    private fun showGate(v: OwnerCheckView, sent: StatusOrder.Sent) {
-        val save = unlessForgotten(sent) {
-            val shown = view.value
-            if (order.passedSince(sent) || shown != null && shown.state != OwnerCheckState.OK) return
-            // Never a higher count than the one shown until now.
-            val spent = maxOf(order.spentSince(sent), shown?.let { it.failures + it.spentSince - v.failures } ?: 0)
-            decide(v.copy(spentSince = spent))
-        }
-        save?.let(file::write)
-    }
+    private fun OwnerCheckView.lessSpent(sent: StatusOrder.Sent, shown: OwnerCheckView?): OwnerCheckView =
+        copy(spentSince = maxOf(order.spentSince(sent), shown?.let { it.failures + it.spentSince - failures } ?: 0))
 
     override suspend fun check(pin: String, password: String, holdOff: HoldOff?): OwnerCheckOutcome =
         checkWith(pin, password, holdOff, unlocksOwn = false)

@@ -3021,6 +3021,49 @@ class OwnerCheckManagerTest {
         gate.complete(Unit)
     }
 
+    /** The same with one more try spent after that read: its count is not the vault's any more, and no try is lost or doubled. */
+    @Test
+    fun aFailureWhoseLaterCountIsOldAgainTellsTheEstimate() = runTest {
+        val ops = Ops().apply { status = held11.copy(failures = 2) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        ops.status = held11.copy(failures = 3)
+        ops.checkError = "bad_password"
+        ops.answerAsAsked = true
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ops.statusGate = gate
+        val reads = ops.reads
+        val check = this.async { m.check("975310", "no", null) }
+        pump { ops.reads > reads }
+        ops.statusGate = null
+        val later = this.async { m.refreshOwnerCheck() }
+        pump { m.ownerCheck.value!!.failures == 3 }
+        CheckSink.counter!!.unanswered()
+        later.await()
+        advanceUntilIdle()
+        assertEquals(OwnerCheckOutcome.BadPassword(6, estimated = true), check.await())
+        assertEquals(6, m.ownerCheck.value!!.checksLeftShown)
+        gate.complete(Unit)
+    }
+
+    /** Nor does one that a check passed on another device ended. */
+    @Test
+    fun aCountOfNoneLeftFromBeforeAPassMarksNoLock() = runTest {
+        val ops = Ops().apply { status = held11.copy(failures = 9) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        ops.status = held11.copy(failures = 10)
+        ops.checkError = "bad_password"
+        val pass = event("sync.event", """{"kind":"owner_check","deadline":"2026-10-06T14:00:00Z"}""")
+        val shown = this.launch(Dispatchers.Unconfined) {
+            m.ownerCheck.collect { if (it?.failures == 10 && it.state == OwnerCheckState.HELD) m.onEvent(pass) }
+        }
+        withContext(Dispatchers.Default) { m.check("975310", "no", null) }
+        assertFalse(m.lockedByOwnerCheck.value)
+        shown.cancel()
+        advanceUntilIdle()
+    }
+
     /** The count of a run of failures that an unlock ended does not lock the vault on screen again. */
     @Test
     fun aCountOfNoneLeftFromBeforeAnUnlockMarksNoLock() = runTest {
@@ -3053,7 +3096,7 @@ class OwnerCheckManagerTest {
         advanceUntilIdle()
     }
 
-    /** The hold is turned on, and the phone forgets the vault before the answer: the next vault's view is not touched. */
+    /** The hold is turned on, and the phone forgets the vault before the answer: the next vault's hold stays off. */
     @Test
     fun aHoldTurnedOnBeforeASignOutChangesNothingAfterIt() = runTest {
         val ops = Ops().apply { status = open13.copy(hold = false) }
@@ -3061,16 +3104,11 @@ class OwnerCheckManagerTest {
         m.refreshOwnerCheck()
         ops.onSet = {
             m.clear()
-            m.onEvent(event("vault.held", heldNotice))
-            m.onEvent(event("sync.event", """{"kind":"owner_check"}""", ts = now.plusSeconds(1)))
+            kotlinx.coroutines.runBlocking { m.refreshOwnerCheck() } // the next vault's, its hold off too
             ops.statusDown = true
         }
-        val next = arrayListOf<OwnerCheckView?>()
-        val seen = this.launch(Dispatchers.Unconfined) { m.ownerCheck.collect { next += it } }
         m.turnHoldOn()
-        val afterClear = next.drop(next.lastIndexOf(null) + 1)
-        assertEquals("the notice and the pass only", 2, afterClear.size)
-        seen.cancel()
+        assertFalse(m.ownerCheck.value!!.hold)
         advanceUntilIdle()
     }
 
@@ -3087,6 +3125,20 @@ class OwnerCheckManagerTest {
         val v = m.ownerCheck.value!!
         assertEquals(OwnerCheckState.HELD, v.state)
         assertEquals("9, less the try spent", 8, v.checksLeftShown)
+    }
+
+    /** Its count is lower than the one shown until now: the lower number of checks left stays, less the try spent. */
+    @Test
+    fun aHeldAnswerThatCrossesASpentTryGivesNoTryBack() = runTest {
+        val ops = Ops().apply { status = open13.copy(failures = 3) }
+        val m = manager(ops)
+        m.refreshOwnerCheck()
+        crossing(ops, m, held11.copy(failures = 1)) {
+            CheckSink.counter!!.unanswered()
+            ops.statusDown = true
+        }
+        assertEquals(OwnerCheckState.HELD, m.ownerCheck.value!!.state)
+        assertEquals("7, less the try spent", 6, m.ownerCheck.value!!.checksLeftShown)
     }
 
     /** The same after a check passed on another device: the held answer is of the state that pass ended. */
