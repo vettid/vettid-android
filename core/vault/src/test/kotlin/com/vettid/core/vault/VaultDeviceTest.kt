@@ -20,6 +20,7 @@ import com.vettid.core.crypto.invite.InviteQr
 import com.vettid.core.crypto.hpke.KemPrivateKey
 import com.vettid.core.crypto.json.JsonBuilder
 import com.vettid.core.crypto.json.StrictJson
+import com.vettid.core.crypto.json.asObject
 import com.vettid.core.crypto.json.asUint
 import com.vettid.core.crypto.session.Initiator
 import com.vettid.core.crypto.session.InitiatorConfig
@@ -169,9 +170,10 @@ class VaultDeviceTest {
     private val acked = LinkedBlockingQueue<String>()
 
     /** The fake vault's keys and session with the device. */
-    private inner class FakeVault {
-        val ik = Ed25519PrivateKey.generate()
-        val kem = KemPrivateKey.generate()
+    private inner class FakeVault(
+        val ik: Ed25519PrivateKey = Ed25519PrivateKey.generate(),
+        val kem: KemPrivateKey = KemPrivateKey.generate(),
+    ) {
         val relayKey = Ed25519PrivateKey.generate()
         val relayUrl = relay.url("/").toString().trimEnd('/')
         val mailbox = Mailbox.id(relayKey.publicKey)
@@ -383,9 +385,9 @@ class VaultDeviceTest {
         store: DeviceStateStore = InMemoryDeviceStateStore(),
         secrets: DeviceSecrets = DeviceSecrets.generate(),
         timeout: java.time.Duration = java.time.Duration.ofSeconds(5),
+        v: FakeVault = FakeVault(),
     ): Pair<VaultDevice, FakeVault> {
         val d = VaultDevice.create(config(store, timeout), secrets)
-        val v = FakeVault()
         d.handle(v.enrolled(d))
         d.awaitEnrolled(java.time.Duration.ofSeconds(1))
         assertEquals(v.vaultId, d.vaultId)
@@ -8288,6 +8290,48 @@ class VaultDeviceTest {
             renews(d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))))
             renews(d, v, v.rekeyAs(d, k2, emptyList()))
             assertArrayEquals(k2.ik.publicKey, d.vaultIdentityKey())
+        }
+    }
+
+    /**
+     * vettid-vault's `rekey_rotations.json` through the app itself: each case's links and keys in a rekey of a live session.
+     * (Its bytes are fixed to another session's keys: `:core:crypto` checks them, `RekeyRotationsVectorsTest`.)
+     */
+    @Test
+    fun theSharedRekeyCasesAreAnsweredOrRefusedAsTheFileSays() = runBlocking<Unit> {
+        withTimeout(60_000) {
+            val dir = java.io.File("../crypto/src/test/resources/vectors")
+            val file = StrictJson.parseObject(java.io.File(dir, "rekey_rotations.json").readBytes())
+            val vault = StrictJson.parseObject(java.io.File(dir, "keys.json").readBytes()).obj("vault")
+            fun seeded(hex: String) = com.vettid.core.crypto.Bytes.unhex(hex)
+            val k0 = VaultKeys(
+                Ed25519PrivateKey.fromSeed(seeded(vault.string("ik_seed_hex"))), KemPrivateKey.fromSeed(seeded(vault.string("kem_seed_hex"))),
+            )
+            // The file's key i: its ik seed is 31 x 0xe0 and i, its KEM seed 31 x 0xe1 and i.
+            fun seed(b: Int, i: Int) = ByteArray(31) { b.toByte() } + i.toByte()
+            val all = listOf(k0) +
+                (1..4).map { VaultKeys(Ed25519PrivateKey.fromSeed(seed(0xe0, it)), KemPrivateKey.fromSeed(seed(0xe1, it))) }
+            val cases = file.array("cases").map { it.asObject() }.filter { it.string("name").startsWith("init_") }
+            assertEquals(9, cases.size)
+            for (c in cases) {
+                val name = c.string("name")
+                fun links(k: String) = c.optArray(k)?.map { Rotation.parse(it.asObject()) }.orEmpty()
+                val (d, v) = pairedDevice(this, v = FakeVault(k0.ik, k0.kem))
+                val known = links("responder_known")
+                if (known.isNotEmpty()) d.handle(v.rotateNotice(known))
+                val stored = Base64s.decodeStd(c.string("responder_stored_vault_ik_b64"))
+                assertArrayEquals(name, stored, d.vaultIdentityKey())
+                val from = StrictJson.parseObject(c.string("hs_init_body").toByteArray()).obj("from")
+                val keys = all.single { Base64s.encodeStd(it.ik.publicKey) == from.string("ik") }
+                val kem = all.single { Base64s.encodeStd(it.kem.publicKey.bytes()) == from.string("kem") }.kem
+                val ini = v.rekeyAs(d, keys, links("init_rotations"), kem)
+                if (c.bool("valid")) {
+                    renews(d, v, ini)
+                    assertArrayEquals(name, Base64s.decodeStd(c.string("final_ik_b64")), d.vaultIdentityKey())
+                } else {
+                    refuses(name, d, v, ini, stored)
+                }
+            }
         }
     }
 
