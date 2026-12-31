@@ -79,11 +79,12 @@ internal class StatusOrder {
         }
     }
 
-    /** The answer shown was asked for after [sent]. */
-    fun shownAfter(sent: Sent): Boolean = shown.number > sent.number
-
-    /** Nothing was spent and no check passed since the answer shown was asked for: its count is the vault's own. */
-    fun countKnown(): Boolean = shown.passes == passes && shown.spends == spends
+    /**
+     * Whether the answer shown was asked for after [sent] and its count is still the vault's own (nothing spent and no check
+     * passed since it was asked for); null: it was asked for before [sent].
+     */
+    fun countAfter(sent: Sent): Boolean? =
+        if (shown.number > sent.number) shown.passes == passes && shown.spends == spends else null
 
     /** A check passed after [sent]. */
     fun passedSince(sent: Sent): Boolean = passes != sent.passes

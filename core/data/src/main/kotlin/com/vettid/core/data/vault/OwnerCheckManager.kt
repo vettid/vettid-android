@@ -826,17 +826,19 @@ class OwnerCheckManager(
         // marked only from a fresh `vault.status`, never from the estimate below.
         return unlessForgotten(sent) {
             // Not once the vault opened or a check passed since: the count is of a run of failures that ended.
+            val later = order.countAfter(failed)
             val left = when {
                 after != null -> after.checksLeft
                 // The read did not come in time, but one asked for after this failure did: its count has it already.
-                order.shownAfter(failed) && order.countKnown() -> view.value?.checksLeft
+                later == true -> view.value?.checksLeft
                 else -> null
             }
-            if (left != null && left <= 0 && epoch.get() == epochThen && !order.passedSince(failed)) markLocked(causeKnown = true)
+            val ended = epoch.get() != epochThen || order.passedSince(failed)
+            if (left != null && left <= 0 && !ended) markLocked(causeKnown = true)
             // Only a count the vault gave is kept in the view and on disk; the estimate lives in [estimate] alone.
             when {
                 left != null -> left to false
-                order.shownAfter(failed) -> estimate to true
+                later != null -> estimate to true
                 else -> lowerEstimate() to true
             }
         }

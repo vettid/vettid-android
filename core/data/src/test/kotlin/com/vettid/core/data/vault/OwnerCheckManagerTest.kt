@@ -3141,6 +3141,21 @@ class OwnerCheckManagerTest {
         assertEquals("7, less the try spent", 6, m.ownerCheck.value!!.checksLeftShown)
     }
 
+    /** Nor does a held answer count that is older than the open one shown: only the read after both says the state. */
+    @Test
+    fun aHeldAnswerOlderThanTheOneShownDoesNotShowTheHold() = runTest {
+        val ops = Ops()
+        val m = manager(ops)
+        crossing(ops, m, held11) {
+            ops.status = open13
+            ops.statusGate = null
+            kotlinx.coroutines.runBlocking { m.refreshOwnerCheck() }
+            CheckSink.counter!!.unanswered()
+            ops.statusDown = true
+        }
+        assertEquals(OwnerCheckState.OK, m.ownerCheck.value!!.state)
+    }
+
     /** The same after a check passed on another device: the held answer is of the state that pass ended. */
     @Test
     fun aHeldAnswerThatCrossesAPassAndASpentTryShowsNoHold() = runTest {
