@@ -8527,14 +8527,21 @@ class VaultDeviceTest {
             val (d, v) = pairedDevice(this, store)
             val (k0, k1, k2) = listOf(VaultKeys(v.ik, v.kem), VaultKeys(), VaultKeys())
             serveMailbox = true
-            suspend fun told() = d.pollOnce().let { assertEquals("an empty mailbox", 0, it) }.let { d.vaultKeys.value }
+            suspend fun told() = d.also { elapsed += 400_000 }.pollOnce().let { assertEquals("an empty mailbox", 0, it) }.let { d.vaultKeys.value }
             refuses("a gap", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey)
             assertEquals("not yet", VaultDevice.VaultKeys.FINE, told())
             ahead(java.time.Duration.ofHours(23))
             refuses("still", d, v, v.rekeyAs(d, k2, listOf(link(k1, k2))), v.ik.publicKey) // the first refusal counts
             ahead(java.time.Duration.ofHours(1))
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, told())
-            renews(d, v, v.rekeyAs(d, k2, listOf(link(k0, k1), link(k1, k2))))
+            // Its repair is under way: answered, but not renewed before the hs.fin; a day without one says it again.
+            val links = listOf(link(k0, k1), link(k1, k2))
+            d.handle(v.msg(v.rekeyAs(d, k2, links).envelope()))
+            nextDeposit()
+            assertEquals("answered", VaultDevice.VaultKeys.FINE, told())
+            ahead(java.time.Duration.ofHours(25))
+            assertEquals("a day without its hs.fin", VaultDevice.VaultKeys.UNCONFIRMED, told())
+            renews(d, v, v.rekeyAs(d, k2, links))
             assertEquals("renewed", VaultDevice.VaultKeys.FINE, d.vaultKeys.value)
             assertNull(savedState(store).vault!!.refusedSinceMs)
         }
@@ -8555,6 +8562,9 @@ class VaultDeviceTest {
             refuses("again", again, v, v.rekeyAs(again, k2, listOf(link(k1, k2))), v.ik.publicKey)
             assertEquals(VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
             serveMailbox = true
+            assertEquals(0, again.pollOnce())
+            assertEquals("a request of the run before may hide one", VaultDevice.VaultKeys.FINE, again.vaultKeys.value)
+            elapsed += 400_000
             assertEquals(0, again.pollOnce())
             assertEquals(VaultDevice.VaultKeys.UNCONFIRMED, again.vaultKeys.value)
         }

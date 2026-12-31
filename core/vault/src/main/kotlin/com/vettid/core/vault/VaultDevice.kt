@@ -452,8 +452,9 @@ class VaultDevice private constructor(
     private val refusalCount = MutableStateFlow(0)
     private val keysFlow = MutableStateFlow(if (st.vault?.conflictMs != null) VaultKeys.CONFLICT else VaultKeys.FINE)
 
-    /** A collect of this process found the mailbox empty ([mailboxRead]). Under [lock]. */
+    /** This process read the mailbox to its end ([mailboxRead]). Under [lock]. */
     private var readToEnd = false
+    private val openedElapsedMs = cfg.elapsedMs()
 
     /** What this device can say of its vault's keys (§3.4.1): [VaultKeys.FINE] unless the member has something to do. */
     enum class VaultKeys {
@@ -475,10 +476,17 @@ class VaultDevice private constructor(
 
     val vaultKeys: StateFlow<VaultKeys> = keysFlow.asStateFlow()
 
-    /** The mailbox was read to its end: from now on [VaultKeys.UNCONFIRMED] can be judged, again at each such read. */
+    /**
+     * A collect brought nothing. That shows the mailbox read to its end only when no earlier request can still hide a message
+     * (RELAY-PROTOCOL §6.3 "A short batch"): [DRAIN_AFTER] after this device opened, which knows nothing of the run before,
+     * and after the last request that was cut or lost. From then on [VaultKeys.UNCONFIRMED] can be judged, again at each
+     * empty collect.
+     */
     private suspend fun mailboxRead() = lock.withLock {
         if (forgotten) return@withLock
-        readToEnd = true
+        val cut = synchronized(cutLeases) { cutLeases.maxOfOrNull { it.second + it.third } }
+        val unsure = maxOf(openedElapsedMs, cut ?: openedElapsedMs)
+        if (cfg.elapsedMs() - unsure >= DRAIN_AFTER.plus(cfg.pollWait).toMillis()) readToEnd = true
         noteKeysLocked()
     }
 
@@ -3309,16 +3317,23 @@ class VaultDevice private constructor(
         noteKeysLocked()
     }
 
-    /** Announces [vaultKeys] from the record: under [lock]. */
+    /**
+     * Announces [vaultKeys] from the record: under [lock]. Not [VaultKeys.UNCONFIRMED] while the repair is under way: an
+     * answer to a rekey under the vault's current `ik`, less than a day old, waits for its `hs.fin`.
+     */
     private fun noteKeysLocked() {
         val v = st.vault
-        val since = v?.refusedSinceMs
         keysFlow.value = when {
             v == null -> VaultKeys.FINE
             v.conflictMs != null -> VaultKeys.CONFLICT
-            since != null && readToEnd && now().toEpochMilli() - since >= KEYS_UNCONFIRMED_AFTER.toMillis() -> VaultKeys.UNCONFIRMED
+            readToEnd && unconfirmed(v, now().minus(KEYS_UNCONFIRMED_AFTER).toEpochMilli()) -> VaultKeys.UNCONFIRMED
             else -> VaultKeys.FINE
         }
+    }
+
+    private fun unconfirmed(v: VaultRecord, dayAgoMs: Long): Boolean {
+        val ik = Base64s.decodeStd(v.ik)
+        return (v.refusedSinceMs ?: return false) <= dayAgoMs && awaiting.none { it.resp.pins(ik) && it.createdMs > dayAgoMs }
     }
 
     private fun standing(tok: String) = buildJsonObject {
@@ -4222,6 +4237,12 @@ class VaultDevice private constructor(
 
         /** How long rekeys may be refused for the vault's keys before the member is told ([VaultKeys.UNCONFIRMED]). */
         val KEYS_UNCONFIRMED_AFTER: Duration = Duration.ofHours(24)
+
+        /**
+         * How long a request that went unanswered may hide a message (RELAY-PROTOCOL §6.3): the visibility timeout (60 s at
+         * vettid-relay), 5 s, and the 5 minutes an empty answer to a waiting collect may rest on an earlier look.
+         */
+        val DRAIN_AFTER: Duration = Duration.ofSeconds(365)
         private val ISSUE_BEFORE: Duration = Duration.ofDays(10)
         private val REFRESH_BEFORE: Duration = Duration.ofDays(3)
         internal val EMPTY = JsonObject(emptyMap())
